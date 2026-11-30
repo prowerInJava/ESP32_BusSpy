@@ -24,7 +24,7 @@
 
 ### 产品 GPIO / 总线分配预留
 
-为避免以后加控制器时重接 CAN-FD 1，先按完整产品保留两组 SPI 总线。下表是当前**产品布线基线**，依据用户提供的天线版开发板引脚图（IMG_6560）及卖家对该板引脚布局的确认（IMG_6559）；不是从旧果云引脚图推导。ESP32-S3 GPIO Matrix 允许 SPI 信号映射到一般 GPIO。CAN-FD 1 的 GPIO 9–13 在本设计中固定预留；开发板版本与原理图仍须在 PCB 定版前逐项复核。
+为避免以后加控制器时重接 CAN-FD 1，先按完整产品保留两组 SPI 总线。下表是当前**产品布线基线**，依据用户提供的天线版开发板引脚图（IMG_6560）及卖家对该板引脚布局的确认（IMG_6559）；不是从旧果云引脚图推导。ESP32-S3 GPIO Matrix 允许 SPI 信号映射到一般 GPIO。CAN-FD 1 的 GPIO 9–13 在本设计中固定预留；开发板 V1.4 原理图已核对（见下节），PCB 定版前仍需按产品板逐项复核。
 
 | 功能 / 器件 | 总线信号或 GPIO | 预留用途 |
 |---|---|---|
@@ -43,15 +43,130 @@
 
 图中的“控制器 → 收发器”是每路 CAN 的功能链，不表示在现有 MCP2518FD Pro 模块外再串接一块收发器板；当前 Pro 模块已集成 CAN 收发器。产品板每个 CAN 物理口只配置一套收发器及其保护/终端网络。
 
-**保留不用的引脚**：GPIO 0/3/45/46（启动绑带）、GPIO 19/20（USB）、GPIO 26–32（Flash/PSRAM）、GPIO 33–37（N16R8 八线 PSRAM）、GPIO 39–42（外部 JTAG 调试）、GPIO 43/44（UART0 调试）及 GPIO 48（当前开发板 RGB 灯）。GPIO 38 和 47 已按上表分配。GPIO 35–37 即使在排针图上可见，也不能因物理引出就视为可用。
+**保留不用的引脚**：GPIO 0/3/45/46（启动绑带）、GPIO 19/20（USB）、GPIO 26–32（Flash/PSRAM）、GPIO 33–37（N16R8 Octal PSRAM 在芯片层面占用；模块仅引出 35–37，33/34 无引脚）、GPIO 39–42（外部 JTAG 调试）、GPIO 43/44（UART0 调试）及 GPIO 48（当前开发板 RGB 灯）。GPIO 38 和 47 已按上表分配。GPIO 35–37 即使在排针图上可见，也不能因物理引出就视为可用；33/34 在模块上没有引脚，但同样不应分配。
+
+### 开发板 V1.4 原理图核对（N16R8，2026-11-30）
+
+> **适用范围**：本节只适用于背面丝印为 `YD-ESP32-S3-COREBOARD V1.4`（VCC-GND）的板。
+> 若实物是 `ESP32-S3-DevKitC-1` 或其 USB-C 克隆板，排针顺序不同，**不要套用本节 J1/J2 位置**；
+> 按下面“如何确认手中板型”先判定，再按实际板型核对。
+
+已核对 `YD-ESP32-S3-COREBOARD V1.4` 原理图。**上表引脚分配成立**：所有已分配 GPIO 都在 J1/J2 排针引出，未被板载外设占用，也未发现与 CAN-FD 1 的 GPIO 9–13 冲突。
+
+| 核对项 | 原理图事实 | 结论 |
+|---|---|---|
+| 模块 | U4 `ESP32-S3-WROOM-1`；板支持 N8R2/N8R8/N16R8，本机为 **N16R8** | 按 N16R8 约束使用 |
+| Octal PSRAM | 芯片层面 GPIO33–37 被 Octal PSRAM 占用（DQ4–DQ7/DQS）；WROOM-1 模块只引出 GPIO35–37，33/34 无引脚 | **GPIO33–37 一律不分配**；排针上实际可见的是 35–37 |
+| 原生 USB | USB2 Type-C 的 D+/D− → GPIO19/20 | 保留，不分配给 CAN/SPI |
+| USB-UART | USB1 Type-C → U2 `CH343P`；TXD/RXD → U0TXD/U0RXD（GPIO43/44），DTR/RTS 自动下载电路 | 可作为独立烧录/日志口 |
+| RGB | U1 `XL-5050RGBC-WS2812B`，DI = GPIO48，VDD = 5 V | GPIO48 保留 |
+| 电源 | 两路 USB VBUS 经 D1/D2 → 5 V；U3 `CJ6107A33GW` 5 V→3.3 V | 5 V/3.3 V 排针可用 |
+| 按键 | BOOT = GPIO0，RST = CHIP_PU/EN | GPIO0 保留 |
+| 板载 CAN | 无 CAN 控制器/收发器 | 全部 CAN 走外部器件 |
+
+关键排针位置（V1.4）：
+
+| 信号 | 排针 |
+|---|---|
+| GPIO9 / 10 / 11 / 12 / 13 | J1.14 / J1.15 / J1.16 / J1.17 / J1.18 |
+| GPIO5 / 6 | J1.4 / J1.5 |
+| GPIO16 / 17 / 18 | J1.8 / J1.9 / J1.10 |
+| GPIO1 / 2 | J2.3 / J2.4 |
+| GPIO4 / 14 / 15 / 21 | J1.3 / J1.19 / J1.7 / J2.17 |
+| GPIO47 / 38 | J2.16 / J2.9 |
+| GPIO7 / 8 | J1.6 / J1.11 |
+| GPIO19 / 20 | J2.19 / J2.18 |
+| GPIO48 | J2.15 |
+| 3V3 / 5V / GND | J1.1 / J1.21 / J1.22、J2.22 等 |
+
+补充：
+
+- **SPI2 只用 1-line 模式**：GPIO9/14 是 SPI2 的默认 HD/WP 脚。CAN-FD 1 把 GPIO9 当 INT 使用，因此 `spi_bus_config_t` 必须把 `quadwp_io_num`、`quadhd_io_num` 设为 -1，不能启用 quad/dual 线。
+- **SPI3 不要用默认引脚**：ESP32-S3 的 SPI3 默认脚与 N16R8 的 PSRAM 脚重叠；本方案用 GPIO Matrix 把 SPI3 映射到 GPIO18/17/16，合法且必要。
+- **两个 Type-C 不要混**：原生 USB（GPIO19/20）用于 USB Serial/JTAG 或应用 CDC；CH343P（GPIO43/44）是独立 USB-UART，带 DTR/RTS 自动下载。应用一旦把原生 USB 用作 CDC，烧录/日志改走 CH343P。
+- **GPIO39–42** 是 JTAG，**GPIO43/44** 是 UART0，**GPIO0/3/45/46** 是绑带脚，均保留。
+- **GPIO33/34** 在该模块没有引脚；33–37 在芯片层面都不可用，保留列表按 33–37 保守处理。
+
+> 依据：Espressif [ESP32-S3 Hardware Design Guidelines — Schematic Checklist](https://docs.espressif.com/projects/esp-hardware-design-guidelines/en/latest/esp32s3/schematic-checklist.html)
+> 原文为 “GPIO33 ~ GPIO37 are occupied and cannot be used for other functions”，
+> 条件为 1.8 V/3.3 V、octal、in-package/off-package SPI flash/PSRAM
+> （ESP32-S3R8 / S3R16V 等带 Octal PSRAM 的型号）。N16R8 属于该情况。
+
+### 模块、官方 DevKitC 与本板不是一回事
+
+| 名称 | 层级 | 说明 |
+|---|---|---|
+| `ESP32-S3-WROOM-1` / `WROOM-1U` | **模块** | 芯片 + Flash + PSRAM + 天线；WROOM-1 为 PCB 天线，WROOM-1U 为外部天线座。没有 USB 口、USB-UART 桥、按键或排针 |
+| `ESP32-S3-DevKitC-1-N16R8` | **官方开发板** | 搭载 WROOM-1 N16R8 模块的官方板；带 USB 口、USB-UART 桥、稳压、BOOT/RST、RGB、排针 |
+| `YD-ESP32-S3-COREBOARD V1.4` | **第三方开发板（本板）** | 同样搭载 WROOM-1 N16R8，但 USB-UART 是 CH343P、两个 Type-C、RGB/排针布局按 YD 原理图 |
+
+- `N16R8` 是**模块规格**：16 MB Flash + 8 MB Octal PSRAM；不是某一家的板级型号。
+- 因此“官方 DevKitC-1-N16R8”和本板共享**模块级约束**：GPIO33–37 被 Octal PSRAM 占用。
+- 板级差异在于：USB-UART 芯片（本板 CH343P，官方 v1.1 为 single-chip USB-UART bridge，具体型号随版本/克隆板可能不同）、USB 连接器、排针顺序、稳压与指示灯。
+- **不要拿官方 DevKitC 的排针图直接套本板**；本板的 J1/J2 映射以上面的 V1.4 核对表为准。
+
+#### 如何确认手中板型
+
+1. **背面丝印**：`YD-ESP32-S3-COREBOARD V1.4` / `VCC-GND` 才是本节的 YD 板；`ESP32-S3-DevKitC-1` 或没有板名，通常是官方板或克隆板。
+2. **USB-UART 芯片丝印**：YD V1.4 是 `CH343P`；官方 DevKitC 常见 `CP2102N`/CP210x，克隆板两种都可能。
+3. **Linux 枚举**：插 USB-UART 口后看 `lsusb`——
+   - `1a86:xxxx` → CH343P/CH34x；
+   - `10c4:ea60` → CP210x；
+   - `303a:1001` → 原生 USB Serial/JTAG（不是 UART 口）。
+4. **排针连续性**（断电，万用表通断档）：
+   - 官方 DevKitC-1 的 J1 第 1、2 脚都是 3V3，第 3 脚是 EN/RST；
+   - YD V1.4 的 J1 第 1 脚是 3V3，第 2 脚是 EN，第 3 脚是 GPIO4；
+   - 官方 J2 第 1 脚是 GND，随后是 TX/RX；YD J2 的顺序不同。
+   以板上方形焊盘/丝印确定第 1 脚，再按上述差异判断。
+
+> **重要**：如果实物排针顺序与上面 V1.4 核对表不一致，说明它不是 YD V1.4，不能套用该表；请按实际板型的原理图重新核对，或先把背面丝印和 `lsusb` 结果发出来。
+
+### DevKitC-1 兼容第三方板（CH343P，照片中的板）
+
+当前照片板的特征：`ESP32-S3-N16R8` 模块、双 Type-C、CH343P、WS2812（GPIO48），排针顺序与 **官方 ESP32-S3-DevKitC-1** 基本一致，但不是官方板，个别克隆批次可能省略/调换引脚（照片右侧未见 GPIO7）。下表按官方 DevKitC-1 排布，**P0 只需实测 GPIO9–13 与 3V3/5V/GND**。
+
+**J1（3V3/5V 侧）**
+
+| 脚 | 信号 | 脚 | 信号 |
+|---:|---|---:|---|
+| 1 | 3V3 | 12 | GPIO8 |
+| 2 | 3V3 | 13 | GPIO3 |
+| 3 | EN / RST | 14 | GPIO46 |
+| 4 | GPIO4 | 15 | **GPIO9（CAN-FD1 INT）** |
+| 5 | GPIO5（CAN-FD2 INT） | 16 | **GPIO10（CAN-FD1 CS）** |
+| 6 | GPIO6（CAN-FD2 CS） | 17 | **GPIO11（CAN-FD1 MOSI）** |
+| 7 | GPIO7（OLED SDA） | 18 | **GPIO12（CAN-FD1 SCK）** |
+| 8 | GPIO15（CAN2.0B2 CS） | 19 | **GPIO13（CAN-FD1 MISO）** |
+| 9 | GPIO16（SPI3 MISO） | 20 | GPIO14（CAN2.0B2 INT） |
+| 10 | GPIO17（SPI3 MOSI） | 21 | 5V |
+| 11 | GPIO18（SPI3 SCK） | 22 | GND |
+
+**J2（TX/RX 侧）**
+
+| 脚 | 信号 | 脚 | 信号 |
+|---:|---|---:|---|
+| 1 | GND | 12 | GPIO36（N16R8 PSRAM，禁用） |
+| 2 | TX / GPIO43（CH343P） | 13 | GPIO35（N16R8 PSRAM，禁用） |
+| 3 | RX / GPIO44（CH343P） | 14 | GPIO0（BOOT） |
+| 4 | GPIO1（TWAI TX） | 15 | GPIO45（绑带） |
+| 5 | GPIO2（TWAI RX） | 16 | GPIO48（RGB） |
+| 6 | GPIO42 | 17 | GPIO47（W5500 CS） |
+| 7 | GPIO41 | 18 | GPIO21（CAN2.0B3 INT） |
+| 8 | GPIO40 | 19 | GPIO20（USB D+） |
+| 9 | GPIO39 | 20 | GPIO19（USB D-） |
+| 10 | GPIO38（W5500 INT） | 21 | GND |
+| 11 | GPIO37（N16R8 PSRAM，禁用） | 22 | GND |
+
+> **克隆板风险**：照片右侧排针未见 GPIO7，说明不能 100% 按上表盲接。至少用万用表/`gpio_map` 固件确认 GPIO9–13 和电源脚后再接 MCP2518FD；其余脚到 P3/P5 再逐路核对。
+> **USB 口**：CH343P 口枚举为 `/dev/ttyUSB*`（VID `1a86`），原生 USB 为 `/dev/ttyACM*`（VID `303a`）；烧录默认走 CH343P 也可。
 
 **控制器模式脚**：每路收发器的 STBY/NSIL 必须有上电安全默认电平。若需要固件逐路切换模式或复位控制器/W5500，预留在 GPIO 7/8 的 I2C 扩展器上实现，避免额外占用关键 SPI/USB GPIO；扩展器型号和电气默认态需在最终器件选型后确认。即使 MCU/扩展器尚未启动，也必须由硬件电阻保证确定的安全状态。
 
 ![完整产品 GPIO 与总线接线预留图](./images/ESP32-S3-5-CAN-GPIO-接线预留图.svg)
 
-**CAN-FD 1 引脚锁定**：GPIO 9 = INT、GPIO 10 = CS、GPIO 11 = MOSI、GPIO 12 = SCK、GPIO 13 = MISO。后续 CAN-FD 2 共用 SPI2 的 11/12/13，使用独立 CS GPIO 6 和 INT GPIO 5；其他 CAN 与 W5500 均分配到 SPI3，不占用 CAN-FD 1 的这些脚。除非准确的 V1.4 原理图发现板级冲突，或并发压力测试证明 SPI2 架构不满足目标，否则不改这组分配。
+**CAN-FD 1 引脚锁定**：GPIO 9 = INT、GPIO 10 = CS、GPIO 11 = MOSI、GPIO 12 = SCK、GPIO 13 = MISO。后续 CAN-FD 2 共用 SPI2 的 11/12/13，使用独立 CS GPIO 6 和 INT GPIO 5；其他 CAN 与 W5500 均分配到 SPI3，不占用 CAN-FD 1 的这些脚。V1.4 原理图已核对，未发现板级冲突；只有并发压力测试证明 SPI2 架构不满足目标时才调整这组分配。
 
-**资料依据与定版边界**：引脚分配依据用户提供的天线版板卡引脚图及卖家对该板布局的回复；芯片限制核对 [ESP32-S3 Datasheet: GPIO restrictions and peripheral pin assignment](https://documentation.espressif.com/esp32-s3_datasheet_en.pdf) 与 [ESP-IDF GPIO Matrix documentation](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-reference/peripherals/gpio.html)。本地另有的核心板 PDF 元数据创建于 2024-07-22，不能作为 2025-V1.4 版本证明。因此这组脚是明确的产品布线基线，但 PCB 出图前仍需用准确的 V1.4 原理图复核，并完成并发压力测试。
+**资料依据与定版边界**：引脚分配依据用户提供的天线版板卡引脚图及卖家对该板布局的回复；芯片限制核对 [ESP32-S3 Datasheet: GPIO restrictions and peripheral pin assignment](https://documentation.espressif.com/esp32-s3_datasheet_en.pdf) 与 [ESP-IDF GPIO Matrix documentation](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-reference/peripherals/gpio.html)。本次已用 `YD-ESP32-S3-COREBOARD V1.4` 原理图核对（见下节），分配成立；PCB 出图前仍需按产品板复核，并完成并发压力测试。
 
 ID 0–2 保留现有 BSTP v1 含义，新增端点只追加 ID，不重排或复用旧 ID。上位机定义见 `core/bstp.py:Chn`；固件的 CAN 驱动与 Ethernet 数据报接口见 `demo/fireware/main/busspy_interfaces.h`。CAN 控制器经统一 CAN 驱动接口接入；W5500 使用独立 Ethernet 接口，避免把网络包伪装成 CAN 通道。驱动配置、收发和状态接口按通道实例化，使每路配置/错误计数可以独立维护。
 
@@ -63,7 +178,7 @@ ID 0–2 保留现有 BSTP v1 含义，新增端点只追加 ID，不重排或�
 
 ## CAN-FD 1 开发板联调连接记录
 
-此图是现有开发板与 MCP2518FD Pro 模块、OLED 的联调接线子集，不是产品 PCB 供电、保护或连接器图。CAN-FD 1 的信号 GPIO 按上表固定为产品布线基线：SPI2 SCK/MOSI/MISO = GPIO 12/11/13、CS = GPIO 10、INT = GPIO 9；后续 CAN-FD 2 使用同一组 SPI 线及独立 GPIO 6/5。只有当 2025-V1.4 板级核对发现冲突，或并发性能验证不通过时，才调整这组分配。
+此图是现有开发板与 MCP2518FD Pro 模块、OLED 的联调接线子集，不是产品 PCB 供电、保护或连接器图。CAN-FD 1 的信号 GPIO 按上表固定为产品布线基线：SPI2 SCK/MOSI/MISO = GPIO 12/11/13、CS = GPIO 10、INT = GPIO 9；后续 CAN-FD 2 使用同一组 SPI 线及独立 GPIO 6/5。V1.4 原理图核对未发现冲突；只有并发性能验证不通过时才调整这组分配。
 
 ![ESP32-S3、MCP2518FD Pro 与 OLED 开发板联调接线图](./images/ESP32-S3-MCP2518FD-OLED-接线图.svg)
 

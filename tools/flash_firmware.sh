@@ -4,10 +4,14 @@
 # Usage:
 #   tools/flash_firmware.sh [port] [extra idf.py args]
 #
-# With no port it auto-selects the single Espressif USB serial port
-# (VID 0x303A). A device whose USB vendor is not Espressif is refused unless
-# BUSSPY_ALLOW_PORT=1 is set, because /dev/ttyACM0 on the workstation is
-# sometimes occupied by another USB-CAN/USB serial adapter.
+# With no port it auto-selects, in order:
+#   1. the ESP32-S3 native USB Serial/JTAG port  (VID 303A, /dev/ttyACM*)
+#   2. the CH343P USB-UART bridge on the board   (VID 1A86, /dev/ttyUSB*)
+# Any other USB vendor is refused unless BUSSPY_ALLOW_PORT=1 is set.
+#
+# The board has two Type-C ports: the native USB&OTG port (GPIO19/20) and the
+# CH343P USB-UART port (U0TXD/U0RXD = GPIO43/44). When the application takes
+# over the native USB as CDC, use the CH343P port for flashing and logs.
 #
 # IMPORTANT: never erase the full flash. NVS holds the Wi-Fi/device
 # configuration; `idf.py flash` preserves it. Do not add erase-flash.
@@ -18,25 +22,39 @@ FW="${BUSSPY_FIRMWARE_DIR:-$ROOT/demo/fireware}"
 PORT="${1:-}"
 if [ -n "$PORT" ]; then shift; fi
 
+ESP_VID="303a"
+CH343_VID="1a86"
+
 usb_vendor() {
     udevadm info -q property -n "$1" 2>/dev/null | sed -n 's/^ID_VENDOR_ID=//p'
 }
 
-find_esp_port() {
-    local p vid found=()
+usb_model() {
+    udevadm info -q property -n "$1" 2>/dev/null | sed -n 's/^ID_MODEL=//p'
+}
+
+ports_with_vid() {
+    local want="$1" p vid
     for p in /dev/ttyACM* /dev/ttyUSB*; do
         [ -e "$p" ] || continue
         vid="$(usb_vendor "$p")"
-        if [ "$vid" = "303a" ]; then
-            found+=("$p")
+        if [ "$vid" = "$want" ]; then
+            printf '%s\n' "$p"
         fi
     done
-    if [ "${#found[@]}" -eq 1 ]; then
-        printf '%s\n' "${found[0]}"
+}
+
+pick_one() {
+    local label="$1" list=() p
+    while IFS= read -r p; do
+        [ -n "$p" ] && list+=("$p")
+    done < <(ports_with_vid "$2")
+    if [ "${#list[@]}" -eq 1 ]; then
+        printf '%s\n' "${list[0]}"
         return 0
     fi
-    if [ "${#found[@]}" -gt 1 ]; then
-        echo "Multiple Espressif serial ports found: ${found[*]}" >&2
+    if [ "${#list[@]}" -gt 1 ]; then
+        echo "Multiple $label ports found: ${list[*]}" >&2
         echo "Pass the intended port explicitly." >&2
         return 1
     fi
@@ -44,12 +62,16 @@ find_esp_port() {
 }
 
 if [ -z "$PORT" ]; then
-    if ! PORT="$(find_esp_port)"; then
-        echo "No ESP32-S3 USB serial port (VID 303a) found." >&2
+    if PORT="$(pick_one "Espressif (VID 303a)" "$ESP_VID")"; then
+        :
+    elif PORT="$(pick_one "CH343P UART (VID 1a86)" "$CH343_VID")"; then
+        echo "Using CH343P USB-UART port $PORT (native USB not found)." >&2
+    else
+        echo "No ESP32-S3 serial port found (VID 303a or CH343P 1a86)." >&2
         echo "Connected TTY devices:" >&2
         for p in /dev/ttyACM* /dev/ttyUSB*; do
             [ -e "$p" ] || continue
-            echo "  $p  vendor=$(usb_vendor "$p" || true)  model=$(udevadm info -q property -n "$p" 2>/dev/null | sed -n 's/^ID_MODEL=//p')" >&2
+            echo "  $p  vendor=$(usb_vendor "$p" || true)  model=$(usb_model "$p" || true)" >&2
         done
         echo "Connect the board or pass the port explicitly." >&2
         exit 1
@@ -57,13 +79,18 @@ if [ -z "$PORT" ]; then
 fi
 
 VID="$(usb_vendor "$PORT" || true)"
-if [ "$VID" != "303a" ] && [ "${BUSSPY_ALLOW_PORT:-0}" != "1" ]; then
-    MODEL="$(udevadm info -q property -n "$PORT" 2>/dev/null | sed -n 's/^ID_MODEL=//p')"
-    echo "Refusing to flash $PORT: USB vendor ${VID:-unknown} (${MODEL:-unknown}) is not Espressif (303a)." >&2
-    echo "Set BUSSPY_ALLOW_PORT=1 only if you are sure this is the ESP32." >&2
-    exit 1
-fi
-echo "Flashing $PORT (vendor $VID)"
+case "$VID" in
+    "$ESP_VID"|"$CH343_VID") ;;
+    *)
+        if [ "${BUSSPY_ALLOW_PORT:-0}" != "1" ]; then
+            echo "Refusing to flash $PORT: USB vendor ${VID:-unknown} ($(usb_model "$PORT" || true))" >&2
+            echo "is neither Espressif ($ESP_VID) nor CH343P ($CH343_VID)." >&2
+            echo "Set BUSSPY_ALLOW_PORT=1 only if you are sure this is the ESP32." >&2
+            exit 1
+        fi
+        ;;
+esac
+echo "Flashing $PORT (vendor ${VID:-unknown})"
 
 : "${IDF_PATH:=$HOME/esp/esp-idf}"
 export IDF_PATH
@@ -73,6 +100,9 @@ export IDF_PATH
 cd "$FW"
 BAUD_ARGS=()
 if [[ "$PORT" != /dev/ttyACM* ]]; then
+    # CH343P/UART: 460800 has been used successfully for reading and writing
+    # this board. If the link reports data errors, retry with
+    # BUSSPY_FLASH_BAUD=115200.
     BAUD_ARGS=(-b "${BUSSPY_FLASH_BAUD:-460800}")
 fi
 idf.py -p "$PORT" "${BAUD_ARGS[@]}" flash monitor "$@"
