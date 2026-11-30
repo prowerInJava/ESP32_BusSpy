@@ -13,7 +13,7 @@
 | 工作目录 | `~/projects/ESP32_BusSpy`（由本仓库同步） |
 | ESP-IDF | `~/esp/esp-idf`，**v6.1.1**，目标 `esp32s3` |
 | Python | 3.10（ESP-IDF 自带 venv） |
-| 串口 | ESP32-S3 原生 USB 枚举为 `/dev/ttyACM*`（VID `303a`） |
+| 串口 | 原生 USB：`/dev/ttyACM*`（VID `303a`）；板载 CH343P：`/dev/ttyUSB*`（VID `1a86`） |
 | REA | `rea` 6.8.0（Node 24，经 nvm 加载） |
 | Ghidra | `~/tools/ghidra_12.1.x` + JDK 21（路径按本机实际安装调整） |
 
@@ -61,14 +61,15 @@ python tools/sync_linux.py --delete   # 镜像，删除远端已不存在的文�
 ```bash
 cd ~/projects/ESP32_BusSpy
 bash tools/build_firmware.sh              # 默认 demo/fireware → build/
-bash tools/flash_firmware.sh              # 自动选择 VID=303a 的 ESP32 串口
-bash tools/flash_firmware.sh /dev/ttyACM1 # 显式指定端口
+bash tools/flash_firmware.sh              # 自动选原生 303a，其次 CH343P 1a86
+bash tools/flash_firmware.sh /dev/ttyUSB0 # 显式指定 CH343P 端口
 ```
 
 脚本会 `source ~/esp/esp-idf/export.sh`，并默认 `set-target esp32s3`。
-烧录前会检查 USB vendor：**非 Espressif（303a）的端口直接拒绝**，
-避免把其他 USB-CAN/USB 串口设备当成开发板。只有确认无误时才用
-`BUSSPY_ALLOW_PORT=1` 覆盖。
+烧录前会检查 USB vendor：只接受 **原生 USB（303a）** 和 **CH343P（1a86）**，
+其他端口直接拒绝，避免把 USB-CAN 适配器等设备当成开发板。
+CH343P 默认使用 460800；若出现串口数据错误，用 `BUSSPY_FLASH_BAUD=115200` 重试。
+原生 USB 不受波特率影响。只有确认无误时才用 `BUSSPY_ALLOW_PORT=1` 覆盖。
 
 **烧录铁律（来自 DESIGN.md）**：禁止 `idf.py erase-flash`。
 Wi-Fi/设备配置在 NVS，升级必须保留 NVS 与分区布局。
@@ -107,7 +108,7 @@ rea function <binary> --procedure <name> --format md
 | 现象 | 原因 / 处理 |
 |---|---|
 | `Permission denied` 打开串口 | `sudo usermod -aG dialout $USER` 后重新登录 |
-| 烧录脚本报非 303a vendor | 该端口是其他 USB 串口/CAN 适配器，不是 ESP32；让脚本自动选 VID 303a，或显式指定正确端口 |
+| 烧录脚本报非 303a/1a86 vendor | 该端口是其他 USB 串口/CAN 适配器，不是 ESP32；让脚本自动选原生 303a 或 CH343P 1a86，或显式指定正确端口 |
 | SFTP 绝对路径 `ENOENT` | 该账号 SFTP 根目录是家目录，使用相对路径（同步工具已处理） |
 | `idf.py` 找不到 | 未 source `export.sh`；用构建脚本 |
 | 构建需要下载组件 | 首次 `idf.py build` 会拉 `espressif/led_strip`，需网络；离线时放到 `managed_components/` |
