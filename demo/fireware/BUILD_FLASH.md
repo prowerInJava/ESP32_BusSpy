@@ -2,6 +2,14 @@
 
 本文针对 ESP32-S3 核心板和 `demo/fireware` 下的 OLED / Wi-Fi / BLE 联调程序。固件启动时显示“正在加载中”，3 秒后显示 HelloWorld 和 Wi-Fi、BLE 连接状态，同时将板载 WS2812 设为低亮度绿色。
 
+> **环境更新（2026-11-30）**：实际构建/烧录在 Linux 工作站完成，
+> ESP-IDF **v6.1.1**（不是 5.4.2）。Windows 侧编辑后执行
+> `python tools/sync_linux.py`，工作站上执行 `bash tools/build_firmware.sh`
+> 与 `bash tools/flash_firmware.sh`。完整环境见
+> [`docs/LINUX_WORKSTATION.md`](../../docs/LINUX_WORKSTATION.md)。
+> 本文 macOS/ESP-IDF 5.x 的段落保留为历史记录；分区表已按备份布局
+> 固化到 `partitions.csv`，构建需能通过 1.25 MiB 的 app 槽限制。
+
 > **重要：** 烧录会覆盖当前运行的网页配网应用。原应用可以通过完整闪存备份恢复，但烧录前请先确认备份文件仍在且校验值正确。不要执行整片擦除或完整项目烧录。
 
 ## 1. 准备工具和连接
@@ -13,14 +21,14 @@
 5. 确认原板全片备份存在：
 
    ```text
-   ~/Downloads/ESP32-S3-original-flash-20261128-0041.bin
-   SHA-256: 7c3a0c7d531e52eff65c22af9b09712efc46c289a6cac1184dde10b76f5db5e3
+   $HOME/Downloads/ESP32-S3-original-flash-<date>.bin
+   SHA-256: <本地记录的校验值>
    ```
 
    可在终端校验：
 
    ```bash
-   shasum -a 256 "$HOME/Downloads/ESP32-S3-original-flash-20261128-0041.bin"
+   shasum -a 256 "$HOME/Downloads/ESP32-S3-original-flash-<date>.bin"
    ```
 
    备份文件应位于仓库之外，不要提交到 Git。
@@ -81,7 +89,7 @@ test "$(stat -f %z "$APP_BIN")" -le 1310720 || {
 3. 设置端口并仅写应用分区：
 
    ```bash
-   PORT=/dev/cu.usbmodem5D4E2826381
+   PORT=/dev/cu.usbmodem<ID>
    python -m esptool --chip esp32s3 --port "$PORT" write-flash \
        0x10000 "$APP_BIN"
    ```
@@ -107,9 +115,9 @@ idf.py -p "$PORT" monitor
 以下操作会覆盖整片闪存，包括新固件、分区表、OTA 数据及 NVS。只对**原来的同一块板**执行，且先确认 SHA-256、端口和备份文件：
 
 ```bash
-PORT=/dev/cu.usbmodem5D4E2826381
+PORT=/dev/cu.usbmodem<ID>
 python -m esptool --chip esp32s3 --port "$PORT" write-flash 0x0 \
-    "$HOME/Downloads/ESP32-S3-original-flash-20261128-0041.bin"
+    "$HOME/Downloads/ESP32-S3-original-flash-<date>.bin"
 ```
 
 如果 esptool 的串口读取/写入出现数据校验错误，不要把失败当成成功；先检查串口监视器是否关闭、USB 数据线和连接，再用默认波特率重试。
