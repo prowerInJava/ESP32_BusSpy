@@ -22,6 +22,15 @@
 | 以太网侧信号收发 | ❌ 界面与流程先行，固件未实现 |
 | **工程文件（打开即用）** | ❌ **最大缺口**，配置全都不持久化（见 5.4） |
 
+> **CAN-FD 能力对齐基线（同星 TOSUN）**：见 [`TOSUN_PARITY.md`](TOSUN_PARITY.md)。
+> 该文列出设备层/控制器层/工具层全部 CAN-FD 能力、IniMap 反编译证据
+> （通道参数写死、周期语义、E2E 位布局、软件过滤）以及 ESP32 的分阶段验收。
+>
+> **Linux 工作站**：实际环境为 ESP-IDF v6.1.1（`~/esp/esp-idf`），代码在
+> Windows 编辑后经 `tools/sync_linux.py` 同步到 `~/projects/ESP32_BusSpy`，
+> 构建/烧录用 `tools/build_firmware.sh` / `tools/flash_firmware.sh`。
+> 详见 [`LINUX_WORKSTATION.md`](LINUX_WORKSTATION.md)。
+
 **版本号暂不启用** —— 等成品到一定规模再开始管理，届时上位机与固件
 **分开管理、互不绑定**（固件版本由设备在 `HELLO_ACK` 上报，不写死在上位机）。
 
@@ -660,8 +669,12 @@ SYSCLK = 40 MHz（不开 PLL）
 
 ### 4.5 E2E
 
-E2E 配置通过 `CFG_SET` 下发并由固件存入 NVS。支持 `PROFILE_G`、Profile 4 / 11。
-CRC 算法按各 Profile 定义实现：
+E2E 配置通过 `CFG_SET` 下发并由固件存入 NVS。能力目标与 TOSUN
+`config/IniMap` 2026.10.30 对齐：旧式 **PROFILE_G** 与标准
+**Profile 1 / 2 / 4 / 5 / 6 / 7 / 11 / 22**，含 TX Protect、RX Check 与
+`Fault = none|crc|counter` 注入。CRC 算法按各 Profile 定义实现
+（CRC8 / CRC16 / CRC32，DataIDMode 0–3，计数器模 15 等）。详见
+[`TOSUN_PARITY.md`](TOSUN_PARITY.md) 第 3.5 节。
 
 ```
 crc8_calc / profile11_crc8 / profile4_crc32
@@ -721,7 +734,7 @@ ui/*                tkinter / ttkbootstrap
 
 > **不要**在 `core/` 里引入 `fcntl`、`SO_REUSEPORT`、`/proc` 读取或 `subprocess` 调 shell。
 > 一旦引入，Windows 侧就废了。
-> （参照：主仓库的 `inter_sdk/tools/someip_py/client.py:86` 就用了 `SO_REUSEPORT`，
+> （参照：主仓库的 SOME/IP 客户端就用了 `SO_REUSEPORT`，
 > 那是它只跑 Linux 的原因之一。）
 
 #### OTA 让烧录成为一次性问题
@@ -933,8 +946,8 @@ cantools 全量解码          ~75 us/帧    → 4000 帧/s 约占 30% CPU  ← 
      "data": "02 10 03 00 00 00 00 00", "period_ms": 0, "enabled": false},
     {"name": "唤醒帧", "chn": 0, "id": "0x123", "period_ms": 10, "enabled": true}
   ],
-  "watch":  [{"message": "CSCBCMCore_BC_CANFD1_NMCanFrame", "signal": "NM_NodeID"}],
-  "graph":  [{"message": "...", "signal": "VehSpdLgtChks8", "color": "#2e86de"}],
+  "watch":  [{"message": "<Message_Name>", "signal": "<Signal_Name>"}],
+  "graph":  [{"message": "...", "signal": "<Signal_Name>", "color": "#2e86de"}],
   "trace":  {"mode": "fixed", "filter_id": "", "autoscroll": true},
   "layout": {"active_tab": 0, "window_geometry": "1280x800+100+60"}
 }
