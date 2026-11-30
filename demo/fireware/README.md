@@ -25,5 +25,8 @@ this demo, so do not treat stored router credentials as protected at rest.
 
 The BLE peripheral `BusSpy-S3` remains connectable without pairing and exposes
 only the standard GAP/GATT services. Nearby BLE clients can connect, but there
-is no BusSpy data/control service. Recommended toolchain: ESP-IDF 5.4.2. Build
-and flash guidance is in [BUILD_FLASH.md](./BUILD_FLASH.md).
+is no BusSpy data/control service. Recommended toolchain: **ESP-IDF 6.1.1**
+(verified on the Linux workstation; 5.x is the historical target). Build
+and flash guidance is in [BUILD_FLASH.md](./BUILD_FLASH.md), with the
+current Linux workflow in
+[`docs/LINUX_WORKSTATION.md`](../../docs/LINUX_WORKSTATION.md).

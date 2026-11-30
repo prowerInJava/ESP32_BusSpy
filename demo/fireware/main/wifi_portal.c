@@ -147,7 +147,9 @@ static esp_err_t status_handler(httpd_req_t *request)
         }
         esp_netif_ip_info_t ip_info = {0};
         if (esp_netif_get_ip_info(s_sta_netif, &ip_info) == ESP_OK) {
-            ip4addr_ntoa_r(&ip_info.ip, sta_ip, sizeof(sta_ip));
+            /* ESP-IDF 6.x: esp_ip4_addr_t and lwIP ip4_addr_t are distinct
+             * types, so use the esp_netif helper instead of ip4addr_ntoa_r. */
+            esp_ip4addr_ntoa(&ip_info.ip, sta_ip, sizeof(sta_ip));
         }
     }
 
