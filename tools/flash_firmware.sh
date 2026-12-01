@@ -6,7 +6,7 @@
 #
 # With no port it auto-selects, in order:
 #   1. the ESP32-S3 native USB Serial/JTAG port  (VID 303A, /dev/ttyACM*)
-#   2. the CH343P USB-UART bridge on the board   (VID 1A86, /dev/ttyUSB*)
+#   2. the CH343P USB-UART bridge on the board   (VID 1A86, ttyUSB* or ttyACM*)
 # Any other USB vendor is refused unless BUSSPY_ALLOW_PORT=1 is set.
 #
 # The board has two Type-C ports: the native USB&OTG port (GPIO19/20) and the
@@ -95,14 +95,42 @@ echo "Flashing $PORT (vendor ${VID:-unknown})"
 : "${IDF_PATH:=$HOME/esp/esp-idf}"
 export IDF_PATH
 # shellcheck disable=SC1091
+# ESP-IDF's export.sh selects the Python venv from the active python3. If
+# pyenv/conda provides a different Python than the one used by install.sh,
+# export fails looking for a missing idf*_py<ver>_env. Prefer the single
+# installed venv for this IDF version; if several exist, leave the choice to
+# the caller (IDF_PYTHON_ENV_PATH) and export.sh.
+if [ -z "${IDF_PYTHON_ENV_PATH:-}" ]; then
+    idf_ver=$(git -C "$IDF_PATH" describe --tags --always 2>/dev/null \
+        | sed -n 's/^v\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n1)
+    candidates=()
+    if [ -n "$idf_ver" ]; then
+        for env in "$HOME/.espressif/python_env"/idf${idf_ver}_py*_env; do
+            [ -x "$env/bin/python" ] && candidates+=("$env")
+        done
+    else
+        for env in "$HOME/.espressif/python_env"/idf*_py*_env; do
+            [ -x "$env/bin/python" ] && candidates+=("$env")
+        done
+    fi
+    if [ "${#candidates[@]}" -eq 1 ]; then
+        export IDF_PYTHON_ENV_PATH="${candidates[0]}"
+    fi
+fi
+
 . "$IDF_PATH/export.sh" >/dev/null
 
 cd "$FW"
 BAUD_ARGS=()
-if [[ "$PORT" != /dev/ttyACM* ]]; then
-    # CH343P/UART: 460800 has been used successfully for reading and writing
-    # this board. If the link reports data errors, retry with
+if [ "$VID" = "$CH343_VID" ]; then
+    # CH343P can enumerate as /dev/ttyUSB* or /dev/ttyACM* (cdc_acm), so
+    # decide by USB vendor, not by the port name. 460800 has been used
+    # successfully; if the link reports data errors, retry with
     # BUSSPY_FLASH_BAUD=115200.
     BAUD_ARGS=(-b "${BUSSPY_FLASH_BAUD:-460800}")
 fi
-idf.py -p "$PORT" "${BAUD_ARGS[@]}" flash monitor "$@"
+idf.py -p "$PORT" "${BAUD_ARGS[@]}" flash "$@"
+if [ "${BUSSPY_NO_MONITOR:-0}" != "1" ]; then
+    # The application console is 115200; do not reuse the flashing baud here.
+    idf.py -p "$PORT" monitor
+fi

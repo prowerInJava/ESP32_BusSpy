@@ -4,7 +4,7 @@ CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y
 CONFIG_BT_NIMBLE_GATT_SERVER=y
 CONFIG_BT_NIMBLE_GAP_SERVICE=y
 CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
-CONFIG_BT_CTRL_BLE_MAX_ACT=1
+CONFIG_BT_CTRL_BLE_MAX_ACT=3
 
 # N16R8: 16 MB flash. The partition table follows the vendor layout read from
 # the original flash backup so NVS (Wi-Fi/device settings) is preserved.
