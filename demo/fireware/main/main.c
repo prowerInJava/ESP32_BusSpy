@@ -19,6 +19,7 @@
 #include "nimble/nimble_port_freertos.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
+#include "host/util/util.h"
 #include "wifi_portal.h"
 
 #define OLED_SDA_GPIO 7
@@ -47,6 +48,8 @@ static bool s_led_enabled = true;
 static uint32_t s_led_step_ms = 1000;
 
 static void ble_start_advertising(void);
+static bool s_ble_connected;
+static bool s_ble_advertising;
 
 static const uint8_t *font_glyph(char character)
 {
@@ -355,19 +358,30 @@ static int ble_gap_event_handler(struct ble_gap_event *event, void *arg)
     (void)arg;
     switch (event->type) {
     case BLE_GAP_EVENT_CONNECT:
+        s_ble_advertising = false;
         if (event->connect.status == 0) {
+            s_ble_connected = true;
             ESP_LOGI(TAG, "Bluetooth LE client connected");
             xEventGroupSetBits(s_status_events, STATUS_BLE_CONNECTED);
         } else {
+            s_ble_connected = false;
             ESP_LOGW(TAG, "Bluetooth LE connection failed; restarting advertising");
             ble_start_advertising();
         }
         return 0;
     case BLE_GAP_EVENT_DISCONNECT:
+        s_ble_connected = false;
+        s_ble_advertising = false;
         ESP_LOGI(TAG, "Bluetooth LE client disconnected");
         xEventGroupClearBits(s_status_events, STATUS_BLE_CONNECTED);
         break;
     case BLE_GAP_EVENT_ADV_COMPLETE:
+        s_ble_advertising = false;
+        if (s_ble_connected) {
+            /* A connection now owns the only BLE activity; restarting here
+             * would fail with HCI 0x07 (memory capacity exceeded). */
+            return 0;
+        }
         ESP_LOGI(TAG, "Bluetooth LE advertising ended; restarting");
         break;
     default:
@@ -380,6 +394,14 @@ static int ble_gap_event_handler(struct ble_gap_event *event, void *arg)
 
 static void ble_start_advertising(void)
 {
+    if (s_ble_connected || s_ble_advertising) {
+        return;
+    }
+    const int addr_ready = ble_hs_util_ensure_addr(0);
+    if (addr_ready != 0) {
+        ESP_LOGE(TAG, "Could not ensure Bluetooth LE address (%d)", addr_ready);
+        return;
+    }
     uint8_t address_type;
     const int address_result = ble_hs_id_infer_auto(0, &address_type);
     if (address_result != 0) {
@@ -393,6 +415,8 @@ static void ble_start_advertising(void)
     fields.name = (const uint8_t *)BLE_DEVICE_NAME;
     fields.name_len = strlen(BLE_DEVICE_NAME);
     fields.name_is_complete = 1;
+    fields.tx_pwr_lvl_is_present = 1;
+    fields.tx_pwr_lvl = BLE_HS_ADV_TX_PWR_LVL_AUTO;
     const int fields_result = ble_gap_adv_set_fields(&fields);
     if (fields_result != 0) {
         ESP_LOGE(TAG, "Could not set Bluetooth LE advertising data (%d)",
@@ -403,14 +427,24 @@ static void ble_start_advertising(void)
     const struct ble_gap_adv_params parameters = {
         .conn_mode = BLE_GAP_CONN_MODE_UND,
         .disc_mode = BLE_GAP_DISC_MODE_GEN,
+        /* 100 ms advertising interval: easy to discover, still low power. */
+        .itvl_min = BLE_GAP_ADV_ITVL_MS(100),
+        .itvl_max = BLE_GAP_ADV_ITVL_MS(100),
     };
-    const int result = ble_gap_adv_start(address_type, NULL, BLE_HS_FOREVER,
-                                         &parameters, ble_gap_event_handler,
-                                         NULL);
+    int result = ble_gap_adv_start(address_type, NULL, BLE_HS_FOREVER,
+                                   &parameters, ble_gap_event_handler, NULL);
+    if (result == BLE_HS_HCI_ERR(0x07)) {
+        /* Controller memory capacity exceeded: retry once after the previous
+         * activity has been released. */
+        vTaskDelay(pdMS_TO_TICKS(100));
+        result = ble_gap_adv_start(address_type, NULL, BLE_HS_FOREVER,
+                                   &parameters, ble_gap_event_handler, NULL);
+    }
     if (result != 0) {
         ESP_LOGE(TAG, "Could not start Bluetooth LE advertising (%d)", result);
         return;
     }
+    s_ble_advertising = true;
     ESP_LOGI(TAG, "Bluetooth LE device '%s' is connectable without pairing",
              BLE_DEVICE_NAME);
 }

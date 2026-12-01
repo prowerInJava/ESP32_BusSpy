@@ -23,7 +23,7 @@
 #include "wifi_portal.h"
 
 #define WIFI_AP_SSID "BusSpy-S3"
-#define WIFI_AP_MAX_CONNECTIONS 1
+#define WIFI_AP_MAX_CONNECTIONS 4
 #define WIFI_CREDENTIALS_NAMESPACE "busspy_wifi"
 #define WIFI_SCAN_RESULT_LIMIT 20
 #define WIFI_FORM_MAX_LENGTH 256
@@ -193,7 +193,12 @@ static esp_err_t status_handler(httpd_req_t *request)
     if (err != ESP_OK) {
         return err;
     }
-    return httpd_resp_sendstr_chunk(request, "\"}");
+    err = httpd_resp_sendstr_chunk(request, "\"}");
+    if (err != ESP_OK) {
+        return err;
+    }
+    /* Terminate the chunked response; otherwise the browser waits forever. */
+    return httpd_resp_send_chunk(request, NULL, 0);
 }
 
 static esp_err_t scan_handler(httpd_req_t *request)
@@ -251,7 +256,12 @@ static esp_err_t scan_handler(httpd_req_t *request)
     if (err != ESP_OK) {
         return err;
     }
-    return httpd_resp_sendstr_chunk(request, "]}");
+    err = httpd_resp_sendstr_chunk(request, "]}");
+    if (err != ESP_OK) {
+        return err;
+    }
+    /* Terminate the chunked response; otherwise the browser waits forever. */
+    return httpd_resp_send_chunk(request, NULL, 0);
 }
 
 static int hex_value(char ch)
