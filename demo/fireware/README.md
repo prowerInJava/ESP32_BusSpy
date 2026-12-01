@@ -7,8 +7,8 @@ I2C OLED wired as shown in [the wiring guide](../../docs/OLED接线说明.md):
 - SCL: GPIO 8
 - OLED I2C address: auto-detected at `0x3C` or `0x3D`
 
-After reset, the OLED shows `正在加载中` while the Wi-Fi portal and Bluetooth
-Low Energy peripheral start. Three seconds later it shows `HelloWorld`,
+After reset, the OLED shows `LOADING...` / `PLEASE WAIT` while the Wi-Fi portal
+and Bluetooth Low Energy peripheral start. Three seconds later it shows `HelloWorld`,
 `WiFi: ONLINE/OFFLINE`, and `BT: ONLINE/OFFLINE`. Wi-Fi is ONLINE when a phone
 or computer joins the setup hotspot or the station connects to a router; BT
 is ONLINE while a BLE client is connected. The ESP32-S3 supports BLE, not
@@ -23,6 +23,7 @@ device. Saved router credentials are stored in NVS; the firmware does not
 erase NVS or the full flash. NVS encryption/flash encryption is not enabled in
 this demo, so do not treat stored router credentials as protected at rest.
 
+The OLED font in this demo is ASCII-only; it does not render Chinese text.
 The BLE peripheral `BusSpy-S3` remains connectable without pairing and exposes
 only the standard GAP/GATT services. Nearby BLE clients can connect, but there
 is no BusSpy data/control service. Recommended toolchain: **ESP-IDF 6.1.1**
