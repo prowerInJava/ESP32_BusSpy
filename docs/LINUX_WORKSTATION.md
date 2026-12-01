@@ -2,7 +2,7 @@
 
 本工程在 Windows 上编辑，**固件构建与烧录在 Linux 工作站完成**。
 本文记录环境要求与日常命令；具体主机、账号与密码只保存在本地配置中，
-不写入仓库。
+不写入仓库。从零安装 ESP-IDF 的完整步骤见 [`ESP_IDF_SETUP.md`](ESP_IDF_SETUP.md)。
 
 ## 1. 工作站信息
 
@@ -13,7 +13,7 @@
 | 工作目录 | `~/projects/ESP32_BusSpy`（由本仓库同步） |
 | ESP-IDF | `~/esp/esp-idf`，**v6.1.1**，目标 `esp32s3` |
 | Python | 3.10（ESP-IDF 自带 venv） |
-| 串口 | 原生 USB：`/dev/ttyACM*`（VID `303a`）；板载 CH343P：`/dev/ttyUSB*`（VID `1a86`） |
+| 串口 | 原生 USB：`/dev/ttyACM*`（VID `303a`）；板载 CH343P：VID `1a86`，可能枚举为 `ttyUSB*` 或 `ttyACM*`（本机实测为 `ttyACM1`，`cdc_acm` 驱动） |
 | REA | `rea` 6.8.0（Node 24，经 nvm 加载） |
 | Ghidra | `~/tools/ghidra_12.1.x` + JDK 21（路径按本机实际安装调整） |
 
@@ -62,7 +62,7 @@ python tools/sync_linux.py --delete   # 镜像，删除远端已不存在的文�
 cd ~/projects/ESP32_BusSpy
 bash tools/build_firmware.sh              # 默认 demo/fireware → build/
 bash tools/flash_firmware.sh              # 自动选原生 303a，其次 CH343P 1a86
-bash tools/flash_firmware.sh /dev/ttyUSB0 # 显式指定 CH343P 端口
+bash tools/flash_firmware.sh /dev/ttyACM1 # 显式指定 CH343P 端口
 ```
 
 脚本会 `source ~/esp/esp-idf/export.sh`，并默认 `set-target esp32s3`。
@@ -113,3 +113,4 @@ rea function <binary> --procedure <name> --format md
 | `idf.py` 找不到 | 未 source `export.sh`；用构建脚本 |
 | 构建需要下载组件 | 首次 `idf.py build` 会拉 `espressif/led_strip`，需网络；离线时放到 `managed_components/` |
 | REA `missing_analysis_engine` | 未设 `GHIDRA_INSTALL_DIR` / `JAVA_HOME` |
+| `idf6.1_py3.13_env not found` | 交互式 shell 被 pyenv/conda 切了 Python；设置 `IDF_PYTHON_ENV_PATH` 指向已装 venv，或直接用工程脚本 |
