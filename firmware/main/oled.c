@@ -47,6 +47,11 @@ static const uint8_t *font_glyph(char character)
         {0x07, 0x08, 0x70, 0x08, 0x07}, /* Y */
         {0x61, 0x51, 0x49, 0x45, 0x43}, /* Z */
     };
+    /*
+     * 5x7 column-major font: glyph[column] bit0 = top row, bit6 = row 7.
+     * Digits must use the same bit order as letters; the old table was
+     * reversed and showed numbers upside down (5 looked like 2).
+     */
     static const uint8_t digits[][5] = {
         {0x3e, 0x51, 0x49, 0x45, 0x3e}, /* 0 */
         {0x00, 0x42, 0x7f, 0x40, 0x00}, /* 1 */
