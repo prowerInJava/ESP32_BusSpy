@@ -14,6 +14,9 @@
 | 测量 | 示波器 / 逻辑分析仪 | 测位速率、采样点、TDC、时间戳 |
 
 接线：A 的 CANH/CANL ↔ B 的 CANH/CANL；两端 120 Ω；共地；CANH/CANL 用双绞线，短线优先。
+DB9 接线（本机 USBCANFD CAN0）：4=CAN_H、8=CAN_L、3/6/外壳=GND；MCP 侧 7=CH、2=CL。不要按 7/2 盲接。
+MCP 模块 STBY→GND、NS→3V3，确保正常收发模式。
+完整接线图见 [`HARDWARE_PINOUT.md`](HARDWARE_PINOUT.md) 与 [`images/CAN-DB9-接线图.svg`](images/CAN-DB9-接线图.svg)。
 
 > 收发器最高速率必须覆盖目标数据段速率。TJA1051 一类通常到 5 Mbps；
 > 8 Mbps 需要 MCP2562FD / TJA146x 等 CAN-FD 收发器。
@@ -142,3 +145,22 @@ python tools/zqwl_peer.py --mode send --start --id 0x123 --fd --brs \
 结论：PASS / FAIL
 备注（示波器截图、接线、异常）：
 ```
+
+## 7. 实测记录
+
+### 2026-12-02：500 kbps 经典 CAN 双向
+
+| 项目 | 结果 |
+|---|---|
+| 固件 | `firmware/`，MCP2518FD 最小驱动 + 测试循环 |
+| 晶振 | 40 MHz |
+| 收发器 | ATA6560（MCP2518FD Pro） |
+| 速率 | 仲裁 500 kbps，经典 CAN |
+| A 级内部回环 | **PASS**，ID `0x123`，8 字节逐字节一致 |
+| ESP32 → USBCANFD | `0x123` 每 500 ms，USBCANFD CAN0 连续收到 |
+| USBCANFD → ESP32 | `0x321` 发 100 帧，ESP32 收到 **100/100** |
+| ESP32 TX 错误 | **0** |
+| 接线 | USBCANFD CAN0 DB9 **4=CAN_H、8=CAN_L**，MCP DB9 7=CH、2=CL；共地，两端 120 Ω |
+| 结论 | **PASS** |
+
+> 本机 USBCANFD CAN0 的 DB9 不是标准 7/2 定义；接 7/2 时 0 帧，改 4/8 后立即双向通过。后续换适配器仍需先通断确认。

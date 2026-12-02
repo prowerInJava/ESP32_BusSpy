@@ -10,7 +10,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-FW="${BUSSPY_FIRMWARE_DIR:-$ROOT/demo/fireware}"
+FW="${BUSSPY_FIRMWARE_DIR:-$ROOT/firmware}"
 
 : "${IDF_PATH:=$HOME/esp/esp-idf}"
 export IDF_PATH
