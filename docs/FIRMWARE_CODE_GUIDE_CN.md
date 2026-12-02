@@ -242,8 +242,8 @@ tools/flash_firmware.sh /dev/ttyACM1
 
 ## 8. 下一步
 
-- 把 BSTP 从 UART0 迁到原生 USB CDC（产品路径）；
-- 周期引擎（固件本地调度）、E2E、批量 RX/TX、过滤器；
+- 原生 USB CDC 已接入；UART0 仍保留为兼容链路，需持续验证日志干扰下的重同步；
+- 周期引擎已实现，补充 p99 抖动与长稳验收；实现 E2E、批量 RX/TX 和过滤器；
 - 5/8 Mbit/s 位定时与 TDC 标定；
 - 把 TDC 配置持久化到 NVS，并补齐 CFG_ACK 的读回字段。
 
