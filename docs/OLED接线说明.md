@@ -33,5 +33,5 @@ GPIO 7/8 是 OLED I2C 引脚，并按完整产品分配继续保留；MCP2518FD 
 
 1. 拔掉 ESP32-S3 的 USB 电源后再接线，确认 OLED 排针方向和丝印。
 2. 连接后检查没有把 VCC 与 GND 接反，再接 USB。
-3. `demo/fireware` 固件以 GPIO 8/7 初始化 I2C，并自动探测 `0x3C`、`0x3D`；探测不到时会在串口日志报告错误。
-4. 固件使用 SSD1306/SSD1315 兼容初始化序列；上电后应先显示“正在加载中”，3 秒后显示 HelloWorld 和 Wi-Fi、BLE 状态。若显示异常，再核对控制器型号与地址。不要把 `0x78` 直接当作常见 I2C API 所需的 7 位地址。
+3. `demo/fireware` 与产品固件 `firmware/` 都以 GPIO 8/7 初始化 I2C，并自动探测 `0x3C`、`0x3D`；探测不到时会在串口日志报告错误。
+4. 固件使用 SSD1306/SSD1315 兼容初始化序列；产品固件上电先整屏覆盖，再显示 BusSpy 启动页；demo 先显示 `LOADING...` / `PLEASE WAIT`，3 秒后显示 HelloWorld 和 Wi-Fi、BLE 状态。若显示异常，再核对控制器型号与地址。不要把 `0x78` 直接当作常见 I2C API 所需的 7 位地址。

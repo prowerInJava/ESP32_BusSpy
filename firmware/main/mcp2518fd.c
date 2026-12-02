@@ -1,0 +1,456 @@
+#include "mcp2518fd.h"
+
+#include <string.h>
+
+#include "board.h"
+#include "driver/gpio.h"
+#include "driver/spi_master.h"
+#include "esp_log.h"
+#include "freertos/task.h"
+
+#define MCP_SPI_HOST SPI2_HOST
+#define MCP_SPI_CLOCK_HZ (10 * 1000 * 1000)
+
+#define REG_C1CON 0x000
+#define REG_C1NBTCFG 0x004
+#define REG_C1DBTCFG 0x008
+#define REG_C1TDC 0x00C
+#define REG_C1TREC 0x034
+#define REG_C1TXQCON 0x050
+#define REG_C1TXQSTA 0x054
+#define REG_C1TXQUA 0x058
+#define REG_C1FIFOCON1 0x05C
+#define REG_C1FIFOSTA1 0x060
+#define REG_C1FIFOUA1 0x064
+#define REG_C1FLTCON0 0x1D0
+#define REG_C1FLTOBJ0 0x1F0
+#define REG_C1MASK0 0x1F4
+#define REG_OSC 0xE00
+#define REG_DEVID 0xE14
+
+#define REQOP_CONFIG 0x4
+#define REQOP_NORMAL_FD 0x0
+#define REQOP_INTERNAL_LOOPBACK 0x2
+
+static const char *TAG = "mcp2518fd";
+static spi_device_handle_t s_spi;
+static bool s_ready;
+
+static const uint8_t s_dlc_to_len[16] = {
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64,
+};
+
+/* CiTXQUA/CiFIFOUAm return an offset inside the 2 KB message RAM.
+ * The SPI address of message RAM starts at 0x400. */
+static uint16_t ram_address(uint32_t user_address)
+{
+    return (uint16_t)(0x400u + (user_address & 0x7FFu));
+}
+
+static uint8_t len_to_dlc(uint8_t len)
+{
+    if (len <= 8) {
+        return len;
+    }
+    if (len <= 12) return 9;
+    if (len <= 16) return 10;
+    if (len <= 20) return 11;
+    if (len <= 24) return 12;
+    if (len <= 32) return 13;
+    if (len <= 48) return 14;
+    return 15;
+}
+
+static esp_err_t xfer(const uint8_t *tx, uint8_t *rx, size_t length)
+{
+    spi_transaction_t transaction = {
+        .length = length * 8,
+        .tx_buffer = tx,
+        .rx_buffer = rx,
+    };
+    return spi_device_transmit(s_spi, &transaction);
+}
+
+esp_err_t mcp2518fd_read_reg(uint16_t address, uint32_t *value)
+{
+    if (s_spi == NULL || value == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const uint8_t tx[6] = {
+        (uint8_t)((0x03 << 4) | ((address >> 8) & 0x0F)),
+        (uint8_t)address, 0, 0, 0, 0,
+    };
+    uint8_t rx[6] = {0};
+    esp_err_t err = xfer(tx, rx, sizeof(tx));
+    if (err != ESP_OK) {
+        return err;
+    }
+    /* 2-byte command/address header; SFR is little-endian. */
+    *value = (uint32_t)rx[2] |
+             ((uint32_t)rx[3] << 8) |
+             ((uint32_t)rx[4] << 16) |
+             ((uint32_t)rx[5] << 24);
+    return ESP_OK;
+}
+
+esp_err_t mcp2518fd_write_reg(uint16_t address, uint32_t value)
+{
+    if (s_spi == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const uint8_t tx[6] = {
+        (uint8_t)((0x02 << 4) | ((address >> 8) & 0x0F)),
+        (uint8_t)address,
+        (uint8_t)value, (uint8_t)(value >> 8),
+        (uint8_t)(value >> 16), (uint8_t)(value >> 24),
+    };
+    return xfer(tx, NULL, sizeof(tx));
+}
+
+static esp_err_t ram_read(uint16_t address, uint8_t *data, size_t length)
+{
+    if ((length % 4) != 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    uint8_t tx[2 + 72] = {0};
+    uint8_t rx[2 + 72] = {0};
+    tx[0] = (uint8_t)((0x03 << 4) | ((address >> 8) & 0x0F));
+    tx[1] = (uint8_t)address;
+    esp_err_t err = xfer(tx, rx, 2 + length);
+    if (err != ESP_OK) {
+        return err;
+    }
+    memcpy(data, &rx[2], length);
+    return ESP_OK;
+}
+
+static esp_err_t ram_write(uint16_t address, const uint8_t *data, size_t length)
+{
+    if ((length % 4) != 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    uint8_t tx[2 + 72];
+    tx[0] = (uint8_t)((0x02 << 4) | ((address >> 8) & 0x0F));
+    tx[1] = (uint8_t)address;
+    memcpy(&tx[2], data, length);
+    return xfer(tx, NULL, 2 + length);
+}
+
+static esp_err_t request_mode(uint8_t reqop)
+{
+    uint32_t con;
+    esp_err_t err = mcp2518fd_read_reg(REG_C1CON, &con);
+    if (err != ESP_OK) {
+        return err;
+    }
+    con &= ~(0x7u << 24);
+    con |= ((uint32_t)(reqop & 0x7) << 24);
+    err = mcp2518fd_write_reg(REG_C1CON, con);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    for (int i = 0; i < 100; i++) {
+        err = mcp2518fd_read_reg(REG_C1CON, &con);
+        if (err != ESP_OK) {
+            return err;
+        }
+        if (((con >> 21) & 0x7) == reqop) {
+            return ESP_OK;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    ESP_LOGE(TAG, "mode %u timeout, C1CON=0x%08lX", reqop,
+             (unsigned long)con);
+    return ESP_ERR_TIMEOUT;
+}
+
+static esp_err_t controller_reset(void)
+{
+    const uint8_t tx[2] = {0x00, 0x00};
+    esp_err_t err = xfer(tx, NULL, sizeof(tx));
+    if (err == ESP_OK) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return err;
+}
+
+static esp_err_t configure_controller(void)
+{
+    /* 40 MHz / (1 * 80 TQ) = 500 kbit/s, sample point 81.25%. */
+    esp_err_t err = mcp2518fd_write_reg(REG_C1NBTCFG, 0x003F0E07);
+    if (err != ESP_OK) return err;
+
+    /* 40 MHz / (1 * 20 TQ) = 2 Mbit/s data phase (unused for classic). */
+    if ((err = mcp2518fd_write_reg(REG_C1DBTCFG, 0x000F0203)) != ESP_OK) return err;
+    /* Auto TDC for the data phase. */
+    if ((err = mcp2518fd_write_reg(REG_C1TDC, 0x00020000)) != ESP_OK) return err;
+
+    uint32_t con;
+    /* TXQ: 64-byte payload, depth 1, TX enable, FIFO reset. */
+    if ((err = mcp2518fd_write_reg(REG_C1TXQCON, 0xE0000480)) != ESP_OK) return err;
+    /* RX FIFO1: 64-byte payload, 16-message queue, RX, FIFO reset. */
+    if ((err = mcp2518fd_write_reg(REG_C1FIFOCON1, 0xEF000400)) != ESP_OK) return err;
+
+    /* Filter 0: accept everything into FIFO1. Configure the object and mask
+     * while the filter is disabled, then enable it. */
+    if ((err = mcp2518fd_write_reg(REG_C1FLTOBJ0, 0x00000000)) != ESP_OK) return err;
+    if ((err = mcp2518fd_write_reg(REG_C1MASK0, 0x00000000)) != ESP_OK) return err;
+    if ((err = mcp2518fd_write_reg(REG_C1FLTCON0, 0x00000081)) != ESP_OK) return err;
+
+    /* Reserve TXQ RAM and select one-shot TX after the FIFO sizes are set. */
+    if ((err = mcp2518fd_read_reg(REG_C1CON, &con)) != ESP_OK) return err;
+    con &= ~(1u << 12);                 /* BRSDIS = 0 */
+    con &= ~(1u << 19);                 /* STEF = 0: no TEF */
+    con |= (1u << 20);                  /* TXQEN = 1 */
+    con |= (1u << 16);                  /* RTXAT = 1: one-shot TX */
+    con |= (1u << 5);                   /* ISOCRCEN = 1 */
+    if ((err = mcp2518fd_write_reg(REG_C1CON, con)) != ESP_OK) return err;
+
+    return ESP_OK;
+}
+
+esp_err_t mcp2518fd_init(void)
+{
+    if (s_ready) {
+        return ESP_OK;
+    }
+
+    const spi_bus_config_t bus_config = {
+        .mosi_io_num = BOARD_CAN1_MOSI_GPIO,
+        .miso_io_num = BOARD_CAN1_MISO_GPIO,
+        .sclk_io_num = BOARD_CAN1_SCK_GPIO,
+        .quadwp_io_num = -1,
+        .quadhd_io_num = -1,
+        .max_transfer_sz = 128,
+    };
+    esp_err_t err = spi_bus_initialize(MCP_SPI_HOST, &bus_config, SPI_DMA_CH_AUTO);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "SPI bus init failed: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    const spi_device_interface_config_t device_config = {
+        .clock_speed_hz = MCP_SPI_CLOCK_HZ,
+        .mode = 0,
+        .spics_io_num = BOARD_CAN1_CS_GPIO,
+        .queue_size = 1,
+    };
+    err = spi_bus_add_device(MCP_SPI_HOST, &device_config, &s_spi);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "SPI device add failed: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    /* The controller may not be in Configuration mode after a warm reset. */
+    if ((err = request_mode(REQOP_CONFIG)) != ESP_OK) {
+        ESP_LOGE(TAG, "Could not enter configuration mode: %s",
+                 esp_err_to_name(err));
+        return err;
+    }
+    if ((err = controller_reset()) != ESP_OK) {
+        ESP_LOGE(TAG, "Reset failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    if ((err = request_mode(REQOP_CONFIG)) != ESP_OK) {
+        ESP_LOGE(TAG, "Not in configuration mode after reset: %s",
+                 esp_err_to_name(err));
+        return err;
+    }
+    if ((err = configure_controller()) != ESP_OK) {
+        ESP_LOGE(TAG, "Register configuration failed: %s",
+                 esp_err_to_name(err));
+        return err;
+    }
+
+    s_ready = true;
+    ESP_LOGI(TAG, "MCP2518FD configured for 500 kbit/s classic CAN");
+    return ESP_OK;
+}
+
+esp_err_t mcp2518fd_set_normal(void)
+{
+    /* The mode FSM does not allow a direct Internal-Loopback -> Normal
+     * transition; go through Configuration first. */
+    esp_err_t err = request_mode(REQOP_CONFIG);
+    if (err != ESP_OK) {
+        return err;
+    }
+    return request_mode(REQOP_NORMAL_FD);
+}
+
+esp_err_t mcp2518fd_set_internal_loopback(void)
+{
+    esp_err_t err = request_mode(REQOP_CONFIG);
+    if (err != ESP_OK) {
+        return err;
+    }
+    return request_mode(REQOP_INTERNAL_LOOPBACK);
+}
+
+esp_err_t mcp2518fd_send(const mcp2518fd_frame_t *frame, TickType_t timeout)
+{
+    if (!s_ready || frame == NULL || frame->dlc > MCP2518FD_MAX_DATA) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!frame->fd && frame->dlc > 8) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    uint32_t txqua;
+    esp_err_t err = mcp2518fd_read_reg(REG_C1TXQUA, &txqua);
+    if (err != ESP_OK) {
+        return err;
+    }
+    const uint16_t address = ram_address(txqua);
+
+    uint32_t t0;
+    if (frame->extended) {
+        const uint32_t sid = (frame->id >> 18) & 0x7FF;
+        const uint32_t eid = frame->id & 0x3FFFF;
+        t0 = (eid << 11) | sid;
+    } else {
+        t0 = frame->id & 0x7FF;
+    }
+
+    const uint8_t dlc_code = frame->fd ? len_to_dlc(frame->dlc) : frame->dlc;
+    uint32_t t1 = dlc_code;
+    if (frame->extended) t1 |= (1u << 4);
+    if (frame->brs && frame->fd) t1 |= (1u << 6);
+    if (frame->fd) t1 |= (1u << 7);
+
+    uint8_t object[72] = {0};
+    object[0] = (uint8_t)t0;
+    object[1] = (uint8_t)(t0 >> 8);
+    object[2] = (uint8_t)(t0 >> 16);
+    object[3] = (uint8_t)(t0 >> 24);
+    object[4] = (uint8_t)t1;
+    object[5] = (uint8_t)(t1 >> 8);
+    object[6] = (uint8_t)(t1 >> 16);
+    object[7] = (uint8_t)(t1 >> 24);
+    memcpy(&object[8], frame->data, frame->dlc);
+    const size_t object_length = 8 + ((frame->dlc + 3) & ~3u);
+
+    if ((err = ram_write(address, object, object_length)) != ESP_OK) {
+        return err;
+    }
+
+    uint32_t txqcon;
+    if ((err = mcp2518fd_read_reg(REG_C1TXQCON, &txqcon)) != ESP_OK) {
+        return err;
+    }
+    txqcon |= (1u << 8); /* UINC: commit the message object */
+    txqcon &= ~(1u << 9);
+    if ((err = mcp2518fd_write_reg(REG_C1TXQCON, txqcon)) != ESP_OK) {
+        return err;
+    }
+    txqcon &= ~(1u << 8);
+    txqcon |= (1u << 9); /* TXREQ */
+    if ((err = mcp2518fd_write_reg(REG_C1TXQCON, txqcon)) != ESP_OK) {
+        return err;
+    }
+
+    const TickType_t start = xTaskGetTickCount();
+    uint32_t status = 0;
+    while ((xTaskGetTickCount() - start) < timeout) {
+        if ((err = mcp2518fd_read_reg(REG_C1TXQSTA, &status)) != ESP_OK) {
+            return err;
+        }
+        if (status & (1u << 2)) { /* TXQEIF: queue empty */
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    if ((status & (1u << 2)) == 0) {
+        return ESP_ERR_TIMEOUT;
+    }
+    if (status & (1u << 5)) { /* TXERR */
+        mcp2518fd_write_reg(REG_C1TXQSTA, 0);
+        return ESP_FAIL;
+    }
+    if (status & (1u << 7)) { /* TXABT */
+        mcp2518fd_write_reg(REG_C1TXQSTA, 0);
+        return ESP_ERR_INVALID_STATE;
+    }
+    return ESP_OK;
+}
+
+esp_err_t mcp2518fd_receive(mcp2518fd_frame_t *frame)
+{
+    if (!s_ready || frame == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    uint32_t status;
+    esp_err_t err = mcp2518fd_read_reg(REG_C1FIFOSTA1, &status);
+    if (err != ESP_OK) {
+        return err;
+    }
+    if ((status & 1u) == 0) { /* FIFO not empty */
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    uint32_t user_address;
+    if ((err = mcp2518fd_read_reg(REG_C1FIFOUA1, &user_address)) != ESP_OK) {
+        return err;
+    }
+
+    uint8_t object[72] = {0};
+    const uint16_t rx_address = ram_address(user_address);
+    if ((err = ram_read(rx_address, object, sizeof(object))) != ESP_OK) {
+        return err;
+    }
+
+    const uint32_t r0 = (uint32_t)object[0] |
+                        ((uint32_t)object[1] << 8) |
+                        ((uint32_t)object[2] << 16) |
+                        ((uint32_t)object[3] << 24);
+    const uint32_t r1 = (uint32_t)object[4] |
+                        ((uint32_t)object[5] << 8) |
+                        ((uint32_t)object[6] << 16) |
+                        ((uint32_t)object[7] << 24);
+
+    memset(frame, 0, sizeof(*frame));
+    frame->extended = (r1 & (1u << 4)) != 0;
+    frame->fd = (r1 & (1u << 7)) != 0;
+    frame->brs = (r1 & (1u << 6)) != 0;
+    if (frame->extended) {
+        const uint32_t sid = r0 & 0x7FF;
+        const uint32_t eid = (r0 >> 11) & 0x3FFFF;
+        frame->id = (sid << 18) | eid;
+    } else {
+        frame->id = r0 & 0x7FF;
+    }
+
+    const uint8_t dlc_code = (uint8_t)(r1 & 0xF);
+    frame->dlc = s_dlc_to_len[dlc_code];
+    memcpy(frame->data, &object[8], frame->dlc);
+
+    uint32_t fifocon;
+    if ((err = mcp2518fd_read_reg(REG_C1FIFOCON1, &fifocon)) != ESP_OK) {
+        return err;
+    }
+    fifocon |= (1u << 8); /* UINC */
+    return mcp2518fd_write_reg(REG_C1FIFOCON1, fifocon);
+}
+
+uint32_t mcp2518fd_debug_devinfo(void)
+{
+    uint32_t value = 0;
+    mcp2518fd_read_reg(REG_DEVID, &value);
+    return value;
+}
+
+uint32_t mcp2518fd_debug_osc(void)
+{
+    uint32_t value = 0;
+    mcp2518fd_read_reg(REG_OSC, &value);
+    return value;
+}
+
+uint32_t mcp2518fd_debug_trec(void)
+{
+    uint32_t value = 0;
+    mcp2518fd_read_reg(REG_C1TREC, &value);
+    return value;
+}
