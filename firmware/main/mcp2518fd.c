@@ -8,6 +8,15 @@
 #include "esp_log.h"
 #include "freertos/task.h"
 
+/*
+ * MCP2518FD minimal driver (P0).
+ * - SPI2 access to SFRs and the 2 KB message RAM.
+ * - 500 kbit/s nominal + 2 Mbit/s data phase.
+ * - Configuration / Internal Loopback / Normal FD modes.
+ * - TXQ transmit, RX FIFO1 receive.
+ * Keep comments short; detailed notes live in docs/FIRMWARE_CODE_GUIDE_CN.md.
+ */
+
 #define MCP_SPI_HOST SPI2_HOST
 #define MCP_SPI_CLOCK_HZ (10 * 1000 * 1000)
 
@@ -73,6 +82,12 @@ static esp_err_t xfer(const uint8_t *tx, uint8_t *rx, size_t length)
 
 esp_err_t mcp2518fd_read_reg(uint16_t address, uint32_t *value)
 {
+    /*
+     * 2-byte command/address header:
+     *   byte0 = 4-bit READ(0011) | address[11:8]
+     *   byte1 = address[7:0]
+     * Followed by 4 little-endian data bytes.
+     */
     if (s_spi == NULL || value == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -95,6 +110,7 @@ esp_err_t mcp2518fd_read_reg(uint16_t address, uint32_t *value)
 
 esp_err_t mcp2518fd_write_reg(uint16_t address, uint32_t value)
 {
+    /* Same 2-byte header, then 4 little-endian data bytes. */
     if (s_spi == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -138,6 +154,11 @@ static esp_err_t ram_write(uint16_t address, const uint8_t *data, size_t length)
 
 static esp_err_t request_mode(uint8_t reqop)
 {
+    /*
+     * REQOP[26:24] = requested mode, OPMOD[23:21] = current mode.
+     * Poll OPMOD after writing REQOP. Normal FD and Internal Loopback
+     * must pass through Configuration; set_normal() handles that.
+     */
     uint32_t con;
     esp_err_t err = mcp2518fd_read_reg(REG_C1CON, &con);
     if (err != ESP_OK) {
@@ -177,6 +198,11 @@ static esp_err_t controller_reset(void)
 
 static esp_err_t configure_controller(void)
 {
+    /*
+     * Configuration mode only.
+     * 40 MHz: 500 kbit/s = 80 TQ, 2 Mbit/s = 20 TQ.
+     * TXQ: 1 x 64 B. RX FIFO1: 16 x 64 B. Filter 0 accepts all to FIFO1.
+     */
     /* 40 MHz / (1 * 80 TQ) = 500 kbit/s, sample point 81.25%. */
     esp_err_t err = mcp2518fd_write_reg(REG_C1NBTCFG, 0x003F0E07);
     if (err != ESP_OK) return err;
@@ -290,6 +316,11 @@ esp_err_t mcp2518fd_set_internal_loopback(void)
 
 esp_err_t mcp2518fd_send(const mcp2518fd_frame_t *frame, TickType_t timeout)
 {
+    /*
+     * TXQ: read TXQUA, write T0/T1/data, set UINC then TXREQ.
+     * Keep UINC and TXREQ in separate writes; together they can queue the
+     * next uninitialized object instead of this one.
+     */
     if (!s_ready || frame == NULL || frame->dlc > MCP2518FD_MAX_DATA) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -377,6 +408,10 @@ esp_err_t mcp2518fd_send(const mcp2518fd_frame_t *frame, TickType_t timeout)
 
 esp_err_t mcp2518fd_receive(mcp2518fd_frame_t *frame)
 {
+    /*
+     * RX FIFO1: wait for non-empty, map FIFOUA1 + 0x400, parse R0/R1/data,
+     * then set FIFOCON1.UINC. RXTSEN=0, so data starts at offset 8.
+     */
     if (!s_ready || frame == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
