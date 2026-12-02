@@ -60,9 +60,15 @@ python tools/sync_linux.py --delete   # 镜像，删除远端已不存在的文�
 
 ```bash
 cd ~/projects/ESP32_BusSpy
-bash tools/build_firmware.sh              # 默认 demo/fireware → build/
+bash tools/build_firmware.sh              # 默认 firmware/ → build/
 bash tools/flash_firmware.sh              # 自动选原生 303a，其次 CH343P 1a86
 bash tools/flash_firmware.sh /dev/ttyACM1 # 显式指定 CH343P 端口
+```
+
+构建 demo（而非产品固件）时显式指定目录：
+
+```bash
+BUSSPY_FIRMWARE_DIR="$PWD/demo/fireware" bash tools/build_firmware.sh
 ```
 
 脚本会 `source ~/esp/esp-idf/export.sh`，并默认 `set-target esp32s3`。

@@ -184,10 +184,10 @@ idf.py build
 idf.py -p /dev/ttyACM1 -b 460800 flash monitor
 ```
 
-OLED demo：
+BusSpy 产品固件：
 
 ```bash
-cd ~/projects/ESP32_BusSpy/demo/fireware
+cd ~/projects/ESP32_BusSpy/firmware
 [ -f sdkconfig ] || idf.py set-target esp32s3
 idf.py build
 idf.py -p /dev/ttyACM1 -b 460800 flash monitor
