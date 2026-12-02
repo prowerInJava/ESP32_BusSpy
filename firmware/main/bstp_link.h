@@ -1,0 +1,26 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "esp_err.h"
+#include "mcp2518fd.h"
+
+/* Start the UART0 BSTP link and its receive task. */
+esp_err_t bstp_link_start(void);
+
+/* Send one received CAN frame to the host as an RX_FRAME packet. */
+void bstp_link_send_rx(const mcp2518fd_frame_t *frame, uint8_t channel,
+                       uint32_t ts_us);
+
+/* Update the device-side TX counters used in STAT. */
+void bstp_link_note_tx(bool ok);
+
+/* Read the device-side counters for the local display. */
+void bstp_link_get_counters(uint32_t *rx, uint32_t *tx, uint32_t *fail);
+
+/* True when a host packet was seen within the last 3 seconds. */
+bool bstp_link_host_connected(void);
+
+/* Feed bytes received from the native USB CDC endpoint. */
+void bstp_link_usb_rx(const uint8_t *data, size_t length);

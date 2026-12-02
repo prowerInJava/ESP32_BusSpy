@@ -87,18 +87,35 @@ class MainWindow(tb.Window):
             self._apply_chrome()
             self._update_title()
         finally:
-            geometry = self.settings.get("window_geometry")
-            if geometry:
-                try:
-                    self.geometry(geometry)
-                    self.deiconify()
-                except tk.TclError:
-                    show_centered(self, 1280, 800)
-            else:
-                show_centered(self, 1280, 800)
+            self._restore_geometry()
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(REFRESH_MS, self._tick)
+
+    def _restore_geometry(self):
+        """Restore a normal window that keeps the title bar and Dock visible.
+
+        Saved geometry is ignored when it would cover the desktop panel or
+        land off-screen (older builds maximized the window by setting the
+        full screen size, which hid the GNOME top bar).
+        """
+        screen_w = self.winfo_screenwidth()
+        screen_h = self.winfo_screenheight()
+        max_w, max_h = screen_w - 80, screen_h - 120
+        geometry = self.settings.get("window_geometry")
+        if geometry:
+            try:
+                size, x, y = geometry.split("+", 2)
+                width, height = (int(v) for v in size.split("x"))
+                if (width <= max_w and height <= max_h and
+                        0 <= int(x) <= screen_w - width and
+                        0 <= int(y) <= screen_h - height):
+                    self.geometry(geometry)
+                    self.deiconify()
+                    return
+            except (ValueError, TypeError):
+                pass
+        show_centered(self, min(1500, max_w), min(900, max_h))
 
     # ---------- 布局 ----------
 
@@ -158,6 +175,9 @@ class MainWindow(tb.Window):
         dev_menu.add_command(label="Bus On", command=lambda: self._bus(True))
         dev_menu.add_command(label="Bus Off", command=lambda: self._bus(False))
         dev_menu.add_command(label="复位设备", command=self._reset_device)
+        dev_menu.add_separator()
+        dev_menu.add_command(label="CAN-FD / TDC 配置…",
+                             command=self._open_canfd_config)
 
         theme_menu = self._add_menu(bar, "主题")
         self.theme_var = tk.StringVar(value=self.style.theme.name)
@@ -204,7 +224,7 @@ class MainWindow(tb.Window):
         combo.bind("<<ComboboxSelected>>", lambda _e: self._on_conn_mode())
 
         self.target_var = tk.StringVar(value=self.settings.get("target", ""))
-        self.target_combo = tb.Combobox(bar, textvariable=self.target_var, width=22)
+        self.target_combo = tb.Combobox(bar, textvariable=self.target_var, width=24)
         self.target_combo.pack(side=LEFT, padx=6)
         tb.Button(bar, text="刷新", bootstyle="secondary-outline", width=4,
                   command=self._refresh_targets).pack(side=LEFT)
@@ -272,16 +292,20 @@ class MainWindow(tb.Window):
         mode = self.conn_mode.get()
         if mode == CONN_USB:
             candidates = SerialTransport.list_candidates()
-            values = [f"{dev}" for dev, _text in candidates]
+            self._port_map = {display: dev for dev, display in candidates}
+            values = list(self._port_map)
             self.target_combo.configure(values=values)
-            if values and not self.target_var.get().startswith(("COM", "/dev")):
+            if values and self.target_var.get() not in self._port_map:
                 self.target_var.set(values[0])
             if not values:
                 self.target_var.set("")
         elif mode == CONN_UDP:
+            self._port_map = {}
             self.target_combo.configure(values=["192.168.1.50:8000"])
             if ":" not in self.target_var.get():
                 self.target_var.set("192.168.1.50:8000")
+        else:
+            self._port_map = {}
 
     def connect(self):
         if self.device is not None:
@@ -291,12 +315,13 @@ class MainWindow(tb.Window):
             if mode == CONN_MOCK:
                 device = MockDevice(frame_rate=400)
             elif mode == CONN_USB:
-                port = self.target_var.get().strip()
-                if not port:
+                target = self.target_var.get().strip()
+                if not target:
                     messagebox.showwarning("没有串口",
                                            "未找到 ESP32 设备。请插好 USB 后点「刷新」。")
                     return
-                device = Device.over_usb(port)
+                port = getattr(self, "_port_map", {}).get(target, target)
+                device = Device.over_usb(port, baudrate=115200)
             else:
                 target = self.target_var.get().strip()
                 host, _, port_text = target.partition(":")
@@ -348,6 +373,12 @@ class MainWindow(tb.Window):
     def _reset_device(self):
         if self.require_device():
             self.device.reset()
+
+    def _open_canfd_config(self):
+        if not self.require_device():
+            return
+        from BusSpyTool.ui.canfd_config import CanFdConfigDialog
+        CanFdConfigDialog(self, self)
 
     # ---------- 数据库 ----------
 

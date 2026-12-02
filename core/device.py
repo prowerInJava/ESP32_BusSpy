@@ -62,13 +62,17 @@ class Device:
         self.stat: Stat = Stat()
         self._listeners: List[Callable[[List[Frame]], None]] = []
         self._stat_listeners: List[Callable[[Stat], None]] = []
+        self._config_listeners: List[Callable[[bstp.ConfigAck], None]] = []
+        self._config_event = threading.Event()
+        self._config_ack: Optional[bstp.ConfigAck] = None
+        self._hello_event = threading.Event()
         self._cyc_slots: Dict[int, bstp.CycSlot] = {}
         self._next_slot = 0
 
     # ---------- 工厂 ----------
 
     @classmethod
-    def over_usb(cls, port: str, baudrate: int = 921600) -> "Device":
+    def over_usb(cls, port: str, baudrate: int = 115200) -> "Device":
         return cls(SerialTransport(port, baudrate))
 
     @classmethod
@@ -89,6 +93,7 @@ class Device:
 
         self._stop.clear()
         self._last_rx_seq = None
+        self._hello_event.clear()
         self.connected = True
 
         self._rx_thread = threading.Thread(target=self._rx_loop, name="bstp-rx", daemon=True)
@@ -97,6 +102,12 @@ class Device:
         self._stat_thread.start()
 
         self._send(Packet(MsgType.HELLO, self._take_seq()))
+        if not self._hello_event.wait(1.5):
+            logger.error("设备未响应 HELLO：%s", self.transport.description)
+            self._stop.set()
+            self.connected = False
+            self.transport.close()
+            return False
         logger.info("已连接 %s", self.transport.description)
         return True
 
@@ -118,6 +129,34 @@ class Device:
 
     def add_stat_listener(self, callback: Callable[[Stat], None]):
         self._stat_listeners.append(callback)
+
+    def add_config_listener(self, callback: Callable[[bstp.ConfigAck], None]):
+        self._config_listeners.append(callback)
+
+    # ---------- CAN-FD / TDC 配置 ----------
+
+    def set_canfd_config(self, config: bstp.CanFdConfig,
+                         timeout: float = 2.0) -> Optional[bstp.ConfigAck]:
+        """下发 CFG_SET 并等待 CFG_ACK。超时返回 None。"""
+        self._config_event.clear()
+        self._config_ack = None
+        self._send(Packet(MsgType.CFG_SET, self._take_seq(),
+                          payload=config.encode()))
+        if self._config_event.wait(timeout):
+            return self._config_ack
+        return None
+
+    def calibrate_tdc(self, config: Optional[bstp.CanFdConfig] = None,
+                      timeout: float = 60.0) -> Optional[bstp.ConfigAck]:
+        """让固件扫 TDC 偏移并返回建议值。"""
+        config = config or bstp.CanFdConfig()
+        self._config_event.clear()
+        self._config_ack = None
+        self._send(Packet(MsgType.CFG_CALIBRATE, self._take_seq(),
+                          payload=config.encode()))
+        if self._config_event.wait(timeout):
+            return self._config_ack
+        return None
 
     # ---------- 发送 ----------
 
@@ -250,6 +289,21 @@ class Device:
                     callback(self.stat)
                 except Exception as error:
                     logger.debug("状态监听回调异常: %s", error)
+        elif packet.msg_type == MsgType.HELLO_ACK:
+            self._hello_event.set()
+        elif packet.msg_type == MsgType.CFG_ACK:
+            try:
+                ack = bstp.ConfigAck.decode(packet.payload)
+            except bstp.BstpError:
+                self.counters.bad_packets += 1
+                return
+            self._config_ack = ack
+            self._config_event.set()
+            for callback in self._config_listeners:
+                try:
+                    callback(ack)
+                except Exception as error:
+                    logger.debug("配置监听回调异常: %s", error)
         elif packet.msg_type == MsgType.ERROR:
             logger.warning("设备报错: %s", packet.payload[:120])
 

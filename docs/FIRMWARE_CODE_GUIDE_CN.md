@@ -1,8 +1,9 @@
 # BusSpy 固件代码导读（中文）
 
 本文配合 `firmware/` 阅读，解释每个文件、关键函数和寄存器配置在做什么。
-代码里的注释可以使用中文；日志字符串和 OLED 字符串仍保持 ASCII，因为
-当前 OLED 字库只包含 5×7 英文字符。
+固件 C 源码使用**短英文注释**（ASCII，避免编码/工具链差异）；详细中文
+说明放在本文。日志和 OLED 字符串保持 ASCII，因为当前 OLED 字库只有
+5×7 英文字符。
 
 ## 1. 文件地图
 
@@ -14,14 +15,16 @@ firmware/
   main/
     board.h                    板级引脚唯一来源
     oled.c / oled.h            SSD1306/SSD1315 驱动 + 5×7 字库
-    mcp2518fd.c / .h           MCP2518FD 最小 SPI 驱动
-    main.c                     启动流程、回环测试、总线测试循环
+    mcp2518fd.c / .h           MCP2518FD 驱动 + TDC API/扫参
+    bstp_link.c / .h           BSTP over UART0（HELLO/TX/RX/STAT/CFG）
+    main.c                     启动、CAN RX 任务、OLED 状态页
 ```
 
 依赖方向：
 
 ```text
 main.c ──> mcp2518fd.c ──> board.h + ESP-IDF SPI
+   ├────> bstp_link.c ──> UART0 + mcp2518fd.c
    └────> oled.c ───────> board.h + ESP-IDF I2C
 ```
 
@@ -34,17 +37,19 @@ void app_main(void)
     oled_init();                // 探测 0x3C/0x3D，初始化面板
     show_boot_screen();         // 先整屏覆盖，再画 BusSpy 启动页
 
-    mcp2518fd_init();           // SPI2 + 控制器配置
-    run_loopback_test();        // 经典 CAN 内部回环
-    run_fd_loopback_test();     // CAN-FD 64B/BRS 内部回环
+    mcp2518fd_init();           // SPI2 + 500k/2M + FIFO + 1us TBC
+    mcp2518fd_set_tdc(OFF, 0);  // 默认 TDC 关闭
     mcp2518fd_set_normal();     // 进入 Normal FD
 
-    while (true) {
-        // 500 ms 发经典 0x123；1000 ms 发 FD 0x124(64B)
-        // 同时轮询 RX FIFO1，打印收到的帧
-    }
+    bstp_link_start();          // UART0 115200，BSTP 任务
+    xTaskCreate(can_rx_task);   // 轮询 RX FIFO1，转发 RX_FRAME
+    xTaskCreate(status_task);   // 每 500 ms 刷新 OLED
+
+    while (true) { vTaskDelay(1000); }
 }
 ```
+
+固件不再周期发送测试帧；所有发送都来自上位机 `TX_FRAME`。
 
 `show_boot_screen()` 里先调用 `oled_fill(0x00)`，这是刻意设计：OLED 的
 GDDRAM 在 ESP32 复位后不会自动清空，必须先写满 8 页再画字，否则会看到
@@ -96,15 +101,18 @@ static uint16_t ram_address(uint32_t user_address)
 | 速率 | BRP | TSEG1 | TSEG2 | SJW | 备注 |
 |---|---:|---:|---:|---:|---|
 | 500 kbit/s 仲裁 | 0 | 63 (64 TQ) | 14 (15 TQ) | 7 (8 TQ) | 采样点 81.25% |
-| 2 Mbit/s 数据 | 0 | 15 (16 TQ) | 2 (3 TQ) | 3 (4 TQ) | 采样点 85% |
+| 2 Mbit/s 数据 | 0 | 14 (15 TQ) | 3 (4 TQ) | 3 (4 TQ) | 采样点 80%，TDC 关闭 |
 
 寄存器值：
 
 ```c
 mcp2518fd_write_reg(REG_C1NBTCFG, 0x003F0E07); // 500 kbit/s
-mcp2518fd_write_reg(REG_C1DBTCFG, 0x000F0203); // 2 Mbit/s
-mcp2518fd_write_reg(REG_C1TDC,    0x00020000); // 自动 TDC
+mcp2518fd_write_reg(REG_C1DBTCFG, 0x000E0303); // 2 Mbit/s, 80%
+mcp2518fd_write_reg(REG_C1TDC,    0x00000000); // 台架短线关闭 TDC
 ```
+
+短台架线上，自动 TDC（`0x00020000`）会让 FD BRS 发送超时；关闭 TDC 后
+500k/2M 双向通过。长线或产品板必须重新标定 TDC，不能直接沿用。
 
 注意：TSEG1/TSEG2/SJW 字段写的是“实际 TQ 数 - 1”。
 
@@ -178,18 +186,38 @@ R2..: 数据（RXTSEN=0 时没有时间戳，数据从偏移 8 开始）
   现已改成与字母一致的位序；
 - OLED 字符串只能 ASCII；中文需要另做点阵字库或图片。
 
-## 5. 当前测试流程
+## 5. 产品化数据流
 
-1. **经典内部回环**：发 `0x123`，8 字节，读回比对；
-2. **CAN-FD 内部回环**：发 `0x124`，64 字节，FDF=1/BRS=1，读回比对；
-3. **Normal FD 总线**：
-   - 经典 `0x123` 每 500 ms；
-   - FD `0x124` 每 1000 ms，64 字节，先不启用 BRS；
-4. 收到任何帧都打印 ID/DLC/FD/BRS 和数据。
+```text
+上位机 Device.send_frame()
+   → BSTP TX_FRAME (UART0 115200)
+   → bstp_link.c 解帧
+   → mcp2518fd_send() → TXQ
+   → CAN 总线
 
-2026-12-02 实测：经典回环 PASS；FD 64B/BRS 内部回环 PASS；
-USBCANFD CAN0 能连续收到 FD `0x124` 64B；USBCANFD 发 FD `0x322` 64B，
-ESP32 收到 20/20。总线 BRS=1（2 Mbps 数据段）待确认适配器数据段速率码。
+CAN 总线 → RX FIFO1
+   → can_rx_task
+   → bstp_link_send_rx() → BSTP RX_FRAME
+   → 上位机 Trace/波形/信号页
+```
+
+STAT 由上位机每秒请求，固件返回 TEC/REC、收发计数和 link_up。
+`CFG_SET` 设置 TDC，`CFG_CALIBRATE` 让固件扫 TDCO 并返回建议值。
+
+OLED 状态页每 500 ms 刷新，两列都左对齐：
+
+```text
+BusSpy   READY
+CH0      500K-2M
+TDC      OFF
+RX       0
+TX       0
+ERR      0
+LINK     UP
+```
+
+2026-12-02 实测：P0 测试全部通过，详见
+[`TEST_REPORT.md`](TEST_REPORT.md)。
 
 ## 6. 构建与烧录
 
@@ -214,9 +242,10 @@ tools/flash_firmware.sh /dev/ttyACM1
 
 ## 8. 下一步
 
-- 用 USBCANFD 验证 FD BRS 2 Mbit/s（需要确认适配器数据段速率码）；
-- 把测试循环改成 BSTP over USB；
-- 加入硬件时间戳 `C1TBC`、周期引擎和统计。
+- 把 BSTP 从 UART0 迁到原生 USB CDC（产品路径）；
+- 周期引擎（固件本地调度）、E2E、批量 RX/TX、过滤器；
+- 5/8 Mbit/s 位定时与 TDC 标定；
+- 把 TDC 配置持久化到 NVS，并补齐 CFG_ACK 的读回字段。
 
 新增代码时建议：
 
