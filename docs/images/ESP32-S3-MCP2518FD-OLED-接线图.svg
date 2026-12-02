@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="960" viewBox="0 0 1500 960" role="img" aria-labelledby="title description">
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1120" viewBox="0 0 1500 1120" role="img" aria-labelledby="title description">
   <title id="title">Single-channel CAN-FD development-board bring-up wiring</title>
-  <desc id="description">Development-board bring-up wiring reference for one MCP2518FD Pro and one OLED. It is not the product topology or final pinout. Integrating the other four CAN channels and W5500 may change SPI grouping, GPIOs, power, protection, and connectors even though CAN-FD 1 remains a dedicated channel.</desc>
+  <desc id="description">Development-board bring-up wiring reference for one MCP2518FD Pro and one OLED. STBY is tied to GND and NS to 3V3 for normal CAN transmission. It is not the product topology or final pinout. Integrating the other four CAN channels and W5500 may change SPI grouping, GPIOs, power, protection, and connectors even though CAN-FD 1 remains a dedicated channel.</desc>
   <style>
     text { font-family: Arial, sans-serif; fill: #172033; }
     .title { font-size: 28px; font-weight: 700; }
@@ -14,7 +14,7 @@
     .dot { stroke: #fff; stroke-width: 2; }
   </style>
 
-  <rect width="1500" height="960" fill="#ffffff"/>
+  <rect width="1500" height="1120" fill="#ffffff"/>
   <text x="42" y="46" class="title">CAN-FD 1 Development-Board Bring-up: ESP32-S3 + MCP2518FD Pro + OLED</text>
   <text x="42" y="74" class="subtitle">Development connection record only; follow printed pin labels. Diagram is not to physical scale.</text>
   <rect x="42" y="88" width="1408" height="24" rx="6" fill="#fff1ee" stroke="#d64c4c" stroke-width="1"/>
@@ -37,7 +37,7 @@
   <text x="72" y="684" class="small">MCP: GPIO 9–13</text>
   <text x="72" y="706" class="small">OLED: GPIO 7/8</text>
 
-  <rect x="580" y="120" width="385" height="510" rx="18" class="card"/>
+  <rect x="580" y="120" width="385" height="580" rx="18" class="card"/>
   <rect x="580" y="120" width="385" height="62" rx="18" class="header"/>
   <path d="M580 164 H965" stroke="#b8c5d6" stroke-width="2"/>
   <text x="607" y="158" class="head">MCP2518FD Pro</text>
@@ -49,8 +49,11 @@
   <text x="630" y="444" class="label">3V3  [P3 = 3V3]</text>
   <text x="630" y="484" class="label">5V</text>
   <text x="630" y="524" class="label">GND</text>
-  <text x="607" y="568" class="small">STBY / NS：按模块跳线设正常模式</text>
-  <text x="607" y="594" class="small">CLKO / INT0 / INT1 / NC：基础接线不接</text>
+  <text x="630" y="564" class="label">STBY</text>
+  <text x="630" y="604" class="label">NS</text>
+  <text x="607" y="640" class="small">STBY→GND、NS→3V3：正常收发</text>
+  <text x="607" y="666" class="small">STBY 接 3V3 = 待机；NS 接 GND = 静默</text>
+  <text x="607" y="692" class="small">CLKO / INT0 / INT1 / NC：不接</text>
 
   <rect x="1080" y="400" width="370" height="330" rx="18" class="card"/>
   <rect x="1080" y="400" width="370" height="62" rx="18" class="header"/>
@@ -69,6 +72,8 @@
   <path d="M392 440 H580" class="wire" stroke="#e64b3c"/>
   <path d="M392 480 H580" class="wire" stroke="#ad5d35"/>
   <path d="M392 520 H580" class="wire" stroke="#26354a"/>
+  <path d="M580 564 H540 V520" class="wire" stroke="#26354a"/>
+  <path d="M580 604 H560 V528 A8 8 0 0 1 560 512 V488 A8 8 0 0 1 560 472 V440" class="wire" stroke="#e64b3c"/>
   <circle cx="392" cy="220" r="6" class="dot" fill="#377bd1"/>
   <circle cx="392" cy="260" r="6" class="dot" fill="#8147b8"/>
   <circle cx="392" cy="300" r="6" class="dot" fill="#e2832f"/>
@@ -77,6 +82,8 @@
   <circle cx="392" cy="440" r="6" class="dot" fill="#e64b3c"/>
   <circle cx="392" cy="480" r="6" class="dot" fill="#ad5d35"/>
   <circle cx="392" cy="520" r="6" class="dot" fill="#26354a"/>
+  <circle cx="540" cy="520" r="6" class="dot" fill="#26354a"/>
+  <circle cx="560" cy="440" r="6" class="dot" fill="#e64b3c"/>
 
   <path d="M392 584 H430 V750 H1060 V514 H1080" class="wire" stroke="#3578d4"/>
   <path d="M392 624 H460 V770 H1040 V574 H1080" class="wire" stroke="#23966a"/>
@@ -89,5 +96,11 @@
   <text x="64" y="862" class="label">Power notes</text>
   <text x="64" y="887" class="small">Both ESP 3V3 pins share one rail; any ESP pin marked GND is common. MCP 5V uses ESP 5V. Disconnect USB before wiring.</text>
 
-  <text x="42" y="930" class="small">MCP DB9/CANH/CANL mapping is not shown as a numbered DB9 pinout; verify CH/CL continuity with power disconnected.</text>
+  <text x="42" y="930" class="small">DB9/CANH/CANL 接线见 CAN-DB9-接线图.svg；针脚以 CH/CL 通断实测为准。</text>
+
+  <rect x="42" y="968" width="1408" height="128" rx="12" fill="#eef6ff" stroke="#7fb3e8" stroke-width="1.5"/>
+  <text x="64" y="998" class="label">CAN 总线（本机实测）</text>
+  <text x="64" y="1026" class="small">USBCANFD CAN0 DB9：4=CAN_H，8=CAN_L，3/6/金属外壳=GND。</text>
+  <text x="64" y="1052" class="small">MCP2518FD Pro DB9：7=CH，2=CL，3/金属外壳=GND；STBY→GND，NS→3V3。</text>
+  <text x="64" y="1078" class="small">两端各 120 Ω，断电测 CANH–CANL 约 60 Ω；不要把 7/2 当成本适配器的 CAN 针。</text>
 </svg>

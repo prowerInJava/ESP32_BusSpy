@@ -18,7 +18,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-FW="${BUSSPY_FIRMWARE_DIR:-$ROOT/demo/fireware}"
+FW="${BUSSPY_FIRMWARE_DIR:-$ROOT/firmware}"
 PORT="${1:-}"
 if [ -n "$PORT" ]; then shift; fi
 

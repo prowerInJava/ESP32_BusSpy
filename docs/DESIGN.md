@@ -43,7 +43,7 @@
 |---|---|
 | 设备/项目全名 | `ESP32-BusSpyTool` |
 | 项目根 | `BusSpyTool/` |
-| 固件 | `demo/fireware/`（ESP-IDF OLED / Wi-Fi 配网 / BLE 状态 demo）；产品固件待实现 |
+| 固件 | `firmware/`（BusSpy 产品固件，当前为启动骨架）；`demo/fireware/` 为 OLED / Wi-Fi 配网 / BLE demo |
 | GUI 入口 | `BusSpyTool/app.py` |
 | CLI 入口 | `BusSpyTool/cli.py`，命令 `busspy` |
 | 协议名 | **BSTP** v1 = **B**us **S**py **T**ool **P**rotocol |
@@ -1102,7 +1102,7 @@ SD 需要多播 `224.244.224.245:30490`（lwIP 的 IGMP 支持，W5500 可用）
 
 ### 固件（P 阶段；主功能待做）
 
-已建立一个独立的 OLED / Wi-Fi 配网 / BLE 状态 demo（`demo/fireware/`），同时控制板载 `RGB@IO48` WS2812；它尚不包含 BSTP 或总线功能。固件源码已加入固定 endpoint ID 和 CAN/Ethernet 驱动接口骨架，但尚无 CAN 控制器驱动。以下 P 阶段是产品固件工作，不包含此 demo 功能：
+已创建一个独立的 OLED / Wi-Fi 配网 / BLE 状态 demo（`demo/fireware/`），同时控制板载 `RGB@IO48` WS2812；它尚不包含 BSTP 或总线功能。产品固件工程位于 `firmware/`，目前是启动骨架：初始化 NVS 与 OLED，上电先整屏覆盖再显示 BusSpy 启动页，并已固定板级引脚表和 16 MB 分区表；CAN 控制器驱动与 BSTP 尚未实现。以下 P 阶段是产品固件工作，不包含 demo 功能：
 
 | 阶段 | 内容 | 验收判据 |
 |---|---|---|

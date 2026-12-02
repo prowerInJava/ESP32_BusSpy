@@ -75,6 +75,23 @@
 | 3V3 | 3V3 | J1.1 / J1.2 |
 | 5V | 5V | J1.21 |
 | GND | GND | J1.22 |
+| STBY | GND | J1.22 |
+| NS | 3V3 | J1.1 / J1.2 |
+
+STBY 接 GND、NS 接 3V3 为正常收发；接反会进待机/静默。
+CAN 总线端（DB9）见 [`CAN-DB9-接线图.svg`](images/CAN-DB9-接线图.svg)。
+本机 USBCANFD CAN0：4=CAN_H、8=CAN_L；MCP 侧 7=CH、2=CL，以通断为准。
+
+### 5V 输出（IN-OUT 焊桥）
+
+本板 5V 排针默认经二极管隔离，是 **5V 输入**，不向 MCP 模块输出 5V。
+需要给 MCP 模块供电时二选一：
+
+- **短接板上 `IN-OUT` 焊桥**（断电操作）：5V 排针变为 USB 5V 输出，
+  MCP 模块可接到该脚。短接后不要再从 5V 排针灌入外部 5V，也不要同时
+  接两个 USB 电源。
+- **外部稳压 5V 只给 MCP 模块**：ESP32 继续 USB 供电，外部 5V 与
+  ESP32/MCP 共地。此方案不需要改板。
 
 ## OLED 接线
 

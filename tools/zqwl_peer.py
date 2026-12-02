@@ -184,6 +184,8 @@ class ZqwlPeer:
                 if len(self.buf) < 2:
                     break
 
+            if len(self.buf) < 2:
+                break
             info1 = self.buf[1]
             if info1 in HEARTBEAT_LEN:
                 length = HEARTBEAT_LEN[info1]
