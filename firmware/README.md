@@ -67,7 +67,9 @@ The GUI's **CAN-FD / TDC 配置** dialog defaults to `Off` and can run
 - Native USB CDC is the product data path; CH343P remains the flashing/log
   console. UART0 BSTP logs still interleave and require host resync.
 - Only 500k/2M/80% is accepted by CFG_SET; other rates return status=1.
-- Cyclic engine, E2E, batching, and filters are not implemented yet.
+- The firmware-local cyclic TX engine (`CYC_SET`) is implemented and has a
+  bench-tested 10 ms case; p99 jitter and long-run timing validation are still
+  pending. E2E, RX batching, and filters are not implemented yet.
 - TDC auto/manual values are hardware/harness-specific; re-calibrate for
   5/8 Mbit/s or long harnesses.
 
