@@ -14,8 +14,23 @@ typedef struct {
     bool extended;
     bool fd;
     bool brs;
+    bool esi;
     uint8_t data[MCP2518FD_MAX_DATA];
 } mcp2518fd_frame_t;
+
+typedef enum {
+    MCP_TDC_OFF = 0,
+    MCP_TDC_AUTO = 1,
+    MCP_TDC_MANUAL = 2,
+} mcp_tdc_mode_t;
+
+/* Off/Auto/Manual. Manual offset is -64..63 system-clock counts (25 ns @ 40 MHz). */
+esp_err_t mcp2518fd_set_tdc(uint8_t mode, int8_t offset);
+esp_err_t mcp2518fd_get_tdc(uint8_t *mode, int8_t *offset);
+
+/* Sweep manual TDCO against the live bus and return the best offset, or -1
+ * when no offset could transmit cleanly. Blocks for a few seconds. */
+int8_t mcp2518fd_calibrate_tdc(void);
 
 /* Initialize SPI2 and the controller at 500 kbit/s nominal, no data phase. */
 esp_err_t mcp2518fd_init(void);
@@ -35,3 +50,4 @@ esp_err_t mcp2518fd_write_reg(uint16_t address, uint32_t value);
 uint32_t mcp2518fd_debug_devinfo(void);
 uint32_t mcp2518fd_debug_osc(void);
 uint32_t mcp2518fd_debug_trec(void);
+uint32_t mcp2518fd_timestamp_us(void);

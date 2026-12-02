@@ -148,6 +148,12 @@ void oled_draw_text(const char *text, int x, int y)
     }
 }
 
+void oled_draw_text_right(const char *text, int right_x, int y)
+{
+    const int width = (int)strlen(text) * 6;
+    oled_draw_text(text, right_x - width, y);
+}
+
 static esp_err_t send_command(uint8_t command)
 {
     const uint8_t packet[] = {0x00, command};

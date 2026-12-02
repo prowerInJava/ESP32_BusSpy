@@ -51,6 +51,7 @@ class MsgType:
     CYC_SET = 0x11
     FILTER_SET = 0x12
     CTRL = 0x13
+    CFG_CALIBRATE = 0x14
     HELLO_ACK = 0x81
     CFG_ACK = 0x82
     RX_FRAME = 0x90
@@ -298,6 +299,70 @@ class Stat:
          err, tec, rec, link, wifi) = struct.unpack_from(STAT_FMT, buf, 0)
         return cls(uptime, rx, tx, drop, fail, slots, miss, jitter, load,
                    err, tec, rec, bool(link), bool(wifi))
+
+
+class TdcMode:
+    OFF = 0
+    AUTO = 1
+    MANUAL = 2
+
+    NAMES = ("Off", "Auto", "Manual")
+
+    @classmethod
+    def name(cls, value: int) -> str:
+        return cls.NAMES[value] if 0 <= value < len(cls.NAMES) else f"?{value}"
+
+
+CFG_FMT = "<BBbBIIB3x"
+CFG_ACK_FMT = "<BBbBIIb3x"
+
+
+@dataclass
+class CanFdConfig:
+    """CAN-FD channel timing/TDC configuration sent with CFG_SET.
+
+    The P0 firmware only accepts 500 kbit/s arbitration, 2 Mbit/s data and
+    80% sample point; other values are rejected with CFG_ACK status=1.
+    """
+    channel: int = 0
+    tdc_mode: int = TdcMode.OFF
+    tdc_offset: int = 0
+    sample_point: int = 80
+    arb_kbps: int = 500
+    data_kbps: int = 2000
+    flags: int = 0
+
+    def encode(self) -> bytes:
+        return struct.pack(CFG_FMT, self.channel, self.tdc_mode,
+                           self.tdc_offset, self.sample_point,
+                           self.arb_kbps, self.data_kbps, self.flags)
+
+
+@dataclass
+class ConfigAck:
+    status: int = 0
+    tdc_mode: int = TdcMode.OFF
+    tdc_offset: int = 0
+    sample_point: int = 80
+    arb_kbps: int = 500
+    data_kbps: int = 2000
+    recommended: int = -1
+
+    @property
+    def ok(self) -> bool:
+        return self.status == 0
+
+    @property
+    def tdc_name(self) -> str:
+        return TdcMode.name(self.tdc_mode)
+
+    @classmethod
+    def decode(cls, payload: bytes) -> "ConfigAck":
+        if len(payload) < 16:
+            raise BstpError("CFG_ACK payload truncated")
+        (status, mode, offset, sample, arb, data,
+         recommended) = struct.unpack_from(CFG_ACK_FMT, payload, 0)
+        return cls(status, mode, offset, sample, arb, data, recommended)
 
 
 @dataclass
