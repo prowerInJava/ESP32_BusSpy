@@ -6,6 +6,8 @@
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
 /*
@@ -24,6 +26,8 @@
 #define REG_C1NBTCFG 0x004
 #define REG_C1DBTCFG 0x008
 #define REG_C1TDC 0x00C
+#define REG_C1TBC 0x010
+#define REG_C1TSCON 0x014
 #define REG_C1TREC 0x034
 #define REG_C1TXQCON 0x050
 #define REG_C1TXQSTA 0x054
@@ -43,6 +47,7 @@
 
 static const char *TAG = "mcp2518fd";
 static spi_device_handle_t s_spi;
+static SemaphoreHandle_t s_spi_lock;
 static bool s_ready;
 
 static const uint8_t s_dlc_to_len[16] = {
@@ -77,7 +82,15 @@ static esp_err_t xfer(const uint8_t *tx, uint8_t *rx, size_t length)
         .tx_buffer = tx,
         .rx_buffer = rx,
     };
-    return spi_device_transmit(s_spi, &transaction);
+    /* CAN RX task and the BSTP config/calibration task share SPI2. */
+    if (s_spi_lock != NULL) {
+        xSemaphoreTake(s_spi_lock, portMAX_DELAY);
+    }
+    const esp_err_t err = spi_device_transmit(s_spi, &transaction);
+    if (s_spi_lock != NULL) {
+        xSemaphoreGive(s_spi_lock);
+    }
+    return err;
 }
 
 esp_err_t mcp2518fd_read_reg(uint16_t address, uint32_t *value)
@@ -207,10 +220,14 @@ static esp_err_t configure_controller(void)
     esp_err_t err = mcp2518fd_write_reg(REG_C1NBTCFG, 0x003F0E07);
     if (err != ESP_OK) return err;
 
-    /* 40 MHz / (1 * 20 TQ) = 2 Mbit/s data phase (unused for classic). */
-    if ((err = mcp2518fd_write_reg(REG_C1DBTCFG, 0x000F0203)) != ESP_OK) return err;
-    /* Auto TDC for the data phase. */
-    if ((err = mcp2518fd_write_reg(REG_C1TDC, 0x00020000)) != ESP_OK) return err;
+    /* 40 MHz / (1 * 20 TQ) = 2 Mbit/s, 80% sample point. */
+    if ((err = mcp2518fd_write_reg(REG_C1DBTCFG, 0x000E0303)) != ESP_OK) return err;
+    /* TDC off is stable on this short 2 Mbit/s bench. Auto TDC was
+     * intermittent; re-tune or sweep it for 5/8 Mbit/s and long harnesses. */
+    if ((err = mcp2518fd_write_reg(REG_C1TDC, 0x00000000)) != ESP_OK) return err;
+
+    /* 1 us time base: 40 MHz / 40 = 1 MHz. Used for frame timestamps. */
+    if ((err = mcp2518fd_write_reg(REG_C1TSCON, (1u << 16) | 39u)) != ESP_OK) return err;
 
     uint32_t con;
     /* TXQ: 64-byte payload, depth 1, TX enable, FIFO reset. */
@@ -240,6 +257,13 @@ esp_err_t mcp2518fd_init(void)
 {
     if (s_ready) {
         return ESP_OK;
+    }
+
+    if (s_spi_lock == NULL) {
+        s_spi_lock = xSemaphoreCreateMutex();
+        if (s_spi_lock == NULL) {
+            return ESP_ERR_NO_MEM;
+        }
     }
 
     const spi_bus_config_t bus_config = {
@@ -312,6 +336,98 @@ esp_err_t mcp2518fd_set_internal_loopback(void)
         return err;
     }
     return request_mode(REQOP_INTERNAL_LOOPBACK);
+}
+
+esp_err_t mcp2518fd_set_tdc(uint8_t mode, int8_t offset)
+{
+    /* TDC is only writable in Configuration mode. */
+    esp_err_t err = request_mode(REQOP_CONFIG);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    uint32_t tdc = 0;
+    if (mode == MCP_TDC_AUTO) {
+        tdc = 0x00020000;                 /* TDCMOD=10: auto */
+    } else if (mode == MCP_TDC_MANUAL) {
+        tdc = (1u << 16) |                 /* TDCMOD=01: manual */
+              (((uint32_t)offset & 0x7F) << 8);
+    } else if (mode != MCP_TDC_OFF) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if ((err = mcp2518fd_write_reg(REG_C1TDC, tdc)) != ESP_OK) {
+        return err;
+    }
+    return request_mode(REQOP_NORMAL_FD);
+}
+
+esp_err_t mcp2518fd_get_tdc(uint8_t *mode, int8_t *offset)
+{
+    if (mode == NULL || offset == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    uint32_t tdc;
+    esp_err_t err = mcp2518fd_read_reg(REG_C1TDC, &tdc);
+    if (err != ESP_OK) {
+        return err;
+    }
+    const uint8_t tdcmod = (tdc >> 16) & 0x3;
+    *mode = (tdcmod == 0) ? MCP_TDC_OFF :
+            (tdcmod == 1) ? MCP_TDC_MANUAL : MCP_TDC_AUTO;
+    uint8_t raw = (tdc >> 8) & 0x7F;
+    if (raw & 0x40) {
+        raw |= 0x80;                       /* sign-extend TDCO */
+    }
+    *offset = (int8_t)raw;
+    return ESP_OK;
+}
+
+int8_t mcp2518fd_calibrate_tdc(void)
+{
+    /*
+     * Empirical sweep: no scope required. For each TDCO, send a few FD/BRS
+     * frames and watch the TEC increase plus send failures. A clean offset
+     * transmits all frames with no TEC growth.
+     */
+    int8_t best = -1;
+    uint32_t best_score = UINT32_MAX;
+
+    for (int offset = -16; offset <= 16; offset++) {
+        if (mcp2518fd_set_tdc(MCP_TDC_MANUAL, (int8_t)offset) != ESP_OK) {
+            continue;
+        }
+        const uint32_t tec_before =
+            (mcp2518fd_debug_trec() >> 8) & 0xFF;
+        int ok = 0;
+        for (int i = 0; i < 4; i++) {
+            mcp2518fd_frame_t frame = {
+                .id = 0x1FF, .dlc = 64, .fd = true, .brs = true,
+            };
+            memset(frame.data, 0x5A, sizeof(frame.data));
+            if (mcp2518fd_send(&frame, pdMS_TO_TICKS(50)) == ESP_OK) {
+                ok++;
+            }
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+        const uint32_t tec_after =
+            (mcp2518fd_debug_trec() >> 8) & 0xFF;
+        const uint32_t score = (tec_after - tec_before) * 4 +
+                               (uint32_t)(4 - ok) * 100;
+        if (score < best_score) {
+            best_score = score;
+            best = (int8_t)offset;
+        }
+        if (score == 0) {
+            break;                         /* first clean offset is fine */
+        }
+    }
+
+    if (best >= 0 && best_score <= 200) {
+        mcp2518fd_set_tdc(MCP_TDC_MANUAL, best);
+        return best;
+    }
+    mcp2518fd_set_tdc(MCP_TDC_OFF, 0);
+    return -1;
 }
 
 esp_err_t mcp2518fd_send(const mcp2518fd_frame_t *frame, TickType_t timeout)
@@ -487,5 +603,12 @@ uint32_t mcp2518fd_debug_trec(void)
 {
     uint32_t value = 0;
     mcp2518fd_read_reg(REG_C1TREC, &value);
+    return value;
+}
+
+uint32_t mcp2518fd_timestamp_us(void)
+{
+    uint32_t value = 0;
+    mcp2518fd_read_reg(REG_C1TBC, &value);
     return value;
 }

@@ -11,79 +11,65 @@ separate from the bring-up demos in [`demo/`](../demo/):
 
 ## Current state
 
-Bring-up test firmware:
+Product firmware (P0/P1 bring-up, no automatic test traffic):
 
-- initializes NVS (vendor-compatible NVS offset, never erase the full flash)
-- initializes the 128x64 I2C OLED and **overwrites the whole panel** before
-  drawing, so no frame from a previous firmware survives a reset
-- initializes SPI2 + MCP2518FD, reads `DEVID`/`OSC`, runs an internal
-  loopback frame test, then moves to Normal mode at 500 kbit/s
-- sends `0x123` every 500 ms and prints every received frame
-- 1 kHz FreeRTOS tick and Octal PSRAM enabled for the coming CAN-FD engine
+- initializes NVS and the 128x64 I2C OLED; the panel is fully overwritten
+  before the first frame and shows a 7-line status page;
+- initializes SPI2 + MCP2518FD: 500 kbit/s arbitration, 2 Mbit/s data,
+  80% data sample point;
+- **TDC Off by default**; host can set Off/Auto/Manual or run a TDCO sweep;
+- runs **BSTP over UART0** at 115200 8N1 **and native USB CDC**
+  (TinyUSB, `303a:4001`, `BusSpy CAN-FD`):
+  HELLO, TX_FRAME, RX_FRAME, STAT, CFG_SET, CFG_CALIBRATE, CFG_ACK;
+- receives CAN frames in a FreeRTOS task and forwards them to the host;
+- does **not** send periodic test frames; all traffic comes from the host.
 
-The minimal MCP2518FD driver is in `main/mcp2518fd.c`. BSTP/USB transport,
-web portal, cyclic engine, CAN-FD data phase, and E2E layers are not
-implemented yet. P0 scope is tracked in
-[`docs/P0_TEST_PLAN.md`](../docs/P0_TEST_PLAN.md).
+The host can use either the CH343P UART (`/dev/ttyACM1`, 115200) or the
+native USB CDC port (`303a:4001`, `/dev/ttyACM*`). Native USB is preferred
+for data; CH343P is still required for flashing because the application CDC
+cannot enter the ROM download mode.
 
-## MCP2518FD bus test (current firmware)
+See [`docs/TEST_REPORT.md`](../docs/TEST_REPORT.md) for the executed P0
+cases and results.
 
-The current image is a bring-up test, not the product application:
-
-1. initializes SPI2 and the MCP2518FD at **500 kbit/s classic CAN**;
-2. reads `DEVID` and `OSC` and prints them;
-3. runs an **internal loopback** classic frame test;
-4. runs a **CAN-FD internal loopback** (64 bytes, BRS, 2 Mbit/s data phase);
-5. switches to **Normal** mode, sends classic `0x123` every 500 ms and FD
-   `0x124` (64 bytes, no BRS) every 1000 ms, and prints every received frame.
-
-Expected boot log:
-
-```text
-MCP2518FD configured for 500 kbit/s classic CAN
-DEVID=...
-Loopback PASS: id=0x123 dlc=8 data=00 11 22 33 44 55 66 77
-FD loopback PASS: id=0x124 dlc=64 fd=1 brs=1
-Normal mode at 500 kbit/s; classic 0x123 every 500 ms, FD 0x124 64B every 1000 ms
-```
-
-If loopback fails, stop and check SPI wiring, 3.3 V, 40 MHz clock selection,
-and `STBY` (should be 0 V) / `NS` (should be 3.3 V). The MCP transceiver also
-needs its own 5 V: on this board the 5 V header is input-only until the
-`IN-OUT` solder bridge is closed, or power the module from a separate 5 V
-supply with a common ground. Without transceiver power, SPI reads work but
-the MCP2518FD stays in Configuration mode. Do not debug the bus until
-loopback passes.
-
-On the Linux workstation, flash and monitor:
+## Host workflow
 
 ```bash
-tools/flash_firmware.sh
+# Linux workstation
+tools/flash_firmware.sh /dev/ttyACM1
+
+# host GUI
+python -m BusSpyTool.app
+# 设备 -> CAN-FD / TDC 配置…
 ```
 
-With the USBCANFD connected, listen for the ESP32 frames:
+CLI examples:
 
 ```bash
-python tools/zqwl_peer.py --mode listen --start --print
+python -m BusSpyTool.cli monitor --usb /dev/ttyACM1
+python -m BusSpyTool.cli send --usb /dev/ttyACM1 --id 123 --data "00 11 22"
 ```
 
-Send frames from the USBCANFD to the ESP32:
+The GUI's **CAN-FD / TDC 配置** dialog defaults to `Off` and can run
+`测建议值`, which asks the firmware to sweep TDCO and return a recommendation.
 
-```bash
-python tools/zqwl_peer.py --mode send --start --id 0x321 --count 100
-```
+## Verified 2026-12-02
 
-The ESP32 log should show `RX id=0x321` for each frame. If TX reports errors,
-check that both ends use 500 kbit/s, the bus measures about 60 Ω, and GND is
-connected.
+- Internal loopback and FD 64B/BRS loopback: PASS.
+- Host TX classic `0x123` -> USBCANFD CAN0: PASS.
+- USBCANFD FD/BRS `0x322` 64B -> host RX: 20/20.
+- FD BRS 2 Mbit/s bus: PASS with TDC Off.
+- TDC sweep: recommendation TDCO=6 in 5.1 s on the bench.
+- USBCANFD CAN0 DB9 is **4=CAN_H, 8=CAN_L**, not 7/2.
 
-### Verified 2026-12-02
+## Known limitations
 
-- Internal loopback: PASS (`0x123`, 8 bytes).
-- ESP32 `0x123` -> USBCANFD CAN0: continuous.
-- USBCANFD CAN0 `0x321` -> ESP32: 100/100 received, 0 TX errors.
-- This bench's USBCANFD CAN0 DB9 is **4=CAN_H, 8=CAN_L**, not 7/2; the
-  MCP2518FD Pro side used 7=CH, 2=CL. Verify the adapter pinout before wiring.
+- Native USB CDC is the product data path; CH343P remains the flashing/log
+  console. UART0 BSTP logs still interleave and require host resync.
+- Only 500k/2M/80% is accepted by CFG_SET; other rates return status=1.
+- Cyclic engine, E2E, batching, and filters are not implemented yet.
+- TDC auto/manual values are hardware/harness-specific; re-calibrate for
+  5/8 Mbit/s or long harnesses.
 
 ## Layout
 
@@ -95,8 +81,10 @@ firmware/
   main/
     board.h            single source of truth for pin assignments
     oled.c / oled.h    SSD1306/SSD1315 driver, full-screen flush
-    mcp2518fd.c/.h     minimal SPI driver + 500 kbit/s loopback/bus test
-    main.c             boot sequence and test loop
+    mcp2518fd.c/.h     MCP2518FD driver + TDC API/calibration
+    bstp_link.c/.h     BSTP protocol + UART0 transport
+    usb_link.c/.h      TinyUSB CDC ACM transport
+    main.c             boot, CAN RX task, OLED status
 ```
 
 ## Build and flash (Linux workstation)
