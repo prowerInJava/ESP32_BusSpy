@@ -148,7 +148,7 @@ class SerialTransport(Transport):
 
     name = "usb"
 
-    def __init__(self, port: str, baudrate: int = 921600):
+    def __init__(self, port: str, baudrate: int = 115200):
         self.port = port
         # CDC-ACM 的波特率是摆设（USB 不是真串口），但 pyserial 要求给值
         self.baudrate = baudrate
@@ -163,21 +163,32 @@ class SerialTransport(Transport):
 
     @staticmethod
     def list_candidates() -> List[Tuple[str, str]]:
-        """列出可能是 ESP32-S3 的串口，返回 [(device, description)]。
+        """列出可能是 ESP32-S3 的串口，返回 [(device, display)]。
 
-        ESP32-S3 原生 USB 的 VID 是 Espressif 的 0x303A，排在最前。
-        也把 CH340/CP210x 列出来 —— DevKit 上那颗 UART 桥也能跑 BSTP。
+        Only USB-UART bridges used by ESP32 boards are shown; /dev/ttyS*
+        motherboard ports and the USBCANFD (VID 3562) are hidden.
         """
         if not HAVE_SERIAL:
             return []
         out = []
+        usb_vids = {0x303A, 0x1A86, 0x10C4, 0x0403}
         for info in list_ports.comports():
             vid = getattr(info, "vid", None)
-            text = f"{info.device}  {info.description or ''}".strip()
-            if vid == 0x303A:
-                out.insert(0, (info.device, text + "  [ESP32 native USB]"))
+            pid = getattr(info, "pid", None)
+            if vid not in usb_vids:
+                continue
+            desc = (info.description or info.device).strip()
+            port_name = info.device.rsplit("/", 1)[-1]
+            if vid == 0x1A86 and pid == 0x55D3:
+                display = f"BusSpy UART ({port_name})"
+            elif vid == 0x303A:
+                display = f"BusSpy USB ({port_name})"
             else:
-                out.append((info.device, text))
+                display = f"{desc} ({port_name})"
+            if vid == 0x303A:
+                out.insert(0, (info.device, display))
+            else:
+                out.append((info.device, display))
         return out
 
     def open(self) -> bool:

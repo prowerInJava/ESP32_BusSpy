@@ -161,6 +161,31 @@ device.bus_on()
 
 两边对不上，本身就说明链路丢包。
 
+### 5.1 TDC 配置与校准
+
+`core/bstp.py` 新增：
+
+```python
+CanFdConfig(channel, tdc_mode, tdc_offset,
+            sample_point=80, arb_kbps=500, data_kbps=2000)
+ConfigAck(status, tdc_mode, tdc_offset, ..., recommended)
+```
+
+`Device` 提供：
+
+```python
+ack = device.set_canfd_config(config, timeout=3.0)
+ack = device.calibrate_tdc(config, timeout=60.0)
+```
+
+- `CFG_SET` 下发 Off/Auto/Manual；
+- `CFG_CALIBRATE` 让固件扫 TDCO，返回 `recommended`；
+- 默认 `TdcMode.OFF`；
+- 当前固件只接受 500k/2M/80%，其他返回 `status=1`。
+
+GUI 入口：**设备 → CAN-FD / TDC 配置…**（`ui/canfd_config.py`）。
+校准在后台线程执行，结果填入建议值，用户再点「应用」。
+
 ## 6. Trace 缓冲（core/tracebuf.py）
 
 性能关键模块。原则：

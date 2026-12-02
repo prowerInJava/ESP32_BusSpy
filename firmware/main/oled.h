@@ -22,5 +22,8 @@ void oled_clear_buffer(void);
 /* Draw 5x7 ASCII text at (x, y). Unsupported characters are skipped. */
 void oled_draw_text(const char *text, int x, int y);
 
+/* Right-align text ending at right_x. */
+void oled_draw_text_right(const char *text, int right_x, int y);
+
 /* Push the whole framebuffer to the panel. */
 esp_err_t oled_flush(void);

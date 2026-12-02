@@ -3,6 +3,7 @@
 > 范围：ESP32-S3 + MCP2518FD 的 **单路 CAN-FD 控制器与总线层**。
 > 不包含周期引擎（P2）与 E2E（P4）。
 > 测试分三级：A 无对端内部回环、B ZQWL 对端总线、C 5/8 Mbps 总线。
+> 已执行的产品化测试用例与结果见 [`TEST_REPORT.md`](TEST_REPORT.md)。
 
 ## 1. 设备与拓扑
 
@@ -160,8 +161,10 @@ python tools/zqwl_peer.py --mode send --start --id 0x123 --fd --brs \
 | ESP32 → USBCANFD | 经典 `0x123` 每 500 ms + FD `0x124` 64B/BRS=0 每 1000 ms，USBCANFD CAN0 连续收到 |
 | USBCANFD → ESP32 | `0x321` 发 100 帧，ESP32 收到 **100/100** |
 | ESP32 TX 错误 | 经典 **0** |
-| FD BRS 总线 | 内部回环已用 BRS=1 验证 2 Mbps；总线 BRS 待确认 USBCANFD 数据段速率码 |
+| FD BRS 总线 | **PASS**：500k 仲裁 / 2M 数据，USBCANFD 收到 `0x124` 64B FD+BRS；USBCANFD 发 `0x322` 64B FD+BRS，ESP32 收到 20/20 |
 | 接线 | USBCANFD CAN0 DB9 **4=CAN_H、8=CAN_L**，MCP DB9 7=CH、2=CL；共地，两端 120 Ω |
 | 结论 | **PASS** |
 
 > 本机 USBCANFD CAN0 的 DB9 不是标准 7/2 定义；接 7/2 时 0 帧，改 4/8 后立即双向通过。后续换适配器仍需先通断确认。
+>
+> FD BRS 2 Mbps：USBCANFD 常用码 `0x22` = 500k 仲裁 / 2M 数据。MCP2518FD 数据段采样点设为 80%，**TDC 关闭**后总线通过；自动 TDC 在短台架线上会导致 FD 发送超时。长线/产品板需重新标定 TDC。
