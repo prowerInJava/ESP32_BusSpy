@@ -156,10 +156,11 @@ python tools/zqwl_peer.py --mode send --start --id 0x123 --fd --brs \
 | 晶振 | 40 MHz |
 | 收发器 | ATA6560（MCP2518FD Pro） |
 | 速率 | 仲裁 500 kbps，经典 CAN |
-| A 级内部回环 | **PASS**，ID `0x123`，8 字节逐字节一致 |
-| ESP32 → USBCANFD | `0x123` 每 500 ms，USBCANFD CAN0 连续收到 |
+| A 级内部回环 | **PASS**，经典 `0x123` 8 字节 + CAN-FD `0x124` 64 字节/BRS 均一致 |
+| ESP32 → USBCANFD | 经典 `0x123` 每 500 ms + FD `0x124` 64B/BRS=0 每 1000 ms，USBCANFD CAN0 连续收到 |
 | USBCANFD → ESP32 | `0x321` 发 100 帧，ESP32 收到 **100/100** |
-| ESP32 TX 错误 | **0** |
+| ESP32 TX 错误 | 经典 **0** |
+| FD BRS 总线 | 内部回环已用 BRS=1 验证 2 Mbps；总线 BRS 待确认 USBCANFD 数据段速率码 |
 | 接线 | USBCANFD CAN0 DB9 **4=CAN_H、8=CAN_L**，MCP DB9 7=CH、2=CL；共地，两端 120 Ω |
 | 结论 | **PASS** |
 

@@ -8,6 +8,11 @@ ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / 
 
 详细设计见 [`docs/DESIGN.md`](docs/DESIGN.md)。
 
+代码导读（中文）：
+
+- 固件：[`docs/FIRMWARE_CODE_GUIDE_CN.md`](docs/FIRMWARE_CODE_GUIDE_CN.md)
+- 上位机：[`docs/HOST_CODE_GUIDE_CN.md`](docs/HOST_CODE_GUIDE_CN.md)
+
 ## 当前状态
 
 | 部分 | 状态 |
@@ -15,7 +20,7 @@ ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / 
 | 上位机（GUI + CLI） | ✅ 可用，Windows / Linux 双平台实测通过 |
 | BSTP 协议 / 传输层 / 数据库 | ✅ 可用，自测全绿 |
 | 模拟设备 | ✅ 可用，**无硬件也能完整演示** |
-| ESP32 固件 | 🧪 产品固件骨架 `firmware/` 已建立（上电整屏覆盖、启动页、板级引脚表、16 MB 分区）；MCP2518FD 驱动与 BSTP 尚未实现。`demo/` 保留 OLED / Wi-Fi / BLE 验证固件 |
+| ESP32 固件 | 🧪 产品固件 `firmware/`：MCP2518FD 500 kbps 经典 CAN 与 CAN-FD 64B 内部回环/总线测试通过；BSTP、周期引擎、E2E 尚未实现。`demo/` 保留 OLED / Wi-Fi / BLE 验证固件 |
 | Linux 工作站（构建/烧录） | ✅ ESP-IDF v6.1.1（`~/esp/esp-idf`），代码经 `tools/sync_linux.py` 同步，见 [`docs/LINUX_WORKSTATION.md`](docs/LINUX_WORKSTATION.md)；从零安装见 [`docs/ESP_IDF_SETUP.md`](docs/ESP_IDF_SETUP.md) |
 | 能力基线（对齐同星 CAN-FD） | 📋 [`docs/TOSUN_PARITY.md`](docs/TOSUN_PARITY.md)，含 IniMap 反编译结论与分阶段验收 |
 | P0 测试计划（单路 CAN-FD） | 📋 [`docs/P0_TEST_PLAN.md`](docs/P0_TEST_PLAN.md)，内部回环 / ZQWL 对端 / 5–8 Mbps 分级；对端工具 `tools/zqwl_peer.py` |
