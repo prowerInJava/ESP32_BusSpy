@@ -1,5 +1,5 @@
 /*
- * BusSpy board map — ESP32-S3-N16R8 DevKitC-compatible third-party board.
+ * BusSpy board map - ESP32-S3-N16R8 DevKitC-compatible third-party board.
  *
  * Header order was read from the back silkscreen and verified on 2026-12-01
  * by pulling every safe GPIO up and shorting it to GND with

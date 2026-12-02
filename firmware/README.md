@@ -32,9 +32,10 @@ The current image is a bring-up test, not the product application:
 
 1. initializes SPI2 and the MCP2518FD at **500 kbit/s classic CAN**;
 2. reads `DEVID` and `OSC` and prints them;
-3. runs an **internal loopback** frame test;
-4. switches to **Normal** mode, sends `0x123` every 500 ms, and prints every
-   received frame.
+3. runs an **internal loopback** classic frame test;
+4. runs a **CAN-FD internal loopback** (64 bytes, BRS, 2 Mbit/s data phase);
+5. switches to **Normal** mode, sends classic `0x123` every 500 ms and FD
+   `0x124` (64 bytes, no BRS) every 1000 ms, and prints every received frame.
 
 Expected boot log:
 
@@ -42,7 +43,8 @@ Expected boot log:
 MCP2518FD configured for 500 kbit/s classic CAN
 DEVID=...
 Loopback PASS: id=0x123 dlc=8 data=00 11 22 33 44 55 66 77
-Normal mode at 500 kbit/s; sending id=0x123 every 500 ms
+FD loopback PASS: id=0x124 dlc=64 fd=1 brs=1
+Normal mode at 500 kbit/s; classic 0x123 every 500 ms, FD 0x124 64B every 1000 ms
 ```
 
 If loopback fails, stop and check SPI wiring, 3.3 V, 40 MHz clock selection,
