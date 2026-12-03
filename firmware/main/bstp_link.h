@@ -27,5 +27,8 @@ void bstp_link_get_counters(uint32_t *rx, uint32_t *tx, uint32_t *fail);
 /* True when a host packet was seen within the last 3 seconds. */
 bool bstp_link_host_connected(void);
 
+/* True when repeated bus probe frames were not acknowledged. */
+bool bstp_link_bus_fault(void);
+
 /* Feed bytes received from the native USB CDC endpoint. */
 void bstp_link_usb_rx(const uint8_t *data, size_t length);

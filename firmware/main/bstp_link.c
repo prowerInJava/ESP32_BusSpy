@@ -90,6 +90,12 @@ typedef struct __attribute__((packed)) {
 
 static const char *TAG = "bstp";
 static SemaphoreHandle_t s_tx_lock;
+static SemaphoreHandle_t s_can_tx_lock;
+static volatile bool s_bus_fault;
+static uint32_t s_bus_probe_fail;
+#define BUS_PROBE_ID 0x7F0u
+#define BUS_PROBE_PERIOD_MS 2000
+#define BUS_PROBE_FAIL_LIMIT 3
 static uint8_t s_rx_buf[BSTP_BUF_SIZE];
 static size_t s_rx_len;
 static uint32_t s_rx_frames;
@@ -231,6 +237,24 @@ static void send_packet(uint8_t msg_type, uint16_t seq,
     }
 }
 
+static esp_err_t can_send_locked(const mcp2518fd_frame_t *frame,
+                                 TickType_t timeout)
+{
+    if (s_can_tx_lock != NULL) {
+        xSemaphoreTake(s_can_tx_lock, portMAX_DELAY);
+    }
+    const esp_err_t err = mcp2518fd_send(frame, timeout);
+    if (s_can_tx_lock != NULL) {
+        xSemaphoreGive(s_can_tx_lock);
+    }
+    return err;
+}
+
+bool bstp_link_bus_fault(void)
+{
+    return s_bus_fault;
+}
+
 void bstp_link_note_tx(bool ok, const mcp2518fd_frame_t *frame)
 {
     if (ok) {
@@ -343,7 +367,7 @@ static void handle_tx_frames(const uint8_t *payload, uint16_t length)
             .esi = (header.flags & F_ESI) != 0,
         };
         memcpy(frame.data, payload + offset, header.len);
-        const esp_err_t err = mcp2518fd_send(&frame, pdMS_TO_TICKS(100));
+        const esp_err_t err = can_send_locked(&frame, pdMS_TO_TICKS(100));
         bstp_link_note_tx(err == ESP_OK, &frame);
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "host TX failed: %s", esp_err_to_name(err));
@@ -477,6 +501,33 @@ static void handle_cyc_set(const uint8_t *payload, uint16_t length)
     }
 }
 
+static void bus_health_task(void *arg)
+{
+    (void)arg;
+    while (true) {
+        if (!mcp2518fd_is_ready() || mcp2518fd_is_offline()) {
+            s_bus_probe_fail = 0;
+            s_bus_fault = false;
+        } else {
+            mcp2518fd_frame_t probe = {
+                .id = BUS_PROBE_ID,
+                .dlc = 0,
+                .extended = false,
+                .fd = false,
+            };
+            const esp_err_t err = can_send_locked(
+                &probe, pdMS_TO_TICKS(100));
+            if (err == ESP_OK) {
+                s_bus_probe_fail = 0;
+                s_bus_fault = false;
+            } else if (++s_bus_probe_fail >= BUS_PROBE_FAIL_LIMIT) {
+                s_bus_fault = true;
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(BUS_PROBE_PERIOD_MS));
+    }
+}
+
 static void cyc_task(void *arg)
 {
     (void)arg;
@@ -500,7 +551,7 @@ static void cyc_task(void *arg)
                 }
                 const int64_t start_us = esp_timer_get_time();
                 const esp_err_t err =
-                    mcp2518fd_send(&slot->frame, pdMS_TO_TICKS(10));
+                    can_send_locked(&slot->frame, pdMS_TO_TICKS(10));
                 if (err == ESP_OK) {
                     note_jitter(start_us - slot->next_due_us);
                 }
@@ -533,6 +584,7 @@ static void send_stat(uint16_t seq)
     else if (tec > 0 || rec > 0) err = 1;
     if (!mcp2518fd_is_ready()) err = 4;   /* SPI/controller lost */
     else if (mcp2518fd_is_offline()) err = 3;  /* host-requested offline */
+    else if (s_bus_fault) err = 5;        /* probe saw no ACK */
 
     uint8_t payload[43] = {0};
     uint32_t cyc_active = 0;
@@ -605,6 +657,8 @@ static void reset_runtime_state(void)
     memset(s_jitter_us, 0, sizeof(s_jitter_us));
     s_bus_busy_us = 0;
     s_load_last_us = 0;
+    s_bus_probe_fail = 0;
+    s_bus_fault = false;
     memset(s_cyc, 0, sizeof(s_cyc));
     if (s_cyc_lock != NULL) {
         xSemaphoreGive(s_cyc_lock);
@@ -750,15 +804,21 @@ esp_err_t bstp_link_start(void)
                         "UART pin config failed");
 
     s_tx_lock = xSemaphoreCreateMutex();
+    s_can_tx_lock = xSemaphoreCreateMutex();
     s_cyc_lock = xSemaphoreCreateMutex();
     s_usb_stream = xStreamBufferCreate(2048, 1);
-    if (s_tx_lock == NULL || s_cyc_lock == NULL || s_usb_stream == NULL) {
+    if (s_tx_lock == NULL || s_can_tx_lock == NULL ||
+        s_cyc_lock == NULL || s_usb_stream == NULL) {
         return ESP_ERR_NO_MEM;
     }
     if (xTaskCreate(bstp_task, "bstp", 4096, NULL, 6, NULL) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
     if (xTaskCreate(cyc_task, "cyc", 4096, NULL, 5, NULL) != pdPASS) {
+        return ESP_ERR_NO_MEM;
+    }
+    if (xTaskCreate(bus_health_task, "bus_health", 3072, NULL, 2, NULL) !=
+        pdPASS) {
         return ESP_ERR_NO_MEM;
     }
     ESP_LOGI(TAG, "BSTP over UART0 at %d baud", BSTP_BAUD);

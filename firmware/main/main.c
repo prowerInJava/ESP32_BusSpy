@@ -67,9 +67,11 @@ static void status_task(void *arg)
         bstp_link_get_counters(&rx, &tx, &fail);
         mcp2518fd_poll_timestamp();
         const bool ready = mcp2518fd_is_ready();
+        const bool bus_fault = bstp_link_bus_fault();
         const char *state = !ready ? "BUS FAIL" :
-                            (mcp2518fd_is_offline() ? "OFFLINE" : "READY");
-        const char *detail = !ready ? "CHECK 5V" : "500K-2M";
+                            (mcp2518fd_is_offline() ? "OFFLINE" :
+                             (bus_fault ? "BUS FAULT" : "READY"));
+        const char *detail = (!ready || bus_fault) ? "CHECK 5V" : "500K-2M";
         uint8_t mode = MCP_TDC_OFF;
         int8_t offset = 0;
         mcp2518fd_get_tdc(&mode, &offset);
