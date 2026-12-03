@@ -240,7 +240,7 @@ class MainWindow(tb.Window):
         bar.pack(fill=X)
         self._menus = []
 
-        file_menu = self._add_menu(bar, "文件")
+        file_menu = self._add_menu(bar, "工程")
         file_menu.add_command(label="新建工程", command=self._new_project)
         file_menu.add_command(label="打开工程…", command=self._open_project)
         self._last_project_item = file_menu.add_command(
@@ -1154,7 +1154,7 @@ class MainWindow(tb.Window):
         """Only load a project when the user explicitly supplied/opened one.
 
         The previous project path is kept in settings as a snapshot and offered
-        through 文件 → 打开上次工程; startup itself does not load 175 MB ARXML
+        through 工程 → 打开上次工程; startup itself does not load 175 MB ARXML
         or change channels/nodes behind the user's back.
         """
         if path is None:
@@ -1168,7 +1168,7 @@ class MainWindow(tb.Window):
                 except (OSError, ValueError) as error:
                     logger.warning("自动打开工程失败 %s: %s", last, error)
             if last and os.path.isfile(last):
-                logger.info("上次工程可用：%s（文件 → 打开上次工程）", last)
+                logger.info("上次工程可用：%s（工程 → 打开上次工程）", last)
             return
         try:
             self._apply_project(Project.load(path))
