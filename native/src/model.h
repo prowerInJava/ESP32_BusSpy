@@ -52,4 +52,23 @@ struct Database {
     std::vector<std::string> warnings;
 };
 
+struct ArxmlFrame {
+    std::string name;
+    std::string channel;
+    uint32_t frame_id = 0;
+    bool extended = false;
+    uint32_t length = 0;
+    bool is_fd = false;
+    std::string direction;  // "tx" / "rx"
+    std::string sender;
+    std::vector<std::string> receivers;
+};
+
+struct ArxmlNetwork {
+    std::string ecu;
+    std::vector<std::string> channels;
+    std::vector<std::string> nodes;
+    std::vector<ArxmlFrame> frames;
+};
+
 }  // namespace busspy

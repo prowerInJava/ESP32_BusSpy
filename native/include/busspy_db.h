@@ -72,6 +72,11 @@ BS_API int bs_db_dump_json(const bs_db *db, char *buf, size_t cap,
 /* Message lookup by exact name. Returns -1 when absent. */
 BS_API int32_t bs_message_index(const bs_db *db, const char *name);
 
+/* Phase 2a: scan ARXML channel/frame/ECU routing metadata into JSON.
+ * Does not parse signals. Two-call buffer convention like dump_json. */
+BS_API int bs_arxml_scan(const char *utf8_path, char *buf, size_t cap,
+                         size_t *need, BsError *error);
+
 /* Decode one frame. `out` must have room for the message's signal count.
  * `out_count` receives the signal count. Absent signals have kind=0. */
 BS_API int bs_decode(const bs_db *db, uint32_t msg_index,

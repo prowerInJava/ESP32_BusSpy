@@ -93,6 +93,13 @@ def _load() -> Optional[ctypes.CDLL]:
                 ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t,
                 ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(BsError)]
             lib.bs_db_dump_json.restype = ctypes.c_int
+            if hasattr(lib, "bs_arxml_scan"):
+                lib.bs_arxml_scan.argtypes = [
+                    ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t,
+                    ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(BsError)]
+                lib.bs_arxml_scan.restype = ctypes.c_int
+            else:
+                lib.bs_arxml_scan = None  # older library, DBC still usable
             lib.bs_message_index.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
             lib.bs_message_index.restype = ctypes.c_int32
             lib.bs_decode.argtypes = [
@@ -127,6 +134,28 @@ def available() -> bool:
 def load_error() -> str:
     _load()
     return _LOAD_ERROR or ""
+
+
+def scan_arxml(path: str) -> Dict[str, Any]:
+    """Phase 2a: native channel/frame/ECU routing metadata for ARXML."""
+    lib = _load()
+    if lib is None:
+        raise RuntimeError(_LOAD_ERROR or "native library unavailable")
+    if getattr(lib, "bs_arxml_scan", None) is None:
+        raise RuntimeError("native ARXML scan is not available")
+    error = BsError()
+    need = ctypes.c_size_t()
+    cap = 1024 * 1024
+    for _ in range(4):
+        buffer = ctypes.create_string_buffer(cap)
+        rc = lib.bs_arxml_scan(path.encode("utf-8"), buffer, cap,
+                               ctypes.byref(need), ctypes.byref(error))
+        if rc == 0:
+            return json.loads(buffer.value.decode("utf-8"))
+        if rc != BS_E_BUFFER_SMALL:
+            raise RuntimeError(error.message.decode("utf-8", "replace"))
+        cap = max(cap, need.value + 1)
+    raise RuntimeError("ARXML metadata buffer could not be sized")
 
 
 class NativeDatabase:

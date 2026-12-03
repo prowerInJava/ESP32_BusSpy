@@ -127,6 +127,24 @@ int main(int argc, char **argv) {
     check(ext_decoded[1].i64 == -7, "signed value");
 
     bs_db_free(db);
+
+    const char *arxml = argc > 2 ? argv[2] : "fixtures/mini.arxml";
+    size_t arxml_need = 0;
+    check(bs_arxml_scan(arxml, nullptr, 0, &arxml_need, &error) ==
+              BS_E_BUFFER_SMALL && arxml_need > 10,
+          "ARXML metadata size");
+    std::vector<char> arxml_json(arxml_need + 1);
+    check(bs_arxml_scan(arxml, arxml_json.data(), arxml_json.size(),
+                        &arxml_need, &error) == BS_OK,
+          "ARXML metadata dump");
+    const std::string arxml_text(arxml_json.data());
+    check(arxml_text.find("\"ecu\":\"ADCU11\"") != std::string::npos,
+          "ARXML ECU");
+    check(arxml_text.find("\"name\":\"AdcuZCUCANFD1Fr34\"") !=
+              std::string::npos, "ARXML TX frame");
+    check(arxml_text.find("\"name\":\"BcmZCUCANFD1Fr29\"") !=
+              std::string::npos, "ARXML RX frame");
+
     if (failures) {
         std::printf("FAILED: %d\n", failures);
         return 1;

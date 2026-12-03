@@ -421,6 +421,35 @@ def test_native_dbc():
             os.environ["BUSSPY_DB_BACKEND"] = old
 
 
+def test_native_arxml():
+    print("native ARXML routing metadata")
+    try:
+        from BusSpyTool.core.native_database import available, scan_arxml
+    except Exception as error:
+        print(f"  [skip] native adapter unavailable: {error}")
+        return
+    if not available():
+        print("  [skip] native library not built")
+        return
+    import os
+    path = os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), "native", "fixtures", "mini.arxml")
+    data = scan_arxml(path)
+    check("native ARXML ecu", data.get("ecu") == "ADCU11", data.get("ecu"))
+    check("native ARXML channels", data.get("channels") == ["ZCU_CANFD1"],
+          data.get("channels"))
+    check("native ARXML nodes contain BCM", "BCM" in data.get("nodes", []),
+          data.get("nodes"))
+    frames = {item["name"]: item for item in data.get("frames", [])}
+    check("native ARXML frame count", len(frames) == 2, len(frames))
+    tx = frames.get("AdcuZCUCANFD1Fr34", {})
+    rx = frames.get("BcmZCUCANFD1Fr29", {})
+    check("native ARXML TX", tx.get("direction") == "tx" and
+          tx.get("frame_id") == 450 and tx.get("length") == 64, tx)
+    check("native ARXML RX", rx.get("direction") == "rx" and
+          rx.get("sender") == "BCM", rx)
+
+
 def test_project():
     print("project file")
     import tempfile
@@ -490,7 +519,8 @@ def main():
     for test in (test_header, test_channel_ids, test_dlc, test_frame, test_batch, test_stat,
                  test_cyc, test_serial_resync, test_filter_and_ctrl,
                  test_device_seq_and_ctrl, test_boundaries_and_channel_db,
-                 test_arxml_network, test_native_dbc, test_project, test_mock_device):
+                 test_arxml_network, test_native_dbc, test_native_arxml,
+                 test_project, test_mock_device):
         test()
     print("=" * 56)
     if _failures:
