@@ -16,8 +16,11 @@
 """
 import os
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
+from BusSpyTool.core.arxml_network import (
+    ArxmlNetwork, frame_is_tx_for, parse_arxml_network,
+)
 from BusSpyTool.utils.logger import logger
 
 try:
@@ -68,6 +71,11 @@ class MessageInfo:
     senders: List[str] = field(default_factory=list)
     comment: str = ""
     signals: List[SignalInfo] = field(default_factory=list)
+    # ARXML-specific routing metadata. DBC entries leave these at defaults.
+    channel: Optional[str] = None
+    direction: str = "both"          # tx/rx relative to the ECU extract
+    sender: str = ""
+    receivers: List[str] = field(default_factory=list)
 
     def id_text(self) -> str:
         return f"{self.frame_id:08X}x" if self.is_extended else f"{self.frame_id:03X}"
@@ -85,18 +93,32 @@ class CanDatabase:
         self.name = os.path.basename(path)
         self.chn = chn
         self._db = None
-        self._messages: Dict[Tuple[int, bool], MessageInfo] = {}
+        # ARXML keys include the cluster name; DBC keys use None for it.
+        self._messages: Dict[Tuple[Optional[str], int, bool], MessageInfo] = {}
         self._by_name: Dict[str, MessageInfo] = {}
+        self.network: Optional[ArxmlNetwork] = None
+        self.active_channel: Optional[str] = None
+        self.simulated_nodes: set[str] = set()
         self.load_error: Optional[str] = None
         self._decode_warned = False
 
+    @property
+    def channels(self) -> List[str]:
+        return list(self.network.channels) if self.network else []
+
+    @property
+    def ecu(self) -> Optional[str]:
+        return self.network.ecu if self.network else None
+
     # ---------- 加载 ----------
 
-    def load(self) -> bool:
+    def load(self, progress=None) -> bool:
         if not HAVE_CANTOOLS:
             self.load_error = "缺少 cantools，无法解析数据库（pip install cantools）"
             logger.error(self.load_error)
             return False
+        if progress:
+            progress("加载信号定义…")
         try:
             self._db = cantools.database.load_file(self.path, strict=False)
         except Exception as error:
@@ -105,7 +127,15 @@ class CanDatabase:
             self.load_error = f"{type(error).__name__}: {error}"
             logger.error("加载数据库失败 %s: %s", self.path, self.load_error)
             return False
-        self._index()
+        if self.path.lower().endswith(".arxml"):
+            self.network = parse_arxml_network(self.path, progress=progress)
+            self.active_channel = (self.network.channels[0]
+                                   if self.network.channels else None)
+            self.simulated_nodes = ({self.network.ecu}
+                                    if self.network.ecu else set())
+            self._index_arxml()
+        else:
+            self._index()
         logger.info("已加载 %s：%d 条报文", self.name, len(self._messages))
         return True
 
@@ -124,8 +154,37 @@ class CanDatabase:
                 comment=getattr(msg, "comment", "") or "",
                 signals=[self._signal_info(s) for s in getattr(msg, "signals", [])],
             )
-            self._messages[(info.frame_id, info.is_extended)] = info
+            self._messages[(None, info.frame_id, info.is_extended)] = info
             self._by_name[info.name] = info
+
+    def _index_arxml(self):
+        self._messages.clear()
+        self._by_name.clear()
+        by_name = {msg.name: msg for msg in getattr(self._db, "messages", [])}
+        for frame in self.network.frames:
+            message = by_name.get(frame.name)
+            length = frame.length or (message.length if message else 0)
+            is_fd = frame.is_fd or bool(getattr(message, "is_fd", False))
+            info = MessageInfo(
+                name=frame.name,
+                frame_id=frame.frame_id,
+                length=length,
+                is_extended=frame.is_extended,
+                is_fd=is_fd,
+                cycle_ms=getattr(message, "cycle_time", None),
+                senders=[frame.sender],
+                comment=getattr(message, "comment", "") or "",
+                signals=([self._signal_info(s)
+                          for s in getattr(message, "signals", [])]
+                         if message else []),
+                channel=frame.channel,
+                direction=frame.direction,
+                sender=frame.sender,
+                receivers=list(frame.receivers),
+            )
+            self._messages[(frame.channel, frame.frame_id,
+                            frame.is_extended)] = info
+            self._by_name[frame.name] = info
 
     @staticmethod
     def _signal_info(sig) -> SignalInfo:
@@ -155,31 +214,83 @@ class CanDatabase:
 
     @property
     def messages(self) -> List[MessageInfo]:
+        if self.network and self.active_channel:
+            return [info for (channel, _id, _ext), info in self._messages.items()
+                    if channel == self.active_channel]
+        return list(self._messages.values())
+
+    @property
+    def all_channel_messages(self) -> List[MessageInfo]:
+        if not self.network:
+            return list(self._messages.values())
         return list(self._messages.values())
 
     @property
     def nodes(self) -> List[str]:
+        if self.network:
+            return list(self.network.nodes)
         names = set()
         for info in self._messages.values():
             names.update(info.senders)
         return sorted(names)
 
-    def message_by_id(self, frame_id: int, is_extended: bool = False) -> Optional[MessageInfo]:
-        return self._messages.get((frame_id, is_extended))
+    def message_by_id(self, frame_id: int, is_extended: bool = False,
+                      chn: Optional[int] = None) -> Optional[MessageInfo]:
+        if self.network:
+            channel = self.active_channel
+            if channel is None:
+                return None
+            return self._messages.get((channel, frame_id, is_extended))
+        return self._messages.get((None, frame_id, is_extended))
 
     def message_by_name(self, name: str) -> Optional[MessageInfo]:
         return self._by_name.get(name)
 
+    def set_selection(self, channel: Optional[str] = None,
+                      nodes: Optional[Iterable[str]] = None):
+        """Select the active ARXML cluster and the ECUs to simulate."""
+        if not self.network:
+            return
+        if channel in self.network.channels:
+            self.active_channel = channel
+        if nodes is not None:
+            self.simulated_nodes = {node for node in nodes
+                                    if node in self.network.nodes}
+        if not self.simulated_nodes and self.network.ecu:
+            self.simulated_nodes = {self.network.ecu}
+
+    def message_is_tx(self, info: MessageInfo,
+                      nodes: Optional[Iterable[str]] = None) -> bool:
+        """Whether the selected simulated node(s) transmit this frame."""
+        if not self.network:
+            return True
+        selected = set(nodes) if nodes is not None else set(self.simulated_nodes)
+        if not selected:
+            selected = {self.network.ecu}
+        if info.direction == "rx":
+            return info.sender in selected
+        if info.direction == "tx":
+            return self.network.ecu in selected
+        return True
+
+    def messages_for_tx(self, nodes: Optional[Iterable[str]] = None) -> List[MessageInfo]:
+        return [info for info in self.messages
+                if self.message_is_tx(info, nodes)]
+
+    def message_is_rx(self, info: MessageInfo,
+                      nodes: Optional[Iterable[str]] = None) -> bool:
+        return not self.message_is_tx(info, nodes)
+
     # ---------- 编解码 ----------
 
-    def decode(self, frame_id: int, data: bytes, is_extended: bool = False) -> Optional[dict]:
-        """解码一帧为 {信号名: 物理值}。认不出或数据不足时返回 None。"""
+    def decode(self, info: MessageInfo, data: bytes) -> Optional[dict]:
+        """按报文名解码，避免同 ID 跨通道时取错定义。"""
         if self._db is None:
             return None
         try:
-            return self._db.decode_message(
-                frame_id, data, decode_choices=False,
-                allow_truncated=True, force_extended_id=is_extended)
+            message = self._db.get_message_by_name(info.name)
+            return message.decode(
+                data, decode_choices=False, allow_truncated=True)
         except Exception as error:
             # Trace 是热路径，解不开就当 raw 显示，不能每帧刷日志（一秒几千条）。
             # 但**第一次**失败必须记一笔：参数名写错这类问题会让所有信号都解不出来，
@@ -188,7 +299,7 @@ class CanDatabase:
                 self._decode_warned = True
                 logger.warning(
                     "解码失败 %s id=0x%X（后续同类不再记录）: %s: %s",
-                    self.name, frame_id, type(error).__name__, error)
+                    self.name, info.frame_id, type(error).__name__, error)
             return None
 
     def encode(self, name: str, values: dict) -> Optional[bytes]:
@@ -223,9 +334,17 @@ class DatabaseManager:
     def message_count(self) -> int:
         return sum(len(db.messages) for db in self._dbs)
 
-    def add(self, path: str, chn: int = 0) -> CanDatabase:
+    def add(self, path: str, chn: int = 0, progress=None,
+            channel: Optional[str] = None,
+            nodes: Optional[Iterable[str]] = None) -> CanDatabase:
         db = CanDatabase(path, chn)
-        db.load()
+        db.load(progress=progress)
+        if db.network and channel is not None:
+            db.set_selection(channel, nodes)
+        self._dbs.append(db)
+        return db
+
+    def add_loaded(self, db: CanDatabase) -> CanDatabase:
         self._dbs.append(db)
         return db
 
@@ -244,7 +363,7 @@ class DatabaseManager:
         for db in self._dbs:
             if chn is not None and db.chn != chn:
                 continue
-            info = db.message_by_id(frame_id, is_extended)
+            info = db.message_by_id(frame_id, is_extended, chn)
             if info is not None:
                 return info
         return None
@@ -255,14 +374,20 @@ class DatabaseManager:
         for db in self._dbs:
             if chn is not None and db.chn != chn:
                 continue
-            info = db.message_by_id(frame_id, is_extended)
+            info = db.message_by_id(frame_id, is_extended, chn)
             if info is None:
                 continue
-            return info, db.decode(frame_id, data, is_extended)
+            return info, db.decode(info, data)
         return None, None
 
-    def all_messages(self) -> List[MessageInfo]:
+    def all_messages(self, tx_only: bool = False) -> List[MessageInfo]:
         out = []
         for db in self._dbs:
-            out.extend(db.messages)
+            out.extend(db.messages_for_tx() if tx_only else db.messages)
         return out
+
+    def set_selection(self, channel: str,
+                      nodes: Iterable[str]) -> None:
+        for db in self._dbs:
+            if db.network:
+                db.set_selection(channel, nodes)
