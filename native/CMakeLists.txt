@@ -8,6 +8,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(busspy_db SHARED
     src/capi.cpp
     src/dbc_parser.cpp
+    src/xml_reader.cpp
+    src/arxml_parser.cpp
 )
 target_include_directories(busspy_db PUBLIC include PRIVATE src)
 target_compile_definitions(busspy_db PRIVATE BUSSPY_DB_BUILD)
@@ -29,5 +31,7 @@ if(BUSSPY_BUILD_TESTS)
     enable_testing()
     add_executable(busspy_native_selftest tests/native_selftest.cpp)
     target_link_libraries(busspy_native_selftest PRIVATE busspy_db)
-    add_test(NAME busspy_native_selftest COMMAND busspy_native_selftest ${CMAKE_SOURCE_DIR}/fixtures/test.dbc)
+    add_test(NAME busspy_native_selftest COMMAND busspy_native_selftest
+             ${CMAKE_SOURCE_DIR}/fixtures/test.dbc
+             ${CMAKE_SOURCE_DIR}/fixtures/mini.arxml)
 endif()

@@ -81,12 +81,28 @@
 | 报文 | 581 帧；默认通道 ZCU_CANFD1 上 81 帧（TX 42 / RX 39） |
 | 节点 | 20 个，含 ADCU11、BCM、PSCM、DHU、FLR、FSRL、SODL 等 |
 | 方向 | ADCU `FramePort_Out` = TX；`FramePort_In` 的报文名前缀为对端发送方 |
-| 加载 | cantools + 通道/方向扫描约 9–10 s，带模态进度条，界面不卡死 |
+| 加载 | cantools + native 路由元数据约 7.7 s；纯 Python 回退约 11.3 s；带模态进度条，界面不卡死 |
 | 示例 | ZCU 上勾选 BCM：TX 5 / RX 76；Chassis 上勾选 BCM：TX 3 / RX 33 |
 | 解码 | 按报文名取 cantools 对象，跨通道同 ID 不再解错 |
 
 说明：这是解析/角色选择验证，不是总线台架测试。没有 ARXML 时仍保持
 “用户填什么就发什么、总线上的帧自动接收”的 raw 模式。
+
+### 0.3 原生 C++ ARXML 路由元数据（Phase 2a，2026-12-03）
+
+`native/src/xml_reader.cpp` + `native/src/arxml_parser.cpp` 通过 C ABI
+`bs_arxml_scan` 输出通道/节点/帧路由 JSON；信号仍由 cantools 解析。
+
+| 项目 | 结果 |
+|---|---|
+| 真实 ADCU11 ARXML（175 MB） | 8 通道 / 20 节点 / 581 帧，与 Python 解析逐字段对比 0 mismatch |
+| native 元数据扫描 | 约 1.08 s（Python 扫描约 3.9 s） |
+| CanDatabase 完整加载 | native 元数据 + cantools 信号约 7.7 s（纯 Python 回退约 11.3 s） |
+| 控制单元测试 | `mini.arxml`：ECU、8 通道、TX/RX、FD、长度全部通过 |
+| 回退 | 无 native 库、缺少 `bs_arxml_scan` 符号、扫描异常时回退 `parse_arxml_network` |
+
+说明：Phase 2a 只搬路由元数据，ARXML 信号解析/编解码仍在 cantools；
+Phase 2b 再做 native signal tree/compu，并用差分测试 gate。
 
 ## 1. 本轮完成的功能
 

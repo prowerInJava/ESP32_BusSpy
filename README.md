@@ -64,7 +64,8 @@ python -m BusSpyTool.tools.uitest --seconds 10 --tab 1 --autograph 6 \
 
 DBC 解析/编解码已有可选 C++ 原生后端（`native/`，C ABI + ctypes）；Windows
 需要 VS Build Tools，Linux 用 `tools/build_native.sh`。没有原生库时自动回退
-cantools。ARXML 原生化在下一阶段。
+cantools。ARXML 的通道/节点/路由元数据已走原生 C++（Phase 2a），信号解析
+和编解码仍用 cantools；Phase 2b 再原生化信号树。
 
 ARXML 额外支持多通道与模拟节点选择：加载后先选 `ZCU_CANFD1` / `ChassisCANFD1` /
 `SafetyCANFD13` 等其中一个通道，再勾选要模拟的 ECU。勾选 ADCU 表示发送 ADCU 报文，

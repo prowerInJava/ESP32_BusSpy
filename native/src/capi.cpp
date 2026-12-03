@@ -7,6 +7,7 @@
 #include <sstream>
 #include <string>
 
+#include "arxml_parser.h"
 #include "dbc_parser.h"
 #include "model.h"
 
@@ -116,6 +117,43 @@ std::string build_metadata(const busspy::Database &database) {
     return out.str();
 }
 
+std::string build_arxml_metadata(const busspy::ArxmlNetwork &network) {
+    std::ostringstream out;
+    out << "{\"abi\":" << BS_ABI_VERSION
+        << ",\"format\":\"arxml\",\"ecu\":\"" << json_escape(network.ecu)
+        << "\",\"channels\":[";
+    for (size_t i = 0; i < network.channels.size(); i++) {
+        if (i) out << ',';
+        out << '"' << json_escape(network.channels[i]) << '"';
+    }
+    out << "],\"nodes\":[";
+    for (size_t i = 0; i < network.nodes.size(); i++) {
+        if (i) out << ',';
+        out << '"' << json_escape(network.nodes[i]) << '"';
+    }
+    out << "],\"frames\":[";
+    for (size_t i = 0; i < network.frames.size(); i++) {
+        const auto &frame = network.frames[i];
+        if (i) out << ',';
+        out << "{\"name\":\"" << json_escape(frame.name) << "\""
+            << ",\"channel\":\"" << json_escape(frame.channel) << "\""
+            << ",\"frame_id\":" << frame.frame_id
+            << ",\"extended\":" << (frame.extended ? "true" : "false")
+            << ",\"length\":" << frame.length
+            << ",\"is_fd\":" << (frame.is_fd ? "true" : "false")
+            << ",\"direction\":\"" << frame.direction << "\""
+            << ",\"sender\":\"" << json_escape(frame.sender) << "\""
+            << ",\"receivers\":[";
+        for (size_t r = 0; r < frame.receivers.size(); r++) {
+            if (r) out << ',';
+            out << '"' << json_escape(frame.receivers[r]) << '"';
+        }
+        out << "]}";
+    }
+    out << "]}";
+    return out.str();
+}
+
 bool ends_with(const std::string &value, const char *suffix) {
     const size_t len = std::strlen(suffix);
     return value.size() >= len &&
@@ -203,6 +241,35 @@ BS_API int32_t bs_message_index(const bs_db *db, const char *name) {
     auto it = db->database.by_name.find(name);
     if (it == db->database.by_name.end()) return -1;
     return static_cast<int32_t>(it->second);
+}
+
+BS_API int bs_arxml_scan(const char *utf8_path, char *buf, size_t cap,
+                         size_t *need, BsError *error) {
+    if (utf8_path == nullptr || need == nullptr) {
+        set_error(error, BS_E_ARG, "path/need is null");
+        return BS_E_ARG;
+    }
+    try {
+        busspy::ArxmlNetwork network;
+        std::string parse_error;
+        if (!busspy::parse_arxml_metadata(utf8_path, &network, &parse_error)) {
+            set_error(error, BS_E_PARSE, parse_error);
+            return BS_E_PARSE;
+        }
+        const std::string json = build_arxml_metadata(network);
+        *need = json.size();
+        if (buf == nullptr || cap < *need) {
+            set_error(error, BS_E_BUFFER_SMALL, "metadata buffer too small");
+            return BS_E_BUFFER_SMALL;
+        }
+        std::memcpy(buf, json.data(), json.size());
+        if (cap > *need) buf[*need] = '\0';
+        if (error) error->code = BS_OK;
+        return BS_OK;
+    } catch (const std::exception &exception) {
+        set_error(error, BS_E_UNKNOWN, exception.what());
+        return BS_E_UNKNOWN;
+    }
 }
 
 BS_API int bs_decode(const bs_db *db, uint32_t msg_index,

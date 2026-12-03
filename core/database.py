@@ -10,7 +10,8 @@
   不解析 arxml。
 
   本工具要像 TSMaster / CANoe 一样**运行时加载任意 DBC / ARXML**，
-  所以解析和解码都在运行时路径上。用 cantools 作对象模型与编解码。
+  所以解析和解码都在运行时路径上。DBC 可走 native C++，ARXML 的通道/
+  路由元数据可走 native，信号对象与编解码仍由 cantools 提供。
 
 无数据库时整个工具仍可用 —— 纯 raw 收发，Trace 只显示 hex。
 """
@@ -19,15 +20,16 @@ from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from BusSpyTool.core.arxml_network import (
-    ArxmlNetwork, frame_is_tx_for, parse_arxml_network,
+    ArxmlFrame, ArxmlNetwork, frame_is_tx_for, parse_arxml_network,
 )
 try:
     from BusSpyTool.core.native_database import (
-        NativeDatabase, available as native_available,
+        NativeDatabase, available as native_available, scan_arxml,
     )
 except Exception:  # native adapter is optional
     NativeDatabase = None
     native_available = lambda: False
+    scan_arxml = None
 from BusSpyTool.utils.logger import logger
 
 try:
@@ -156,7 +158,8 @@ class CanDatabase:
             logger.error("加载数据库失败 %s: %s", self.path, self.load_error)
             return False
         if self.path.lower().endswith(".arxml"):
-            self.network = parse_arxml_network(self.path, progress=progress)
+            self.network = self._load_arxml_network(
+                progress=progress, backend=backend)
             self.active_channel = (self.network.channels[0]
                                    if self.network.channels else None)
             self.simulated_nodes = ({self.network.ecu}
@@ -227,6 +230,42 @@ class CanDatabase:
             )
             self._messages[(None, info.frame_id, info.is_extended)] = info
             self._by_name[info.name] = info
+
+    def _load_arxml_network(self, progress=None, backend="auto"):
+        """Native routing metadata when available, Python fallback otherwise."""
+        if (backend != "cantools" and scan_arxml is not None
+                and native_available()):
+            if progress:
+                progress("解析 ARXML 通道/路由元数据（native）…")
+            try:
+                data = scan_arxml(self.path)
+                frames = [
+                    ArxmlFrame(
+                        name=frame["name"],
+                        channel=frame.get("channel", ""),
+                        frame_id=int(frame.get("frame_id", 0)),
+                        is_extended=bool(frame.get("extended", False)),
+                        length=int(frame.get("length", 0)),
+                        is_fd=bool(frame.get("is_fd", False)),
+                        direction=frame.get("direction", "rx"),
+                        sender=frame.get("sender", ""),
+                        receivers=list(frame.get("receivers", [])),
+                    )
+                    for frame in data.get("frames", [])
+                ]
+                network = ArxmlNetwork(
+                    ecu=data.get("ecu", "ECU"),
+                    channels=list(data.get("channels", [])),
+                    nodes=list(data.get("nodes", [])),
+                    frames=frames,
+                )
+                logger.info("ARXML 路由元数据（native）：%d 通道 / %d 节点 / %d 帧",
+                            len(network.channels), len(network.nodes),
+                            len(network.frames))
+                return network
+            except Exception as error:
+                logger.warning("native ARXML 元数据失败，回退 Python: %s", error)
+        return parse_arxml_network(self.path, progress=progress)
 
     def _index_arxml(self):
         self._messages.clear()

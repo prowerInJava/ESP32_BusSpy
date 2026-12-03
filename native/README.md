@@ -1,4 +1,4 @@
-# Native database core (DBC phase 1)
+# Native database core (DBC + ARXML routing metadata)
 
 C++17 shared library used by the Python host through a C ABI (`ctypes`).
 
@@ -28,7 +28,10 @@ BUSSPY_DB_BACKEND=cantools   # force the Python/cantools path
 BUSSPY_NATIVE_LIB=/path/to/libbusspy_db.so
 ```
 
-ARXML remains on the Python/cantools path in phase 1.
+ARXML uses native routing metadata when the library exposes
+`bs_arxml_scan`; cantools still parses the signal definitions in phase 2a.
+If the native scan fails or the symbol is absent, the Python
+`parse_arxml_network` fallback is used.
 
 ## Scope / known limits
 
@@ -41,8 +44,12 @@ ARXML remains on the Python/cantools path in phase 1.
 - Multi-line `CM_` comments are not joined yet; the signal is still parsed.
 - Encode follows cantools `strict=False`: all active signals must be supplied;
   unused/padding bits are set to 1.
-- ARXML signal parsing is phase 2; `bs_db_load_file` returns
-  `BS_E_UNSUPPORTED` for `.arxml`.
+- ARXML phase 2a: `bs_arxml_scan` returns ECU, channels, nodes, frame IDs,
+  addressing/FD/length, direction and peer routing. It uses a small built-in
+  start/end/text XML reader (`src/xml_reader.cpp`), not a DOM and not expat, so
+  the same source builds on Linux and Windows without a third-party package.
+- ARXML signal parse/compu is phase 2b; `bs_db_load_file` still returns
+  `BS_E_UNSUPPORTED` for `.arxml`, and decode/encode remain on cantools.
 
 ## Differential test
 
@@ -53,3 +60,8 @@ BUSSPY_DB_BACKEND=native python tools/dbtest_diff.py --dbc path/to/file.dbc
 Compares native metadata, decode values/types and encode bytes against
 cantools 45.2.0. The sample SDB chassis DBC currently reports 0 mismatches
 across 87 messages / 1082 signals / 1300 decode+encode vectors.
+
+ARXML routing parity is checked by `tools/selftest.py` on the checked-in
+`native/fixtures/mini.arxml`, and on the real 175 MB ADCU11 extract:
+8 channels / 20 nodes / 581 frames, 0 metadata mismatches; native scan about
+1.1 s versus about 3.9 s for the Python scanner.
