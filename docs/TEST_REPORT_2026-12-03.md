@@ -21,7 +21,8 @@
 4. 从 DBC/ARXML 报文编辑 TX 信号并编码；
 5. ARXML 自动解析 E2E Protection Set；
 6. E2E TX Protect（counter + CRC）和 RX Check；
-7. 发送页/信号页/信号编辑窗口的实际布局。
+7. 发送页/信号页/信号编辑窗口的实际布局；
+8. 节点高亮、底部常驻日志和长 ARXML 名称截断。
 
 > 本报告中的 E2E 配置来自 ARXML 的 `END-TO-END-PROTECTION-SET`，
 > 不需要再手工导入 E40 的 `.py` 生成类。`.py` 导入入口保留下作为兼容旧数据。
