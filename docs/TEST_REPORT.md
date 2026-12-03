@@ -104,6 +104,25 @@
 说明：Phase 2a 只搬路由元数据，ARXML 信号解析/编解码仍在 cantools；
 Phase 2b 再做 native signal tree/compu，并用差分测试 gate。
 
+### 0.4 Linux / Windows native ARXML 实测
+
+同一份 ADCU11 ARXML（581 帧 / 8 通道 / 20 节点）：
+
+| 项目 | Linux (g++ 11.4) | Windows (MSVC 19.44) |
+|---|---|---|
+| CTest | 1/1 passed | 1/1 passed |
+| native 元数据扫描 | 0.670 s | 1.261 s |
+| Python 元数据扫描 | 4.101 s | 3.658 s |
+| 字段差异 | 0 | 0 |
+| CanDatabase 完整加载 | 7.27 s | 8.58 s |
+| Python core selftest | all passed | all passed |
+
+Linux 构建：`tools/build_native.sh`（Ninja）。
+Windows 构建：`tools/build_native.ps1`（Visual Studio 17 2022 + 自带 CMake），
+输出 `data/native/win-x86_64/busspy_db.dll`。
+Windows 完整加载的 cantools 告警来自同一 ID 跨通道覆盖，属于已知的
+cantools 索引行为；native 路由元数据按通道保留，不受影响。
+
 ## 1. 本轮完成的功能
 
 | 功能 | 状态 |
