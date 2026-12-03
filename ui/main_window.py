@@ -213,7 +213,7 @@ class MainWindow(tb.Window):
 
         left = tb.Labelframe(body, text="数据库", padding=4)
         self._build_db_tree(left)
-        body.add(left, weight=1)
+        body.add(left, weight=2)
 
         right = tb.Frame(body)
         self.notebook = tb.Notebook(right, bootstyle="info")
@@ -229,7 +229,7 @@ class MainWindow(tb.Window):
             page = factory(self.notebook, self)
             self.notebook.add(page, text=title)
             self._pages[key] = page
-        body.add(right, weight=4)
+        body.add(right, weight=5)
 
         self.log_dock = LogDock(self, self)
         self.log_dock.pack(fill=X, padx=8, pady=(0, 2))
@@ -353,14 +353,18 @@ class MainWindow(tb.Window):
 
     def _build_db_tree(self, parent):
         self.db_tree = tb.Treeview(parent, show="tree", bootstyle="info")
+        self.db_tree.column("#0", width=self._scaled_px(360),
+                            minwidth=self._scaled_px(260))
         vsb = tb.Scrollbar(parent, orient="vertical",
                            command=self.db_tree.yview, bootstyle="round")
         self.db_tree.configure(yscrollcommand=vsb.set)
         vsb.pack(side=RIGHT, fill=Y)
         self.db_tree.pack(side=LEFT, fill=BOTH, expand=True)
+        node_font = ("Consolas", 10)
         self.db_tree.tag_configure("simulated", background="#c8e6c9",
-                                   foreground="#1b5e20")
-        self.db_tree.tag_configure("node", foreground="#2c3e50")
+                                   foreground="#1b5e20", font=node_font)
+        self.db_tree.tag_configure("node", foreground="#2c3e50",
+                                   font=node_font)
         self.db_tree.bind("<Double-1>", self._on_db_tree_double)
         self.db_tree.bind("<Motion>", self._show_db_tooltip)
         self.db_tree.bind("<Leave>", lambda _e: self._hide_db_tooltip())
@@ -580,7 +584,7 @@ class MainWindow(tb.Window):
                     self.db_tree.insert(
                         nodes_root, END,
                         iid=f"node::{database.path}::{node}",
-                        text=f"{marker} {node:<12} TX {tx:3d} / RX {rx:3d}",
+                        text=f"{marker} {node:<10}   TX {tx:3d}   RX {rx:3d}",
                         tags=("simulated",) if selected else ("node",))
             messages = self.db_tree.insert(root, END, text="报文", open=False)
             # 只挂前 500 条，几万条报文全挂进 Treeview 会卡住界面
