@@ -537,6 +537,20 @@ static void cyc_task(void *arg)
      * released while sleeping, so CYC_SET can update slots concurrently. */
     const int64_t pre_spin_us = 2000;
     while (true) {
+        /* A cyclic slot is host-owned. If the host disappears, stop sending
+         * instead of leaving a stale transmitter running on the bus. */
+        if (!bstp_link_host_connected()) {
+            if (s_cyc_lock != NULL &&
+                xSemaphoreTake(s_cyc_lock, pdMS_TO_TICKS(20)) == pdTRUE) {
+                for (int i = 0; i < MAX_CYC_SLOTS; i++) {
+                    s_cyc[i].used = false;
+                }
+                xSemaphoreGive(s_cyc_lock);
+            }
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+
         int64_t earliest = INT64_MAX;
         if (s_cyc_lock != NULL &&
             xSemaphoreTake(s_cyc_lock, pdMS_TO_TICKS(5)) == pdTRUE) {
