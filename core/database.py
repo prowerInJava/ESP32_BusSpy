@@ -235,16 +235,26 @@ class DatabaseManager:
     def clear(self):
         self._dbs.clear()
 
-    def lookup(self, frame_id: int, is_extended: bool = False) -> Optional[MessageInfo]:
+    def lookup(self, frame_id: int, is_extended: bool = False,
+               chn: Optional[int] = None) -> Optional[MessageInfo]:
+        """按 (channel, frame_id, extended) 查找；chn=None 时兼容旧调用。
+
+        同一 ID 在不同通道可以是完全不同的报文，不能跨通道借用定义。
+        """
         for db in self._dbs:
+            if chn is not None and db.chn != chn:
+                continue
             info = db.message_by_id(frame_id, is_extended)
             if info is not None:
                 return info
         return None
 
-    def decode(self, frame_id: int, data: bytes, is_extended: bool = False):
+    def decode(self, frame_id: int, data: bytes, is_extended: bool = False,
+               chn: Optional[int] = None):
         """返回 (MessageInfo, {信号名: 值})，认不出返回 (None, None)。"""
         for db in self._dbs:
+            if chn is not None and db.chn != chn:
+                continue
             info = db.message_by_id(frame_id, is_extended)
             if info is None:
                 continue

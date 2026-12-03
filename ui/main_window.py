@@ -542,10 +542,11 @@ class MainWindow(tb.Window):
 
     # 给各页面用的查询接口
     def lookup_message(self, frame):
-        return self.databases.lookup(frame.can_id, frame.ide)
+        return self.databases.lookup(frame.can_id, frame.ide, frame.chn)
 
     def decode_frame(self, frame):
-        return self.databases.decode(frame.can_id, frame.data, frame.ide)
+        return self.databases.decode(frame.can_id, frame.data, frame.ide,
+                                     frame.chn)
 
     def register_frame_listener(self, callback):
         """页面注册帧回调。连接前注册的，在 connect 时一并挂到设备上。

@@ -230,10 +230,13 @@ class Frame:
         offset += FRAME_HDR_SIZE
         if length > 64:
             raise BstpError(f"frame length {length} > 64")
-        if len(buf) - offset < length:
-            raise BstpError("frame payload truncated")
+        padded = _pad4(length)
+        if len(buf) - offset < length + padded:
+            raise BstpError("frame payload/padding truncated")
+        if any(buf[offset + length:offset + length + padded]):
+            raise BstpError("non-zero frame padding")
         data = bytes(buf[offset:offset + length])
-        offset += length + _pad4(length)
+        offset += length + padded
         return cls(
             can_id=raw_id & ID_MASK, data=data, chn=chn, ts_us=ts,
             fd=bool(flags & F_FD), brs=bool(flags & F_BRS),
@@ -394,6 +397,9 @@ class Packet:
             raise BstpError(f"unsupported BSTP version {ver}")
         if len(raw) - HDR_SIZE < plen:
             raise BstpError("payload truncated")
+        if len(raw) != HDR_SIZE + plen:
+            raise BstpError(
+                f"trailing bytes: declared {plen}, got {len(raw) - HDR_SIZE}")
         return cls(mtype, seq, flags, raw[HDR_SIZE:HDR_SIZE + plen])
 
     def frames(self) -> List[Frame]:

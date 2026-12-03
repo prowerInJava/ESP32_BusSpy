@@ -39,6 +39,8 @@ except ImportError:
 
 _MAGIC_LE = struct.pack("<I", MAGIC)
 MAX_PAYLOAD = 2048
+# Hard cap for a byte stream waiting for a forged/oversized length.
+MAX_STREAM_BUFFER = 64 * 1024
 
 
 class Transport(abc.ABC):
@@ -243,6 +245,11 @@ class SerialTransport(Transport):
         printf 混进 CDC 都会产生，不该当成错误包）。
         """
         out: List[Packet] = []
+        if len(self._buf) > MAX_STREAM_BUFFER:
+            drop = len(self._buf) - MAX_STREAM_BUFFER
+            self.resync_bytes += drop
+            self.bad_packets += 1
+            del self._buf[:drop]
         while True:
             index = self._buf.find(_MAGIC_LE)
             if index < 0:

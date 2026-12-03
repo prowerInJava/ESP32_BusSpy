@@ -291,6 +291,47 @@ def test_device_seq_and_ctrl():
     check("reset clears seq baseline", device._last_rx_seq is None)
 
 
+def test_boundaries_and_channel_db():
+    print("packet boundaries / channel database")
+    packet = Packet(MsgType.TX_FRAME, 1, payload=b"abcd").encode()
+    try:
+        Packet.decode(packet + b"x")
+        check("trailing packet bytes rejected", False)
+    except bstp.BstpError as error:
+        check("trailing packet bytes rejected", "trailing" in str(error))
+
+    frame = Frame(can_id=0x123, data=b"")
+    blob = bstp.Packet(MsgType.RX_FRAME, 2, payload=frame.encode()).encode()
+    try:
+        bstp.Packet.decode(blob[:-1]).frames()
+        check("truncated frame padding rejected", False)
+    except bstp.BstpError:
+        check("truncated frame padding rejected", True)
+
+    transport = SerialTransport("dummy")
+    transport._buf.extend(b"x" * (transport.MAX_STREAM_BUFFER + 10)
+                          if hasattr(transport, "MAX_STREAM_BUFFER")
+                          else b"x" * (70 * 1024))
+    transport._extract()
+    check("serial stream buffer capped",
+          len(transport._buf) <= 3 or len(transport._buf) <= 64 * 1024,
+          str(len(transport._buf)))
+
+    from BusSpyTool.core.database import CanDatabase, DatabaseManager, MessageInfo
+    db0 = CanDatabase("a.dbc", 0)
+    db0._messages[(0x123, False)] = MessageInfo("A0", 0x123, 8)
+    db1 = CanDatabase("b.dbc", 1)
+    db1._messages[(0x123, False)] = MessageInfo("B1", 0x123, 8)
+    manager = DatabaseManager()
+    manager._dbs = [db0, db1]
+    check("channel 0 decodes A0",
+          manager.lookup(0x123, False, 0).name == "A0")
+    check("channel 1 decodes B1",
+          manager.lookup(0x123, False, 1).name == "B1")
+    check("unknown channel does not borrow",
+          manager.lookup(0x123, False, 9) is None)
+
+
 def test_project():
     print("project file")
     import tempfile
@@ -359,7 +400,8 @@ def main():
     print("=" * 56)
     for test in (test_header, test_channel_ids, test_dlc, test_frame, test_batch, test_stat,
                  test_cyc, test_serial_resync, test_filter_and_ctrl,
-                 test_device_seq_and_ctrl, test_project, test_mock_device):
+                 test_device_seq_and_ctrl, test_boundaries_and_channel_db,
+                 test_project, test_mock_device):
         test()
     print("=" * 56)
     if _failures:
