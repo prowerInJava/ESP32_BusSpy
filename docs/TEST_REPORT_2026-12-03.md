@@ -120,8 +120,9 @@ END-TO-END-PROTECTION-SET
    这不是解析错误。
 3. E2E 周期帧目前由上位机调度，p99 抖动不按固件周期引擎计算。
 4. 标准 Profile 1/4/11 的算法已实现，但 E40 ARXML 目前只有 G 组；
-   标准组需要对应的 ARXML/配置数据才能自动生成。
-5. 多物理通道仍未实现，所有逻辑 ARXML 通道都绑定 CAN-FD 1。
+   标准组的 DataIDMode、计数器连续性等边界行为尚未做台架对拍。
+5. RX Check 当前只校验 CRC；counter 连续性/丢帧窗口尚未实现。
+6. 多物理通道仍未实现，所有逻辑 ARXML 通道都绑定 CAN-FD 1。
 
 ## 6. 结论
 
