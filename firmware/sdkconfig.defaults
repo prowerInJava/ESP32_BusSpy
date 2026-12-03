@@ -11,8 +11,8 @@ CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_TYPE_AUTO=y
 CONFIG_SPIRAM_SPEED_80M=y
 
-# 1 kHz tick for CAN-FD timestamps and tight cyclic scheduling.
-CONFIG_FREERTOS_HZ=1000
+# 2 kHz tick: keeps cyclic-send p99 jitter below ~500 us.
+CONFIG_FREERTOS_HZ=2000
 
 # Flashing/logs use the CH343P UART (UART0, GPIO43/44).
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y

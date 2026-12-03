@@ -33,8 +33,11 @@ from BusSpyTool.core.mock import MockDevice
 from BusSpyTool.core.project import PROJECT_SUFFIX, Project
 from BusSpyTool.core.tracebuf import TraceBuffer
 from BusSpyTool.core.transport import SerialTransport
-from BusSpyTool.ui import (apply_titlebar_mode, apply_window_icon,
-                           show_centered, style_menus)
+from BusSpyTool.ui import (apply_titlebar_mode, apply_ui_scale,
+                           apply_window_icon, detect_ui_scale,
+                           set_physical_geometry, show_centered,
+                           style_menus, tk_scaling_for, virtual_screen,
+                           monitor_work_area)
 from BusSpyTool.ui.eth_page import EthPage
 from BusSpyTool.ui.graph_page import GraphPage
 from BusSpyTool.ui.log_page import LogPage
@@ -64,11 +67,31 @@ class MainWindow(tb.Window):
         theme = self.settings.get("theme", DEFAULT_THEME)
         if theme not in LIGHT_THEMES + DARK_THEMES:
             theme = DEFAULT_THEME
-        super().__init__(themename=theme)
+        # Pick the scale of the monitor the window will open on, not blindly
+        # the primary monitor. Saved geometry is the best hint we have before
+        # the Tk root exists.
+        self._ui_scale = self._startup_ui_scale()
+        self._manual_scale = self.settings.get("ui_scale") is not None
+        # On Linux, Tk already derives scaling from Xft.dpi. Only pass an
+        # explicit value when we have something meaningful to say (manual
+        # zoom or a detected non-default scale).
+        scaling = tk_scaling_for(self._ui_scale)
+        if (sys.platform != "win32" and not self._manual_scale and
+                abs(self._ui_scale - 1.0) < 0.01):
+            scaling = None
+        self._scale_job = None
+        self._applying_scale = False
+        self._scale_sync_enabled = False
+        self._last_px_w = 0
+        self._last_px_h = 0
+        self._last_work_area = None
+        super().__init__(themename=theme, scaling=scaling)
         self.withdraw()            # 先藏起来，搭完再定位显示，避免闪烁
 
         self.title(app_meta.DEVICE_NAME)
-        self.minsize(1100, 680)
+        self.minsize(
+            min(self._scaled_px(1100), max(800, self.winfo_screenwidth() - 80)),
+            min(self._scaled_px(680), max(600, self.winfo_screenheight() - 120)))
         self.bind_all("<Control-s>", lambda _e: self._save_project())
         self.bind_all("<Control-o>", lambda _e: self._open_project())
 
@@ -90,32 +113,90 @@ class MainWindow(tb.Window):
             self._restore_geometry()
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.bind("<Configure>", self._on_window_configure, add="+")
+        self.after(1500, self._enable_scale_sync)
+        self.after(1000, self._track_window_metrics)
         self.after(REFRESH_MS, self._tick)
+
+    def _startup_ui_scale(self) -> float:
+        """Use the manual zoom, else detect the monitor holding saved geometry.
+
+        The saved geometry's DPI is queried before Tk is created, so the first
+        frame is already at the right scale and never visibly jumps.
+        """
+        saved = self.settings.get("ui_scale")
+        try:
+            if saved is not None and 0.75 <= float(saved) <= 3.0:
+                return float(saved)
+        except (TypeError, ValueError):
+            pass
+        x = y = None
+        geometry = self.settings.get("window_geometry")
+        if geometry:
+            try:
+                _size, sx, sy = geometry.split("+", 2)
+                x, y = int(sx) + 40, int(sy) + 30
+            except (ValueError, TypeError):
+                pass
+        if x is None:
+            # No saved position: _restore_geometry centers on the primary
+            # monitor, so the primary monitor's scale is the correct one.
+            x, y = 1, 1
+        scale = detect_ui_scale(x, y)
+        logger.info("界面缩放：%.0f%%", scale * 100)
+        return scale
+
+    def _scaled_px(self, value: float) -> int:
+        return max(1, int(round(value * self._ui_scale)))
 
     def _restore_geometry(self):
         """Restore a normal window that keeps the title bar and Dock visible.
 
-        Saved geometry is ignored when it would cover the desktop panel or
-        land off-screen (older builds maximized the window by setting the
-        full screen size, which hid the GNOME top bar).
+        A saved rectangle is rejected when it is off the virtual desktop or
+        larger than the desktop. This prevents a window dragged to a
+        high-resolution secondary monitor from reopening huge on the primary
+        monitor.
         """
         screen_w = self.winfo_screenwidth()
         screen_h = self.winfo_screenheight()
-        max_w, max_h = screen_w - 80, screen_h - 120
+        bounds = virtual_screen() or (0, 0, screen_w, screen_h)
+        vx, vy, vw, vh = bounds
+        max_w, max_h = vw - 80, vh - 120
         geometry = self.settings.get("window_geometry")
         if geometry:
             try:
                 size, x, y = geometry.split("+", 2)
                 width, height = (int(v) for v in size.split("x"))
-                if (width <= max_w and height <= max_h and
-                        0 <= int(x) <= screen_w - width and
-                        0 <= int(y) <= screen_h - height):
-                    self.geometry(geometry)
+                x, y = int(x), int(y)
+                saved_scale = self.settings.get("window_geometry_scale")
+                try:
+                    ratio = (self._ui_scale / float(saved_scale)
+                             if saved_scale else 1.0)
+                except (TypeError, ValueError, ZeroDivisionError):
+                    ratio = 1.0
+                width = max(640, int(width * ratio))
+                height = max(480, int(height * ratio))
+                fits = (
+                    width <= max_w and height <= max_h and
+                    vx <= x <= vx + vw - width and
+                    vy <= y <= vy + vh - height)
+                if fits:
+                    self.geometry(f"{width}x{height}+{x}+{y}")
                     self.deiconify()
                     return
             except (ValueError, TypeError):
                 pass
-        show_centered(self, min(1500, max_w), min(900, max_h))
+        # Saved geometry is unusable (screen changed or monitor removed).
+        # Center on the primary monitor and use its scale, not the scale of
+        # the monitor where the old geometry used to live.
+        if not self._manual_scale:
+            primary_scale = detect_ui_scale(screen_w // 2, screen_h // 2)
+            if abs(primary_scale - self._ui_scale) >= 0.01:
+                self._ui_scale = primary_scale
+                self.scale_var.set(f"{int(round(primary_scale * 100))}%")
+                apply_ui_scale(self, primary_scale)
+        show_centered(self, min(self._scaled_px(1500), screen_w - 80),
+                      min(self._scaled_px(900), screen_h - 120))
 
     # ---------- 布局 ----------
 
@@ -197,6 +278,20 @@ class MainWindow(tb.Window):
         theme_menu.add_cascade(label="浅色", menu=light)
         theme_menu.add_cascade(label="深色", menu=dark)
         self._menus.extend([light, dark])
+
+        view_menu = self._add_menu(bar, "视图")
+        zoom_menu = tk.Menu(view_menu, tearoff=0)
+        self.scale_var = tk.StringVar(
+            value=f"{int(round(self._ui_scale * 100))}%")
+        for percent in (100, 125, 150, 175, 200):
+            zoom_menu.add_radiobutton(
+                label=f"{percent}%", value=f"{percent}%",
+                variable=self.scale_var,
+                command=lambda p=percent: self._set_ui_scale(p / 100.0))
+        view_menu.add_cascade(label="界面缩放", menu=zoom_menu)
+        view_menu.add_command(label="重新检测缩放",
+                              command=self._redetect_ui_scale)
+        self._menus.append(zoom_menu)
 
         help_menu = self._add_menu(bar, "帮助")
         help_menu.add_command(label="关于", command=self._about)
@@ -665,14 +760,124 @@ class MainWindow(tb.Window):
             return
         stat = self.device.stat
         counters = self.device.counters
-        self.status_load.configure(text=f"负载 {stat.bus_load_percent:.1f}%")
+        self.status_load.configure(text=f"负载(估算) {stat.bus_load_percent:.1f}%")
         self.status_frames.configure(
             text=f"Rx {counters.rx_frames:,}  Tx {counters.tx_frames:,}")
         ok = stat.err_name == "ACTIVE"
         self.status_err.configure(text=stat.err_name,
                                   bootstyle="success" if ok else "danger")
 
-    # ---------- 主题 / 关闭 ----------
+    # ---------- 主题 / 显示缩放 / 关闭 ----------
+
+    def _on_window_configure(self, event):
+        """Debounce monitor changes while the user drags the window."""
+        if sys.platform != "win32":
+            return
+        if not self._scale_sync_enabled:
+            return
+        if event.widget is not self or self.state() != "normal":
+            return
+        if self._applying_scale or self._manual_scale:
+            return
+        if self._scale_job is not None:
+            try:
+                self.after_cancel(self._scale_job)
+            except tk.TclError:
+                pass
+        self._scale_job = self.after(250, self._sync_scale_to_monitor)
+
+    def _sync_scale_to_monitor(self):
+        self._scale_job = None
+        if not self.winfo_exists() or self.state() != "normal":
+            return
+        center_x = self.winfo_rootx() + self.winfo_width() // 2
+        center_y = self.winfo_rooty() + self.winfo_height() // 2
+        new_scale = detect_ui_scale(center_x, center_y)
+        old_scale = self._ui_scale
+        if abs(new_scale - old_scale) < 0.01:
+            return
+        self._applying_scale = True
+        try:
+            # One uniform scale factor for both axes. Usually it is just the
+            # DPI ratio; if the layout needs more room, both dimensions grow
+            # together so the window remains a proportional replica.
+            ratio = new_scale / old_scale
+            base_w = (self._last_px_w if self._last_px_w > 1
+                      else self.winfo_width())
+            base_h = (self._last_px_h if self._last_px_h > 1
+                      else self.winfo_height())
+            self._ui_scale = new_scale
+            self.scale_var.set(f"{int(round(new_scale * 100))}%")
+            apply_ui_scale(self, new_scale)
+            self.update_idletasks()
+            scale = max(ratio,
+                        self.winfo_reqwidth() / float(base_w),
+                        self.winfo_reqheight() / float(base_h))
+            width = max(640, int(round(base_w * scale)))
+            height = max(480, int(round(base_h * scale)))
+            area = monitor_work_area(center_x, center_y)
+            if area:
+                ax, ay, aw, ah = area
+                fit = min(1.0, (aw - 20) / float(max(width, 1)),
+                          (ah - 40) / float(max(height, 1)))
+                width = max(640, int(width * fit))
+                height = max(480, int(height * fit))
+                x = ax + max(0, (aw - width) // 2)
+                y = ay + max(0, (ah - height) // 2)
+            else:
+                x, y = self.winfo_rootx(), self.winfo_rooty()
+            set_physical_geometry(self, x, y, width, height)
+            self._last_px_w = width
+            self._last_px_h = height
+            self._last_work_area = monitor_work_area(
+                x + width // 2, y + height // 2)
+            logger.info("检测到显示器缩放变化：%.0f%% -> %.0f%%",
+                        old_scale * 100, new_scale * 100)
+        except tk.TclError:
+            pass
+        finally:
+            # Ignore the resize events generated by our own geometry change.
+            self.after(250, self._clear_scale_guard)
+
+    def _track_window_metrics(self):
+        """Remember the last settled size/work area for monitor changes."""
+        try:
+            if (self._scale_sync_enabled and not self._applying_scale and
+                    self.state() == "normal"):
+                center_x = self.winfo_rootx() + self.winfo_width() // 2
+                center_y = self.winfo_rooty() + self.winfo_height() // 2
+                if abs(detect_ui_scale(center_x, center_y) -
+                       self._ui_scale) < 0.02:
+                    self._last_px_w = self.winfo_width()
+                    self._last_px_h = self.winfo_height()
+                    self._last_work_area = monitor_work_area(
+                        center_x, center_y)
+        finally:
+            self.after(1000, self._track_window_metrics)
+
+    def _enable_scale_sync(self):
+        self._scale_sync_enabled = True
+
+    def _clear_scale_guard(self):
+        self._applying_scale = False
+
+    def _set_ui_scale(self, scale: float, manual: bool = True):
+        self._ui_scale = scale
+        self._manual_scale = manual
+        if manual:
+            self.settings["ui_scale"] = scale
+        else:
+            self.settings.pop("ui_scale", None)
+        self.scale_var.set(f"{int(round(scale * 100))}%")
+        apply_ui_scale(self, scale)
+        self._save_settings()
+        logger.info("界面缩放已切换为 %.0f%%（部分固定列宽在重启后完全生效）",
+                    scale * 100)
+
+    def _redetect_ui_scale(self):
+        scale = detect_ui_scale(self.winfo_rootx() + 40,
+                                self.winfo_rooty() + 30)
+        self._set_ui_scale(scale, manual=False)
 
     def _on_theme_change(self):
         name = self.theme_var.get()
@@ -716,6 +921,14 @@ class MainWindow(tb.Window):
             data["last_project"] = self.project.path
         try:
             data["window_geometry"] = self.winfo_geometry()
+            actual_scale = detect_ui_scale(
+                self.winfo_rootx() + self.winfo_width() // 2,
+                self.winfo_rooty() + self.winfo_height() // 2)
+            # When zoom is manual, the geometry was rendered with that zoom;
+            # store it unchanged or the next launch would scale it again.
+            data["window_geometry_scale"] = (
+                self._ui_scale if self._manual_scale
+                else (actual_scale or self._ui_scale))
         except tk.TclError:
             pass
         try:

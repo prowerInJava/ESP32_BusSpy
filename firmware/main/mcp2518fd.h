@@ -15,6 +15,7 @@ typedef struct {
     bool fd;
     bool brs;
     bool esi;
+    uint64_t timestamp_us;   /* RX only; 64-bit extended hardware TBC */
     uint8_t data[MCP2518FD_MAX_DATA];
 } mcp2518fd_frame_t;
 
@@ -39,6 +40,14 @@ esp_err_t mcp2518fd_init(void);
 esp_err_t mcp2518fd_set_normal(void);
 esp_err_t mcp2518fd_set_internal_loopback(void);
 
+/* Stop/restore CAN traffic without touching the saved TDC setting.
+ * Offline enters Configuration mode and aborts the pending TXQ object. */
+esp_err_t mcp2518fd_set_offline(void);
+bool mcp2518fd_is_offline(void);
+
+/* Full controller reset: reset registers, reapply timing/FIFO/TDC, Normal FD. */
+esp_err_t mcp2518fd_reset(void);
+
 esp_err_t mcp2518fd_send(const mcp2518fd_frame_t *frame, TickType_t timeout);
 /* Poll the RX FIFO. Returns ESP_ERR_NOT_FOUND when no frame is pending. */
 esp_err_t mcp2518fd_receive(mcp2518fd_frame_t *frame);
@@ -51,3 +60,8 @@ uint32_t mcp2518fd_debug_devinfo(void);
 uint32_t mcp2518fd_debug_osc(void);
 uint32_t mcp2518fd_debug_trec(void);
 uint32_t mcp2518fd_timestamp_us(void);
+/* 32-bit TBC extended to a monotonic 64-bit microsecond counter. */
+uint64_t mcp2518fd_timestamp_us64(void);
+void mcp2518fd_poll_timestamp(void);
+/* RX FIFO overflow count since init/reset. */
+uint32_t mcp2518fd_get_rx_drop(void);

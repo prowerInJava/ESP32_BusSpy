@@ -20,8 +20,11 @@ Product firmware (P0/P1 bring-up, no automatic test traffic):
 - **TDC Off by default**; host can set Off/Auto/Manual or run a TDCO sweep;
 - runs **BSTP over UART0** at 115200 8N1 **and native USB CDC**
   (TinyUSB, `303a:4001`, `BusSpy CAN-FD`):
-  HELLO, TX_FRAME, RX_FRAME, STAT, CFG_SET, CFG_CALIBRATE, CFG_ACK;
-- receives CAN frames in a FreeRTOS task and forwards them to the host;
+  HELLO, TX_FRAME, RX_FRAME, STAT, CFG_SET, CFG_CALIBRATE, CFG_ACK,
+  CTRL/CTRL_ACK;
+- receives CAN frames in a FreeRTOS task, with per-object hardware RX
+  timestamps extended to 64-bit microseconds;
+- supports controller offline/online and a full reset from the host;
 - does **not** send periodic test frames; all traffic comes from the host.
 
 The host can use either the CH343P UART (`/dev/ttyACM1`, 115200) or the
@@ -53,6 +56,12 @@ python -m BusSpyTool.cli send --usb /dev/ttyACM1 --id 123 --data "00 11 22"
 The GUI's **CAN-FD / TDC 配置** dialog defaults to `Off` and can run
 `测建议值`, which asks the firmware to sweep TDCO and return a recommendation.
 
+## Verified 2026-12-03
+
+- RX sequence capability, 64-bit hardware RX timestamps, `rx_drop`, estimated
+  bus load, p99 jitter, BUS_OFF/BUS_ON and RESET pass with the ZQWL peer.
+- 10 ms cyclic slot measured p99 jitter 27–52 µs with the 2 kHz FreeRTOS tick.
+
 ## Verified 2026-12-02
 
 - Internal loopback and FD 64B/BRS loopback: PASS.
@@ -68,8 +77,11 @@ The GUI's **CAN-FD / TDC 配置** dialog defaults to `Off` and can run
   console. UART0 BSTP logs still interleave and require host resync.
 - Only 500k/2M/80% is accepted by CFG_SET; other rates return status=1.
 - The firmware-local cyclic TX engine (`CYC_SET`) is implemented and has a
-  bench-tested 10 ms case; p99 jitter and long-run timing validation are still
-  pending. E2E, RX batching, and filters are not implemented yet.
+  bench-tested 10 ms case; p99 jitter is now measured and reported, but
+  long-run timing validation is still pending. E2E, RX batching, and
+  filters are not implemented yet.
+- STAT bus load is an estimate from frame bit times, not a hardware
+  measurement; the GUI labels it as estimated.
 - TDC auto/manual values are hardware/harness-specific; re-calibrate for
   5/8 Mbit/s or long harnesses.
 

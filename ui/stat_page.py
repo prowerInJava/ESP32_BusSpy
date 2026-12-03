@@ -23,7 +23,7 @@ from BusSpyTool.core.bstp import ErrState, Stat
 class StatPage(tb.Frame):
     DEVICE_FIELDS = (
         ("uptime", "运行时长"),
-        ("bus_load", "总线负载"),
+        ("bus_load", "总线负载(估算)"),
         ("err_state", "错误状态"),
         ("tec_rec", "TEC / REC"),
         ("rx_tx", "设备收 / 发"),
@@ -104,7 +104,8 @@ class StatPage(tb.Frame):
         self._device_values["cyc"].configure(
             text=f"{stat.cyc_slots_active} 槽 / miss {stat.cyc_miss}",
             bootstyle=f"inverse-{miss_style}")
-        set_text("jitter", f"{stat.jitter_p99_us} us")
+        set_text("jitter", (f"{stat.jitter_p99_us} us"
+                            if stat.cyc_slots_active else "未采集"))
         set_text("link", ("以太网 " if stat.link_up else "") +
                  ("Wi-Fi" if stat.wifi_up else "") or "未连接")
 

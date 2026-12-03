@@ -21,7 +21,7 @@
 """
 import threading
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from BusSpyTool.core import bstp
 from BusSpyTool.core.bstp import Chn, Ctrl, Frame, MsgType, Packet, Stat
@@ -66,6 +66,8 @@ class Device:
         self._config_event = threading.Event()
         self._config_ack: Optional[bstp.ConfigAck] = None
         self._hello_event = threading.Event()
+        self._rx_seq_capable = False
+        self.last_ctrl_ack: Optional[Tuple[int, int]] = None
         self._cyc_slots: Dict[int, bstp.CycSlot] = {}
         self._next_slot = 0
 
@@ -93,6 +95,8 @@ class Device:
 
         self._stop.clear()
         self._last_rx_seq = None
+        self._rx_seq_capable = False
+        self.last_ctrl_ack = None
         self._hello_event.clear()
         self.connected = True
 
@@ -290,7 +294,21 @@ class Device:
                 except Exception as error:
                     logger.debug("状态监听回调异常: %s", error)
         elif packet.msg_type == MsgType.HELLO_ACK:
+            payload = packet.payload
+            self._rx_seq_capable = (
+                len(payload) >= 2 and
+                bool(payload[1] & bstp.HelloFlags.RX_SEQ))
             self._hello_event.set()
+        elif packet.msg_type == MsgType.CTRL_ACK:
+            if len(packet.payload) >= 2:
+                command, status = packet.payload[0], packet.payload[1]
+                self.last_ctrl_ack = (command, status)
+                if status != 0:
+                    logger.warning("设备控制命令 %u 失败: status=%u",
+                                   command, status)
+                elif command == Ctrl.RESET:
+                    # Firmware restarted its RX sequence and counters.
+                    self._last_rx_seq = None
         elif packet.msg_type == MsgType.CFG_ACK:
             try:
                 ack = bstp.ConfigAck.decode(packet.payload)
@@ -308,6 +326,10 @@ class Device:
             logger.warning("设备报错: %s", packet.payload[:120])
 
     def _track_seq(self, seq: int):
+        # Old firmware hard-codes seq=0; only newer firmware advertises the
+        # RX_SEQ feature bit in HELLO_ACK.
+        if not self._rx_seq_capable:
+            return
         if self._last_rx_seq is not None:
             expected = (self._last_rx_seq + 1) & 0xFFFF
             if seq != expected:

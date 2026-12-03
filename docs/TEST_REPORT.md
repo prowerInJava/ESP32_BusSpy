@@ -11,6 +11,63 @@
 > 手工逐条执行见 [`MANUAL_TEST_CASES.md`](MANUAL_TEST_CASES.md) 和
 > [`manual_test_cases.html`](manual_test_cases.html)。
 
+## 0. 夜间长测结论（2026-12-02 18:46 – 12-03 09:30）
+
+**结论：PASS**，14.721 小时无人值守，52,928 个 1 Hz 采样点。
+
+| 指标 | 结果 |
+|---|---|
+| 时长 | 14.721 h |
+| 链路断开 | 无 |
+| 上位机 RX | 1,059,887 帧（约 20.02 fps） |
+| 设备 RX / TX | 1,061,351 / 9,021,144 帧 |
+| 设备 TX 速率 | 约 170.21 fps（3 个周期槽） |
+| `tx_fail` | 0 |
+| `cyc_miss` | 0 |
+| 最大 TEC / REC | 0 / 0 |
+| 主机 seq_gaps / bad | 0 / 0 |
+| 对端进程重启 | 0 |
+| 采样间隔 | 平均 1.001 s，最大 2.02 s，无 >2.5 s 停顿 |
+
+测试配置：
+
+- ESP32 走原生 USB CDC `/dev/ttyACM1`；
+- USBCANFD `/dev/ttyACM0` 模拟 ARXML 对端；
+- ARXML：`SDB326101_ADCU11...arxml`，消息 `AdcuZCUCANFD1Fr34`（`0x1C2`，FD/BRS 64B，50ms）；
+- ESP32 周期槽：`0x123` 经典 10ms、`0x124` FD/BRS 64B 20ms、`0x125` 扩展帧 50ms；
+- 输出目录：`~/busspy_overnight/20261202_1846/`（`samples.csv`、`host.log`、`peer.log`、`SUMMARY.md/json`）。
+
+说明：
+
+- 本次长测使用的是旧固件：`jitter_p99_us` / `bus_load_permille` 当时未实现，
+  报告中的 0 不代表实测抖动/负载。当前固件已补 p99 抖动、`rx_drop` 和
+  估算总线负载，需重新烧录后台架复测。
+- 当前烧录固件的 RX_FRAME `seq` 仍为 0；源码已改为递增序列并增加 HELLO
+  能力位，但这次长测未重新烧录，因此 `seq_gaps=0` 不能作为序列连续性证据。
+- `peer.log` 因 Python 输出缓冲为 0 字节；对端发送量由主机 RX 和设备计数交叉验证。
+- 设备 RX 是固件开机累计值，比本次主机 RX 多 1,464 帧（测试前已有流量）；不是本次测试丢帧
+  （当时 `rx_drop` 尚未实现，不能据此判断 FIFO 溢出）。
+
+## 0.1 审阅修复台架验证（2026-12-03）
+
+针对 [`REVIEW_RECOMMENDATIONS.md`](REVIEW_RECOMMENDATIONS.md) 的 P0 项，
+使用新固件和 ZQWL USBCANFD 对端执行
+`tools/verify_review_fixes.py`，全部通过：
+
+| 检查 | 结果 |
+|---|---|
+| HELLO 声明 RX_SEQ 能力 | PASS |
+| 对端 FD/BRS 64B 20ms 帧 | 接收 104 帧，`seq_gaps=0` |
+| 硬件接收时间戳 | 单调递增，相邻中位数 20.00 ms |
+| `rx_drop` | 0 |
+| 估算总线负载 | 1.7%（64B/20ms 对端流量） |
+| 周期发送 p99 抖动 | 27–52 µs（10 ms 槽，FreeRTOS 2 kHz tick） |
+| BUS_OFF / BUS_ON | CTRL_ACK (5,0)/(4,0)；离线期间 TX 被拒绝，恢复成功 |
+| RESET | CTRL_ACK (3,0)；周期槽和 TX 计数清零 |
+
+说明：p99 抖动依赖 2 kHz tick；若改回 1 kHz，实测约 868 µs。总线负载
+仍是按帧位时间估算，不是控制器硬件测量。
+
 ## 1. 本轮完成的功能
 
 | 功能 | 状态 |
@@ -23,7 +80,7 @@
 | 串口过滤 + 设备友好名 | ✅ |
 | HELLO 握手，错误端口不再假连接 | ✅ |
 | OLED `HOST UP/DOWN` | ✅ |
-| 应用图标（CAN FD 波形） | ✅ |
+| 应用图标（BusSpy 板卡） | ✅ |
 | 原生 USB CDC（TinyUSB） | ✅ 枚举 + BSTP 收发通过 |
 
 ![BusSpy 应用图标](images/test-report/app-icon.png)
@@ -124,7 +181,8 @@ RX 0x18FF5678 扩展 5/5
 1. UART0 同时承载日志和 BSTP，日志会插在二进制包之间；主机靠 magic 重同步。
 2. TDC 自动模式不是所有线束都稳定；默认 Off，5/8Mbps 需重新扫参。
 3. CFG_SET 当前只接受 500k/2M/80%，其他速率返回 status=1。
-4. 周期引擎目前是 1ms 轮询 + `esp_timer`，尚未做 p99 抖动统计和 long-run。
+4. 周期引擎已补 p99 抖动统计和 `rx_drop`，但尚未用新固件做长稳复测；
+   总线负载是位时间估算值，不是硬件测量。
 5. 原生 USB 已通过；烧录仍需 CH343P，不能通过应用 CDC 进入 ROM 下载模式。
 
 ## 6. 结论

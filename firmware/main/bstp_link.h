@@ -11,10 +11,10 @@ esp_err_t bstp_link_start(void);
 
 /* Send one received CAN frame to the host as an RX_FRAME packet. */
 void bstp_link_send_rx(const mcp2518fd_frame_t *frame, uint8_t channel,
-                       uint32_t ts_us);
+                       uint64_t ts_us);
 
 /* Update the device-side TX counters used in STAT. */
-void bstp_link_note_tx(bool ok);
+void bstp_link_note_tx(bool ok, const mcp2518fd_frame_t *frame);
 
 /* Read the device-side counters for the local display. */
 void bstp_link_get_counters(uint32_t *rx, uint32_t *tx, uint32_t *fail);

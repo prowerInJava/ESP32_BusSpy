@@ -259,6 +259,38 @@ def test_filter_and_ctrl():
     check("ctrl command", command == bstp.Ctrl.BUS_ON)
 
 
+def test_device_seq_and_ctrl():
+    print("device RX sequence / control ack")
+    from BusSpyTool.core.device import Device
+
+    class DummyTransport:
+        name = "dummy"
+        description = "dummy"
+        bad_packets = 0
+
+    device = Device(DummyTransport())
+    device._dispatch(Packet(MsgType.HELLO_ACK, payload=b"\x01\x00"))
+    check("old firmware has no RX_SEQ flag", not device._rx_seq_capable)
+    device._dispatch(Packet(MsgType.HELLO_ACK, payload=b"\x01\x01"))
+    check("new firmware advertises RX_SEQ", device._rx_seq_capable)
+
+    device._track_seq(0xFFFF)
+    device._track_seq(0x0000)
+    check("sequence wraps without gap", device.counters.seq_gaps == 0,
+          str(device.counters.seq_gaps))
+    device._track_seq(0x0002)
+    check("sequence gap counted", device.counters.seq_gaps == 1,
+          str(device.counters.seq_gaps))
+
+    device._dispatch(Packet(MsgType.CTRL_ACK,
+                            payload=bytes([bstp.Ctrl.BUS_OFF, 1])))
+    check("control ack recorded",
+          device.last_ctrl_ack == (bstp.Ctrl.BUS_OFF, 1))
+    device._dispatch(Packet(MsgType.CTRL_ACK,
+                            payload=bytes([bstp.Ctrl.RESET, 0])))
+    check("reset clears seq baseline", device._last_rx_seq is None)
+
+
 def test_project():
     print("project file")
     import tempfile
@@ -327,7 +359,7 @@ def main():
     print("=" * 56)
     for test in (test_header, test_channel_ids, test_dlc, test_frame, test_batch, test_stat,
                  test_cyc, test_serial_resync, test_filter_and_ctrl,
-                 test_project, test_mock_device):
+                 test_device_seq_and_ctrl, test_project, test_mock_device):
         test()
     print("=" * 56)
     if _failures:

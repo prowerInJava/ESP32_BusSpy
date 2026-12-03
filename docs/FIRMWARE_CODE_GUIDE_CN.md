@@ -108,11 +108,13 @@ static uint16_t ram_address(uint32_t user_address)
 ```c
 mcp2518fd_write_reg(REG_C1NBTCFG, 0x003F0E07); // 500 kbit/s
 mcp2518fd_write_reg(REG_C1DBTCFG, 0x000E0303); // 2 Mbit/s, 80%
-mcp2518fd_write_reg(REG_C1TDC,    0x00000000); // 台架短线关闭 TDC
+mcp2518fd_write_reg(REG_C1TDC,    saved_tdc);  // 默认 0（关闭）
 ```
 
 短台架线上，自动 TDC（`0x00020000`）会让 FD BRS 发送超时；关闭 TDC 后
 500k/2M 双向通过。长线或产品板必须重新标定 TDC，不能直接沿用。
+`set_normal()` 重新配置 FIFO 时会恢复最近一次 `set_tdc()` 保存的值，
+但 `controller_reset()`（RESET 命令）也会把 TDC 恢复为最近一次配置。
 
 注意：TSEG1/TSEG2/SJW 字段写的是“实际 TQ 数 - 1”。
 
@@ -171,10 +173,30 @@ UINC 和 TXREQ 分两次写；同时写会把“下一条未初始化对象”�
 ```text
 R0: 标识符
 R1: flags/DLC（bit7 FDF，bit6 BRS，bit4 IDE，bit3:0 DLC）
-R2..: 数据（RXTSEN=0 时没有时间戳，数据从偏移 8 开始）
+R2: RXMSGTS，32 位硬件时间戳（RXTSEN=1）
+R3..: 数据，最多 64 字节
 ```
 
-接收完一帧后必须写 `FIFOCON1.UINC=1` 释放对象；否则 FIFO 会一直停在同一帧。
+`C1FIFOCON1.RXTSEN`（bit 5）必须在 Configuration 模式打开。开启后每个
+RX 对象增加一个 32 位时间戳字，对象从 72 字节变成 76 字节，数据偏移从
+8 改为 12。固件读 `C1TBC` 的 1 µs 计数并扩展到 64 位；`status_task`
+每 500 ms 轮询一次，避免总线空闲超过 32 位回绕周期（约 71.6 分钟）后
+无法判断回绕次数。
+
+接收完一帧后必须写 `FIFOCON1.UINC=1` 释放对象；否则 FIFO 会一直停在
+同一帧。`FIFOSTA1.RXOVIF`（bit 3）置位说明 FIFO 溢出丢帧，固件把它
+计入 STAT 的 `rx_drop`。
+
+### 3.7 在线 / 离线 / 复位
+
+- `mcp2518fd_set_offline()`：先中止 TXQ（`TXQCON.TXABT`），再进入
+  Configuration 模式。总线不发送、不应答，但寄存器仍可读写。
+- `mcp2518fd_set_normal()`：重新配置 FIFO/过滤器，恢复最近一次 TDC，
+  再回到 Normal FD。BUS_ON 走这条路径。
+- `mcp2518fd_reset()`：控制器软复位、重配时序/FIFO/TDC、清 RX 溢出和
+  时间戳状态，最后回到 Normal FD。BSTP 的 RESET 命令还会清计数和周期槽。
+- 离线期间周期任务跳过发送，不把“主动离线”记成 `cyc_miss`。
+- 控制命令返回 `CTRL_ACK`（`0x83`），payload 为 `command, status`。
 
 ## 4. OLED 驱动（oled.c）
 
@@ -201,10 +223,13 @@ CAN 总线 → RX FIFO1
    → 上位机 Trace/波形/信号页
 ```
 
-STAT 由上位机每秒请求，固件返回 TEC/REC、收发计数和 link_up。
-`CFG_SET` 设置 TDC，`CFG_CALIBRATE` 让固件扫 TDCO 并返回建议值。
+STAT 由上位机每秒请求，固件返回 TEC/REC、收发计数、`rx_drop`、p99 抖动
+和估算总线负载。`link_up`/`wifi_up` 目前都是 0，因为以太网/Wi-Fi 固件
+尚未实现；不要把它们当成 USB 链路状态。`CFG_SET` 设置 TDC，
+`CFG_CALIBRATE` 让固件扫 TDCO 并返回建议值。
 
-OLED 状态页每 500 ms 刷新，两列都左对齐：
+OLED 状态页每 500 ms 刷新，两列都左对齐；BUS_OFF 后第一列显示
+`OFFLINE`：
 
 ```text
 BusSpy   READY
@@ -243,7 +268,7 @@ tools/flash_firmware.sh /dev/ttyACM1
 ## 8. 下一步
 
 - 原生 USB CDC 已接入；UART0 仍保留为兼容链路，需持续验证日志干扰下的重同步；
-- 周期引擎已实现，补充 p99 抖动与长稳验收；实现 E2E、批量 RX/TX 和过滤器；
+- 周期引擎、p99 抖动和估算总线负载已实现，仍需长稳验收；实现 E2E、批量 RX/TX 和过滤器；
 - 5/8 Mbit/s 位定时与 TDC 标定；
 - 把 TDC 配置持久化到 NVS，并补齐 CFG_ACK 的读回字段。
 

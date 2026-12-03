@@ -20,6 +20,7 @@ from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, X, Y
 
 from BusSpyTool.core.bstp import CHANNEL_NAMES, Chn
 from BusSpyTool.core.tracebuf import Aggregate, TraceBuffer
+from BusSpyTool.ui import ui_px
 
 CHN_NAMES = CHANNEL_NAMES
 
@@ -96,12 +97,12 @@ class TracePage(tb.Frame):
             holder, columns=[c[0] for c in self.COLUMNS],
             show="tree headings", bootstyle="info")
         # 第一列（#0）留给展开箭头，宽度给小一点
-        self.tree.column("#0", width=28, stretch=False)
+        self.tree.column("#0", width=ui_px(28, self), stretch=False)
         self.tree.heading("#0", text="")
         for key, title, width in self.COLUMNS:
             self.tree.heading(key, text=title)
             anchor = "w" if key in ("data", "name") else "center"
-            self.tree.column(key, width=width, anchor=anchor,
+            self.tree.column(key, width=ui_px(width, self), anchor=anchor,
                              stretch=(key == "data"))
 
         vsb = tb.Scrollbar(holder, orient="vertical", command=self.tree.yview,

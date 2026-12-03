@@ -45,10 +45,48 @@
 #define REQOP_NORMAL_FD 0x0
 #define REQOP_INTERNAL_LOOPBACK 0x2
 
+/* CiFIFOCONm bit 5 enables the per-object RX timestamp. */
+#define FIFOCON_RXTSEN (1u << 5)
+
 static const char *TAG = "mcp2518fd";
 static spi_device_handle_t s_spi;
 static SemaphoreHandle_t s_spi_lock;
 static bool s_ready;
+static bool s_offline;
+static uint32_t s_tdc_value;
+static uint32_t s_rx_drop;
+static bool s_first_rx = true;
+
+/* 32-bit TBC is extended to 64 bit here. The status task polls it so an
+ * idle bus does not hide a wrap for more than one period. */
+static portMUX_TYPE s_ts_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t s_ts_last;
+static uint64_t s_ts_high;
+
+static uint64_t extend_timestamp(uint32_t raw)
+{
+    taskENTER_CRITICAL(&s_ts_mux);
+    const uint32_t previous = s_ts_last;
+    /* Only a large backwards jump is a real 32-bit wrap. A small one is an
+     * RX object timestamp captured before a status-task poll of TBC. */
+    if (raw < previous && (previous - raw) > 0x80000000u) {
+        s_ts_high += (1ULL << 32);
+    }
+    if (raw > previous) {
+        s_ts_last = raw;
+    }
+    const uint64_t value = s_ts_high | raw;
+    taskEXIT_CRITICAL(&s_ts_mux);
+    return value;
+}
+
+static void reset_timestamp_state(void)
+{
+    taskENTER_CRITICAL(&s_ts_mux);
+    s_ts_last = 0;
+    s_ts_high = 0;
+    taskEXIT_CRITICAL(&s_ts_mux);
+}
 
 static const uint8_t s_dlc_to_len[16] = {
     0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64,
@@ -141,8 +179,8 @@ static esp_err_t ram_read(uint16_t address, uint8_t *data, size_t length)
     if ((length % 4) != 0) {
         return ESP_ERR_INVALID_ARG;
     }
-    uint8_t tx[2 + 72] = {0};
-    uint8_t rx[2 + 72] = {0};
+    uint8_t tx[2 + 80] = {0};
+    uint8_t rx[2 + 80] = {0};
     tx[0] = (uint8_t)((0x03 << 4) | ((address >> 8) & 0x0F));
     tx[1] = (uint8_t)address;
     esp_err_t err = xfer(tx, rx, 2 + length);
@@ -222,9 +260,8 @@ static esp_err_t configure_controller(void)
 
     /* 40 MHz / (1 * 20 TQ) = 2 Mbit/s, 80% sample point. */
     if ((err = mcp2518fd_write_reg(REG_C1DBTCFG, 0x000E0303)) != ESP_OK) return err;
-    /* TDC off is stable on this short 2 Mbit/s bench. Auto TDC was
-     * intermittent; re-tune or sweep it for 5/8 Mbit/s and long harnesses. */
-    if ((err = mcp2518fd_write_reg(REG_C1TDC, 0x00000000)) != ESP_OK) return err;
+    /* TDC off by default; manual/auto values are kept across resets. */
+    if ((err = mcp2518fd_write_reg(REG_C1TDC, s_tdc_value)) != ESP_OK) return err;
 
     /* 1 us time base: 40 MHz / 40 = 1 MHz. Used for frame timestamps. */
     if ((err = mcp2518fd_write_reg(REG_C1TSCON, (1u << 16) | 39u)) != ESP_OK) return err;
@@ -232,8 +269,16 @@ static esp_err_t configure_controller(void)
     uint32_t con;
     /* TXQ: 64-byte payload, depth 1, TX enable, FIFO reset. */
     if ((err = mcp2518fd_write_reg(REG_C1TXQCON, 0xE0000480)) != ESP_OK) return err;
-    /* RX FIFO1: 64-byte payload, 16-message queue, RX, FIFO reset. */
-    if ((err = mcp2518fd_write_reg(REG_C1FIFOCON1, 0xEF000400)) != ESP_OK) return err;
+    /* RX FIFO1: 64-byte payload, 16-message queue, RX, timestamp capture,
+     * FIFO reset. RXTSEN adds one 32-bit word to each object. */
+    if ((err = mcp2518fd_write_reg(REG_C1FIFOCON1,
+                                   0xEF000400u | FIFOCON_RXTSEN)) != ESP_OK) {
+        return err;
+    }
+    /* Clear a stale RXOVIF left by the previous power cycle. */
+    if ((err = mcp2518fd_write_reg(REG_C1FIFOSTA1, 0)) != ESP_OK) {
+        return err;
+    }
 
     /* Filter 0: accept everything into FIFO1. Configure the object and mask
      * while the filter is disabled, then enable it. */
@@ -265,6 +310,7 @@ esp_err_t mcp2518fd_init(void)
             return ESP_ERR_NO_MEM;
         }
     }
+    reset_timestamp_state();
 
     const spi_bus_config_t bus_config = {
         .mosi_io_num = BOARD_CAN1_MOSI_GPIO,
@@ -320,13 +366,81 @@ esp_err_t mcp2518fd_init(void)
 
 esp_err_t mcp2518fd_set_normal(void)
 {
-    /* The mode FSM does not allow a direct Internal-Loopback -> Normal
-     * transition; go through Configuration first. */
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* Rebuild the FIFO/filter configuration while in Configuration mode.
+     * This also makes BUS_ON deterministic after a long offline period. */
     esp_err_t err = request_mode(REQOP_CONFIG);
     if (err != ESP_OK) {
         return err;
     }
-    return request_mode(REQOP_NORMAL_FD);
+    if ((err = configure_controller()) != ESP_OK) {
+        return err;
+    }
+    err = request_mode(REQOP_NORMAL_FD);
+    if (err == ESP_OK) {
+        s_offline = false;
+        mcp2518fd_write_reg(REG_C1FIFOSTA1, 0);
+    }
+    return err;
+}
+
+esp_err_t mcp2518fd_set_offline(void)
+{
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* Abort the pending TXQ object, then stop the controller. Configuration
+     * mode keeps the bus silent and does not acknowledge frames. */
+    uint32_t txqcon;
+    esp_err_t err = mcp2518fd_read_reg(REG_C1TXQCON, &txqcon);
+    if (err == ESP_OK) {
+        txqcon |= (1u << 10);              /* TXABT */
+        err = mcp2518fd_write_reg(REG_C1TXQCON, txqcon);
+    }
+    if (err == ESP_OK) {
+        err = request_mode(REQOP_CONFIG);
+    }
+    if (err == ESP_OK) {
+        s_offline = true;
+        ESP_LOGI(TAG, "Controller offline (Configuration mode)");
+    }
+    return err;
+}
+
+bool mcp2518fd_is_offline(void)
+{
+    return s_offline;
+}
+
+esp_err_t mcp2518fd_reset(void)
+{
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_err_t err = request_mode(REQOP_CONFIG);
+    if (err != ESP_OK) {
+        return err;
+    }
+    if ((err = controller_reset()) != ESP_OK) {
+        return err;
+    }
+    if ((err = request_mode(REQOP_CONFIG)) != ESP_OK) {
+        return err;
+    }
+    if ((err = configure_controller()) != ESP_OK) {
+        return err;
+    }
+    reset_timestamp_state();
+    s_rx_drop = 0;
+    s_first_rx = true;
+    err = request_mode(REQOP_NORMAL_FD);
+    if (err == ESP_OK) {
+        s_offline = false;
+        ESP_LOGI(TAG, "Controller reset and restored to Normal FD");
+    }
+    return err;
 }
 
 esp_err_t mcp2518fd_set_internal_loopback(void)
@@ -353,10 +467,19 @@ esp_err_t mcp2518fd_set_tdc(uint8_t mode, int8_t offset)
         tdc = (1u << 16) |                 /* TDCMOD=01: manual */
               (((uint32_t)offset & 0x7F) << 8);
     } else if (mode != MCP_TDC_OFF) {
+        if (!s_offline) {
+            (void)request_mode(REQOP_NORMAL_FD);
+        }
         return ESP_ERR_INVALID_ARG;
     }
     if ((err = mcp2518fd_write_reg(REG_C1TDC, tdc)) != ESP_OK) {
         return err;
+    }
+    s_tdc_value = tdc;
+    /* A host may change TDC while the controller is intentionally offline;
+     * do not silently bring the bus back online. */
+    if (s_offline) {
+        return ESP_OK;
     }
     return request_mode(REQOP_NORMAL_FD);
 }
@@ -439,6 +562,9 @@ esp_err_t mcp2518fd_send(const mcp2518fd_frame_t *frame, TickType_t timeout)
      */
     if (!s_ready || frame == NULL || frame->dlc > MCP2518FD_MAX_DATA) {
         return ESP_ERR_INVALID_ARG;
+    }
+    if (s_offline) {
+        return ESP_ERR_INVALID_STATE;
     }
     if (!frame->fd && frame->dlc > 8) {
         return ESP_ERR_INVALID_ARG;
@@ -525,11 +651,15 @@ esp_err_t mcp2518fd_send(const mcp2518fd_frame_t *frame, TickType_t timeout)
 esp_err_t mcp2518fd_receive(mcp2518fd_frame_t *frame)
 {
     /*
-     * RX FIFO1: wait for non-empty, map FIFOUA1 + 0x400, parse R0/R1/data,
-     * then set FIFOCON1.UINC. RXTSEN=0, so data starts at offset 8.
+     * RX FIFO1: wait for non-empty, map FIFOUA1 + 0x400, parse
+     * R0/R1/R2(timestamp)/data, then set FIFOCON1.UINC.
+     * RXTSEN=1, so data starts at offset 12.
      */
     if (!s_ready || frame == NULL) {
         return ESP_ERR_INVALID_ARG;
+    }
+    if (s_offline) {
+        return ESP_ERR_NOT_FOUND;
     }
 
     uint32_t status;
@@ -540,13 +670,24 @@ esp_err_t mcp2518fd_receive(mcp2518fd_frame_t *frame)
     if ((status & 1u) == 0) { /* FIFO not empty */
         return ESP_ERR_NOT_FOUND;
     }
+    const bool first_rx = s_first_rx;
+    s_first_rx = false;
+    if ((status & (1u << 3)) && (status & (1u << 2))) {
+        /* RXOVIF and FIFO full: a frame was really lost. A stale RXOVIF
+         * left by power-on must not be reported as a drop; the first
+         * received object is used to discard that boot-time flag. */
+        if (!first_rx) {
+            s_rx_drop++;
+        }
+        mcp2518fd_write_reg(REG_C1FIFOSTA1, 0);
+    }
 
     uint32_t user_address;
     if ((err = mcp2518fd_read_reg(REG_C1FIFOUA1, &user_address)) != ESP_OK) {
         return err;
     }
 
-    uint8_t object[72] = {0};
+    uint8_t object[80] = {0};
     const uint16_t rx_address = ram_address(user_address);
     if ((err = ram_read(rx_address, object, sizeof(object))) != ESP_OK) {
         return err;
@@ -560,6 +701,10 @@ esp_err_t mcp2518fd_receive(mcp2518fd_frame_t *frame)
                         ((uint32_t)object[5] << 8) |
                         ((uint32_t)object[6] << 16) |
                         ((uint32_t)object[7] << 24);
+    const uint32_t ts_raw = (uint32_t)object[8] |
+                            ((uint32_t)object[9] << 8) |
+                            ((uint32_t)object[10] << 16) |
+                            ((uint32_t)object[11] << 24);
 
     memset(frame, 0, sizeof(*frame));
     frame->extended = (r1 & (1u << 4)) != 0;
@@ -575,7 +720,8 @@ esp_err_t mcp2518fd_receive(mcp2518fd_frame_t *frame)
 
     const uint8_t dlc_code = (uint8_t)(r1 & 0xF);
     frame->dlc = s_dlc_to_len[dlc_code];
-    memcpy(frame->data, &object[8], frame->dlc);
+    frame->timestamp_us = extend_timestamp(ts_raw);
+    memcpy(frame->data, &object[12], frame->dlc);
 
     uint32_t fifocon;
     if ((err = mcp2518fd_read_reg(REG_C1FIFOCON1, &fifocon)) != ESP_OK) {
@@ -611,4 +757,24 @@ uint32_t mcp2518fd_timestamp_us(void)
     uint32_t value = 0;
     mcp2518fd_read_reg(REG_C1TBC, &value);
     return value;
+}
+
+uint64_t mcp2518fd_timestamp_us64(void)
+{
+    uint32_t value = 0;
+    if (mcp2518fd_read_reg(REG_C1TBC, &value) != ESP_OK) {
+        return 0;
+    }
+    return extend_timestamp(value);
+}
+
+void mcp2518fd_poll_timestamp(void)
+{
+    /* Keep the wrap counter fresh even when the bus is idle. */
+    (void)mcp2518fd_timestamp_us64();
+}
+
+uint32_t mcp2518fd_get_rx_drop(void)
+{
+    return s_rx_drop;
 }
