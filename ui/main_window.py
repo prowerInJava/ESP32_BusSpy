@@ -305,12 +305,22 @@ class MainWindow(tb.Window):
         help_menu.add_command(label="关于", command=self._about)
 
     def _add_menu(self, parent, text):
-        # Menubutton 不支持 "link"（那是 Button 的），用 light 做扁平菜单栏效果。
-        # padding 压小，否则菜单条会占掉 50+ 像素高
-        button = tb.Menubutton(parent, text=text, bootstyle="light", padding=(10, 2))
+        # Use a normal ttkbootstrap Button and post the classic Tk menu on
+        # click. ttk's Menubutton always draws an indicator arrow, which looks
+        # heavy in this flat toolbar.
+        button = tb.Button(parent, text=text, bootstyle="light",
+                           padding=(10, 2))
         button.pack(side=LEFT, padx=1)
         menu = tk.Menu(button, tearoff=0)
-        button["menu"] = menu
+
+        def post_menu(_event=None, anchor=button, popup=menu):
+            try:
+                popup.tk_popup(anchor.winfo_rootx(),
+                               anchor.winfo_rooty() + anchor.winfo_height())
+            finally:
+                popup.grab_release()
+
+        button.configure(command=post_menu)
         self._menus.append(menu)
         return menu
 
