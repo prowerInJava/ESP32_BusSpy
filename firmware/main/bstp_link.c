@@ -516,7 +516,7 @@ static void cyc_task(void *arg)
             }
             xSemaphoreGive(s_cyc_lock);
         }
-        vTaskDelay(pdMS_TO_TICKS(1));
+        vTaskDelay(1);
     }
 }
 

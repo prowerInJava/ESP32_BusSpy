@@ -31,6 +31,9 @@
 /* On-board WS2812 RGB LED. */
 #define BOARD_RGB_LED_GPIO  48  /* J2.16 */
 
+/* BOOT button; GPIO0 is also an ESP32-S3 boot strap. */
+#define BOARD_BOOT_GPIO     0
+
 /*
  * Reserved / do not use:
  *   GPIO19/20     native USB D-/D+

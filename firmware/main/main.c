@@ -4,12 +4,16 @@
 
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_sleep.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
 
+#include "board.h"
 #include "bstp_link.h"
 #include "mcp2518fd.h"
+#include "driver/gpio.h"
 #include "oled.h"
 #include "usb_link.h"
 
@@ -112,7 +116,7 @@ static void can_rx_task(void *arg)
         if (count > 0) {
             bstp_link_send_rx_batch(frames, count, 0);
         }
-        vTaskDelay(pdMS_TO_TICKS(2));
+        vTaskDelay(1);  // at least one tick even if the tick rate is low
     }
 }
 
@@ -125,19 +129,33 @@ void app_main(void)
     show_boot_screen();
     show_status("BusSpy", "CAN-FD 1", "INIT...", "");
 
-    while (mcp2518fd_init() != ESP_OK) {
-        show_status("BusSpy", "CAN-FD 1", "INIT FAIL", "RETRY");
-        vTaskDelay(pdMS_TO_TICKS(1000));
-    }
-
-    /* Default policy: TDC off until the host configures or calibrates it. */
-    if (mcp2518fd_set_tdc(MCP_TDC_OFF, 0) != ESP_OK ||
-        mcp2518fd_set_normal() != ESP_OK) {
-        ESP_LOGE(TAG, "Could not enter Normal mode");
-        show_status("BusSpy", "CAN-FD 1", "BUS FAIL", "CHECK 5V");
-        while (true) {
-            vTaskDelay(pdMS_TO_TICKS(1000));
+    /* Keep retrying both controller init and Normal mode. The MCP2518FD
+     * controller can answer SPI before its 5 V transceiver rail is present;
+     * set_normal() then fails. Poll quickly for a short window so a late 5 V
+     * rail recovers without reset, then fall back to slow idle polling. */
+    const int64_t power_wait_start = esp_timer_get_time();
+    while (true) {
+        const bool initialized = mcp2518fd_init() == ESP_OK;
+        if (initialized &&
+            mcp2518fd_set_tdc(MCP_TDC_OFF, 0) == ESP_OK &&
+            mcp2518fd_set_normal() == ESP_OK) {
+            break;
         }
+        const int64_t waited_ms =
+            (esp_timer_get_time() - power_wait_start) / 1000;
+        if (waited_ms >= 30000) {
+            /* Give the user a dim, readable hint, then deep-sleep. Reset or
+             * BOOT (GPIO0 low) wakes the board and retries from scratch. */
+            show_status("BusSpy", "CAN-FD 1", "SLEEP", "RESET/BOOT");
+            oled_set_contrast(0x0F);
+            (void)esp_sleep_enable_ext1_wakeup_io(
+                1ULL << BOARD_BOOT_GPIO, ESP_EXT1_WAKEUP_ANY_LOW);
+            esp_deep_sleep_start();
+        }
+        show_status("BusSpy", "CAN-FD 1",
+                    initialized ? "BUS FAIL" : "INIT FAIL",
+                    initialized ? "CHECK 5V" : "RETRY");
+        vTaskDelay(pdMS_TO_TICKS(1000));
     }
 
     ESP_ERROR_CHECK(bstp_link_start());
