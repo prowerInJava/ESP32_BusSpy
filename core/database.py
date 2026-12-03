@@ -21,6 +21,13 @@ from typing import Dict, Iterable, List, Optional, Tuple
 from BusSpyTool.core.arxml_network import (
     ArxmlNetwork, frame_is_tx_for, parse_arxml_network,
 )
+try:
+    from BusSpyTool.core.native_database import (
+        NativeDatabase, available as native_available,
+    )
+except Exception:  # native adapter is optional
+    NativeDatabase = None
+    native_available = lambda: False
 from BusSpyTool.utils.logger import logger
 
 try:
@@ -51,6 +58,9 @@ class SignalInfo:
     maximum: Optional[float] = None
     comment: str = ""
     choices: Dict[int, str] = field(default_factory=dict)
+    is_multiplexer: bool = False
+    is_multiplexed: bool = False
+    mux_value: int = 0
 
     @property
     def range_text(self) -> str:
@@ -101,6 +111,8 @@ class CanDatabase:
         self.simulated_nodes: set[str] = set()
         self.load_error: Optional[str] = None
         self._decode_warned = False
+        self._native = None
+        self._backend = "cantools"
 
     @property
     def channels(self) -> List[str]:
@@ -113,8 +125,24 @@ class CanDatabase:
     # ---------- 加载 ----------
 
     def load(self, progress=None) -> bool:
+        backend = os.environ.get("BUSSPY_DB_BACKEND", "auto").lower()
+        is_dbc = self.path.lower().endswith(".dbc")
+        if (is_dbc and backend != "cantools" and NativeDatabase is not None
+                and native_available()):
+            if progress:
+                progress("加载 DBC（native）…")
+            try:
+                self._native = NativeDatabase.load(self.path)
+                self._backend = "native"
+                self._index_native()
+                logger.info("已加载 %s（native）：%d 条报文",
+                            self.name, len(self._messages))
+                return True
+            except Exception as error:
+                logger.warning("native DBC 加载失败，回退 cantools: %s", error)
+                self._native = None
         if not HAVE_CANTOOLS:
-            self.load_error = "缺少 cantools，无法解析数据库（pip install cantools）"
+            self.load_error = "缺少 cantools，且 native 后端不可用"
             logger.error(self.load_error)
             return False
         if progress:
@@ -136,8 +164,51 @@ class CanDatabase:
             self._index_arxml()
         else:
             self._index()
+        self._backend = "cantools"
         logger.info("已加载 %s：%d 条报文", self.name, len(self._messages))
         return True
+
+    def _index_native(self):
+        self._messages.clear()
+        self._by_name.clear()
+        metadata = self._native.metadata
+        for message in metadata.get("messages", []):
+            signals = []
+            for signal in message.get("signals", []):
+                choices = {int(choice["value"]): choice["text"]
+                           for choice in signal.get("choices", [])}
+                signals.append(SignalInfo(
+                    name=signal["name"],
+                    start_bit=int(signal["start_bit"]),
+                    length=int(signal["length"]),
+                    byte_order=("little_endian" if signal["little_endian"]
+                                else "big_endian"),
+                    is_signed=bool(signal["signed"]),
+                    factor=float(signal["factor"]),
+                    offset=float(signal["offset"]),
+                    unit=signal.get("unit", ""),
+                    minimum=signal.get("minimum"),
+                    maximum=signal.get("maximum"),
+                    comment=signal.get("comment", ""),
+                    choices=choices,
+                    is_multiplexer=bool(signal.get("is_multiplexer")),
+                    is_multiplexed=bool(signal.get("is_multiplexed")),
+                    mux_value=int(signal.get("mux_value", 0)),
+                ))
+            info = MessageInfo(
+                name=message["name"],
+                frame_id=int(message["frame_id"]),
+                length=int(message["length"]),
+                is_extended=bool(message["extended"]),
+                is_fd=bool(message["is_fd"]),
+                cycle_ms=message.get("cycle_ms"),
+                senders=[message.get("sender", "")],
+                signals=signals,
+            )
+            self._messages[(None, info.frame_id, info.is_extended)] = info
+            self._by_name[info.name] = info
+        for warning in metadata.get("warnings", []):
+            logger.warning("DBC native: %s", warning)
 
     def _index(self):
         self._messages.clear()
@@ -285,6 +356,8 @@ class CanDatabase:
 
     def decode(self, info: MessageInfo, data: bytes) -> Optional[dict]:
         """按报文名解码，避免同 ID 跨通道时取错定义。"""
+        if self._native is not None:
+            return self._native.decode(info.name, data)
         if self._db is None:
             return None
         try:
@@ -303,7 +376,9 @@ class CanDatabase:
             return None
 
     def encode(self, name: str, values: dict) -> Optional[bytes]:
-        """按信号值编码一帧。缺失信号由 cantools 用默认/初值补齐。"""
+        """按信号值编码一帧。"""
+        if self._native is not None:
+            return self._native.encode(name, values)
         if self._db is None:
             return None
         try:
@@ -311,6 +386,17 @@ class CanDatabase:
         except Exception as error:
             logger.warning("编码 %s 失败: %s", name, error)
             return None
+
+    def close(self):
+        if self._native is not None:
+            self._native.close()
+            self._native = None
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
 
 
 class DatabaseManager:
@@ -349,9 +435,17 @@ class DatabaseManager:
         return db
 
     def remove(self, path: str):
-        self._dbs = [d for d in self._dbs if d.path != path]
+        keep = []
+        for db in self._dbs:
+            if db.path == path:
+                db.close()
+            else:
+                keep.append(db)
+        self._dbs = keep
 
     def clear(self):
+        for db in self._dbs:
+            db.close()
         self._dbs.clear()
 
     def lookup(self, frame_id: int, is_extended: bool = False,

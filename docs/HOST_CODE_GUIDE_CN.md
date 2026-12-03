@@ -208,6 +208,13 @@ class Aggregate:
 
 ## 7. 数据库（core/database.py）
 
+**DBC 原生后端（Phase 1）**：`core/native_database.py` 用 ctypes 加载
+`native/` 编译出的 C ABI 库，DBC 的解析、信号解码/编码默认走 C++；库不存在
+或加载失败时自动回退 cantools。ARXML 目前仍在 Python/cantools 路径，Phase 2
+再迁移。构建见 [`native/README.md`](../native/README.md)，可用
+`BUSSPY_DB_BACKEND=cantools` 强制回退。
+
+
 - 用 `cantools` 运行时加载 `.dbc/.arxml/.kcd/.sym`；加载过程有模态进度条，
   cantools/XML 解析都在后台线程，界面不会假死；
 - ARXML 额外用 `core/arxml_network.py` 轻量扫描 `CAN-CLUSTER` / `CAN-FRAME-TRIGGERING`，
