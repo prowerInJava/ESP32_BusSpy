@@ -11,6 +11,7 @@
 可以直接填 hex 数据，也可以从已加载的数据库里挑报文自动带出长度与名称。
 """
 import threading
+from dataclasses import replace
 import tkinter as tk
 from tkinter import filedialog, messagebox
 from typing import Dict, Optional
