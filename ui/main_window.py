@@ -330,15 +330,19 @@ class MainWindow(tb.Window):
 
         tb.Label(bar, text="连接方式").pack(side=LEFT, padx=(0, 4))
         self.conn_mode = tk.StringVar(value=self.settings.get("conn_mode", CONN_USB))
-        combo = tb.Combobox(bar, textvariable=self.conn_mode, width=12,
-                            state="readonly",
-                            values=[CONN_USB, CONN_UDP, CONN_MOCK])
-        combo.pack(side=LEFT)
-        combo.bind("<<ComboboxSelected>>", lambda _e: self._on_conn_mode())
+        self.conn_combo = tb.Combobox(
+            bar, textvariable=self.conn_mode, width=11, state="readonly",
+            values=[CONN_USB, CONN_UDP, CONN_MOCK])
+        self.conn_combo.pack(side=LEFT)
+        self.conn_combo.bind("<<ComboboxSelected>>",
+                             lambda _e: self._on_conn_mode())
 
         self.target_var = tk.StringVar(value=self.settings.get("target", ""))
-        self.target_combo = tb.Combobox(bar, textvariable=self.target_var, width=24)
+        self.target_combo = tb.Combobox(bar, textvariable=self.target_var,
+                                        width=12)
         self.target_combo.pack(side=LEFT, padx=6)
+        self.target_var.trace_add("write",
+                                  lambda *_: self._fit_toolbar_combos())
         tb.Button(bar, text="刷新", bootstyle="secondary-outline", width=4,
                   command=self._refresh_targets).pack(side=LEFT)
 
@@ -404,6 +408,25 @@ class MainWindow(tb.Window):
 
     # ---------- 连接 ----------
 
+    def _fit_toolbar_combos(self):
+        """Size the two toolbar combos to their contents, not fixed columns."""
+        def width_for(values, current, minimum, maximum=34):
+            texts = [str(value) for value in values if value is not None]
+            if current:
+                texts.append(str(current))
+            return max(minimum, min(maximum,
+                                    max((len(text) for text in texts),
+                                        default=minimum) + 2))
+
+        try:
+            self.conn_combo.configure(width=width_for(
+                self.conn_combo.cget("values"), self.conn_mode.get(), 11, 18))
+            self.target_combo.configure(width=width_for(
+                self.target_combo.cget("values"), self.target_var.get(),
+                12, 36))
+        except tk.TclError:
+            pass
+
     def _on_conn_mode(self):
         mode = self.conn_mode.get()
         if mode == CONN_MOCK:
@@ -412,6 +435,7 @@ class MainWindow(tb.Window):
         else:
             self.target_combo.configure(state="normal")
             self._refresh_targets()
+        self._fit_toolbar_combos()
 
     def _refresh_targets(self):
         mode = self.conn_mode.get()
@@ -431,6 +455,7 @@ class MainWindow(tb.Window):
                 self.target_var.set("192.168.1.50:8000")
         else:
             self._port_map = {}
+        self._fit_toolbar_combos()
 
     def connect(self):
         if self.device is not None:
