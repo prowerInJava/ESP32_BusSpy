@@ -5,6 +5,7 @@
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -141,7 +142,9 @@ static void mcp_monitor_task(void *arg)
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "BusSpy product firmware starting");
+    ESP_LOGI(TAG, "BusSpy product firmware starting (reset=%d wake=%d)",
+             (int)esp_reset_reason(),
+             (unsigned)esp_sleep_get_wakeup_causes());
 
     init_nvs();
     ESP_ERROR_CHECK(oled_init());
@@ -167,8 +170,26 @@ void app_main(void)
              * BOOT (GPIO0 low) wakes the board and retries from scratch. */
             show_status("BusSpy", "CAN-FD 1", "SLEEP", "RESET/BOOT");
             oled_set_contrast(0x0F);
-            (void)esp_sleep_enable_ext1_wakeup_io(
-                1ULL << BOARD_BOOT_GPIO, ESP_EXT1_WAKEUP_ANY_LOW);
+            /* BOOT (GPIO0) is an active-low strap. Enable its internal
+             * pull-up and only arm it as a wake source when it is released;
+             * otherwise a floating/low pin wakes deep sleep immediately and
+             * the board looks like it never slept. Reset always wakes. */
+            const gpio_config_t boot_cfg = {
+                .pin_bit_mask = 1ULL << BOARD_BOOT_GPIO,
+                .mode = GPIO_MODE_INPUT,
+                .pull_up_en = GPIO_PULLUP_ENABLE,
+                .pull_down_en = GPIO_PULLDOWN_DISABLE,
+                .intr_type = GPIO_INTR_DISABLE,
+            };
+            gpio_config(&boot_cfg);
+            vTaskDelay(pdMS_TO_TICKS(50));
+            if (gpio_get_level(BOARD_BOOT_GPIO) != 0) {
+                (void)esp_sleep_enable_ext1_wakeup_io(
+                    1ULL << BOARD_BOOT_GPIO, ESP_EXT1_WAKEUP_ANY_LOW);
+            } else {
+                ESP_LOGW(TAG, "BOOT pin low at sleep; reset-only wake");
+            }
+            ESP_LOGI(TAG, "Entering deep sleep (MCP 5V absent)");
             esp_deep_sleep_start();
         }
         show_status("BusSpy", "CAN-FD 1",
