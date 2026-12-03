@@ -39,11 +39,25 @@ class ArxmlFrame:
 
 
 @dataclass
+class ArxmlE2E:
+    name: str
+    profile: str
+    data_id: int
+    crc_offset_bits: int
+    counter_offset_bits: int
+    data_id_mode: int
+    targets: List[str] = field(default_factory=list)
+    group_name: str = ""
+    signal_names: List[str] = field(default_factory=list)
+
+
+@dataclass
 class ArxmlNetwork:
     ecu: str
     channels: List[str]
     nodes: List[str]
     frames: List[ArxmlFrame]
+    e2e: List[ArxmlE2E] = field(default_factory=list)
 
     def channel_frames(self, channel: str) -> List[ArxmlFrame]:
         return [frame for frame in self.frames if frame.channel == channel]
@@ -208,7 +222,91 @@ def parse_arxml_network(
         progress("解析完成：%d 个通道 / %d 个节点 / %d 帧"
                  % (len(channel_names), len(ordered), len(frames)))
     return ArxmlNetwork(ecu=ecu, channels=channel_names, nodes=ordered,
-                        frames=frames)
+                        frames=frames, e2e=parse_arxml_e2e(path))
+
+
+def parse_arxml_e2e(path: str,
+                    progress: Optional[Callable[[str], None]] = None
+                    ) -> List[ArxmlE2E]:
+    """Read AUTOSAR END-TO-END-PROTECTION sets without a DOM.
+
+    The protection set names a target data prototype; the matching
+    SYSTEM-SIGNAL-GROUP gives the signal members.  Frames are matched later
+    against the loaded DBC/ARXML signal names.
+    """
+    groups: Dict[str, List[str]] = {}
+    raw: List[dict] = []
+    seen = 0
+    for _event, element in ET.iterparse(path, events=("end",)):
+        seen += 1
+        if progress and seen % 5000 == 0:
+            progress("解析 ARXML E2E…")
+        tag = element.tag
+        if tag == NS + "SYSTEM-SIGNAL-GROUP":
+            name = _short_name(element)
+            refs = [ref.text.rsplit("/", 1)[-1]
+                    for ref in element.iter(NS + "SYSTEM-SIGNAL-REF")
+                    if ref.text]
+            if name and refs:
+                groups[name] = refs
+            element.clear()
+        elif tag == NS + "END-TO-END-PROTECTION":
+            name = _short_name(element)
+            profile_el = element.find(NS + "END-TO-END-PROFILE")
+            if not name or profile_el is None:
+                element.clear()
+                continue
+            category = _text(profile_el, "CATEGORY") or ""
+            dataid_el = next(profile_el.iter(NS + "DATA-ID"), None)
+            dataid = dataid_el.text if dataid_el is not None else None
+            crc = _text(profile_el, "CRC-OFFSET")
+            counter = _text(profile_el, "COUNTER-OFFSET")
+            mode = _text(profile_el, "DATA-ID-MODE")
+            targets = [ref.text.rsplit("/", 1)[-1]
+                       for ref in element.iter(NS + "TARGET-DATA-PROTOTYPE-REF")
+                       if ref.text]
+            try:
+                data_id = int(dataid, 0) if dataid else 0
+            except ValueError:
+                data_id = 0
+            raw.append({
+                "name": name,
+                "profile": category.replace("PROFILE_", "").upper()
+                           if category.upper().startswith("PROFILE_")
+                           else category.upper(),
+                "data_id": data_id,
+                "crc_offset_bits": int(crc or 0),
+                "counter_offset_bits": int(counter or 8),
+                "data_id_mode": int(mode or 0),
+                "targets": targets,
+            })
+            element.clear()
+    out: List[ArxmlE2E] = []
+    for item in raw:
+        targets = item["targets"]
+        group_name = ""
+        for target in targets:
+            if target in groups:
+                group_name = target
+                break
+            for name, refs in groups.items():
+                if target in refs:
+                    group_name = name
+                    break
+            if group_name:
+                break
+        if not group_name and targets:
+            group_name = targets[0]
+        out.append(ArxmlE2E(
+            name=item["name"], profile=item["profile"],
+            data_id=item["data_id"],
+            crc_offset_bits=item["crc_offset_bits"],
+            counter_offset_bits=item["counter_offset_bits"],
+            data_id_mode=item["data_id_mode"], targets=targets,
+            group_name=group_name,
+            signal_names=list(groups.get(group_name, targets)),
+        ))
+    return out
 
 
 def frame_is_tx_for(frame: ArxmlFrame, node: str, ecu: str) -> bool:

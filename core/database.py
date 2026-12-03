@@ -16,12 +16,15 @@
 无数据库时整个工具仍可用 —— 纯 raw 收发，Trace 只显示 hex。
 """
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from BusSpyTool.core.arxml_network import (
-    ArxmlFrame, ArxmlNetwork, frame_is_tx_for, parse_arxml_network,
+    ArxmlFrame, ArxmlNetwork, frame_is_tx_for, parse_arxml_e2e,
+    parse_arxml_network,
 )
+from BusSpyTool.core.e2e import E2EConfig, E2EGroup, E2ESignal
 try:
     from BusSpyTool.core.native_database import (
         NativeDatabase, available as native_available, scan_arxml,
@@ -115,6 +118,7 @@ class CanDatabase:
         self._decode_warned = False
         self._native = None
         self._backend = "cantools"
+        self.e2e_configs: Dict[str, E2EConfig] = {}
 
     @property
     def channels(self) -> List[str]:
@@ -160,11 +164,14 @@ class CanDatabase:
         if self.path.lower().endswith(".arxml"):
             self.network = self._load_arxml_network(
                 progress=progress, backend=backend)
+            if self.network and not self.network.e2e:
+                self.network.e2e = parse_arxml_e2e(self.path, progress)
             self.active_channel = (self.network.channels[0]
                                    if self.network.channels else None)
             self.simulated_nodes = ({self.network.ecu}
                                     if self.network.ecu else set())
             self._index_arxml()
+            self._build_e2e_configs()
         else:
             self._index()
         self._backend = "cantools"
@@ -267,6 +274,66 @@ class CanDatabase:
                 logger.warning("native ARXML 元数据失败，回退 Python: %s", error)
         return parse_arxml_network(self.path, progress=progress)
 
+    def _build_e2e_configs(self):
+        """Map ARXML E2E protections onto loaded message signal names."""
+        self.e2e_configs = {}
+        if not self.network:
+            return
+        messages = self.messages
+        def norm(name: str) -> str:
+            if name.startswith("is") and len(name) > 2 and name[2].isupper():
+                name = name[2:]
+            return re.sub(r"_\d+$", "", name)
+
+        for protection in getattr(self.network, "e2e", []) or []:
+            candidates = []
+            group_names = {norm(name) for name in
+                           (protection.signal_names or protection.targets)}
+            for info in messages:
+                names = {norm(signal.name) for signal in info.signals}
+                overlap = len(group_names & names)
+                if overlap:
+                    candidates.append((overlap, info))
+            if not candidates:
+                continue
+            candidates.sort(key=lambda item: item[0], reverse=True)
+            info = candidates[0][1]
+            # Keep the DBC/ARXML signal order: the legacy G CRC feeds signal
+            # values in message order, not in the arbitrary protection order.
+            wanted = {norm(name) for name in protection.signal_names}
+            signals = []
+            for signal in info.signals:
+                if norm(signal.name) not in wanted:
+                    continue
+                signals.append(E2ESignal(
+                    name=signal.name, start_bit=signal.start_bit,
+                    length=signal.length,
+                    byte_order=signal.byte_order,
+                    is_counter=norm(signal.name).endswith("Cntr")))
+            crc = next((s for s in signals
+                        if norm(s.name).endswith("Chks")), None)
+            counter = next((s for s in signals
+                            if norm(s.name).endswith("Cntr")), None)
+            if not signals or crc is None or counter is None:
+                continue
+            profile = protection.profile or "G"
+            group = E2EGroup(
+                name=protection.name, profile=profile,
+                data_id=protection.data_id, signals=signals,
+                crc_signal=crc, counter_signal=counter,
+                byte_offset=protection.crc_offset_bits // 8,
+                data_length_bits=0,
+                crc_offset_bits=protection.crc_offset_bits,
+                counter_offset_bits=protection.counter_offset_bits,
+                data_id_mode=protection.data_id_mode,
+            )
+            config = self.e2e_configs.get(info.name)
+            if config is None:
+                self.e2e_configs[info.name] = E2EConfig(info.name, [group])
+            else:
+                config.groups.append(group)
+                config.counters.append(0)
+
     def _index_arxml(self):
         self._messages.clear()
         self._by_name.clear()
@@ -368,6 +435,7 @@ class CanDatabase:
                                     if node in self.network.nodes}
         if not self.simulated_nodes and self.network.ecu:
             self.simulated_nodes = {self.network.ecu}
+        self._build_e2e_configs()
 
     def message_is_tx(self, info: MessageInfo,
                       nodes: Optional[Iterable[str]] = None) -> bool:

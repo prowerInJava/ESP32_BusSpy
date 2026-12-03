@@ -131,8 +131,8 @@ cantools 索引行为；native 路由元数据按通道保留，不受影响。
   编码后回填原始帧；支持一次发送和周期发送。
 - 信号页新增 **加载当前通道 RX 信号**，通道切换后自动加载
   ADCU 发往模拟节点的信号；显示实时物理值、更新次数和 E2E 状态。
-- E2E 生成类解析：可多选 E40 `can_lin_fr_cls/*.py`，读取
-  `sig_group_dict`、DataID、Profile、CRC/Counter 位布局。
+- E2E 从 ARXML `END-TO-END-PROTECTION-SET` + `SYSTEM-SIGNAL-GROUP`
+  自动解析，映射到报文信号；旧 `.py` 生成类仅作为兼容导入。
 - E2E：G（E40）、Profile 1/4/11 算法；E2E 帧的周期发送由上位机线程
   按周期更新 counter/CRC（不是固件本地周期），非 E2E 帧仍走固件
   `CYC_SET`。E2E RX Check 显示 `OK/FAIL`。
@@ -252,8 +252,9 @@ RX 0x18FF5678 扩展 5/5
 1. UART0 同时承载日志和 BSTP，日志会插在二进制包之间；主机靠 magic 重同步。
 2. TDC 自动模式不是所有线束都稳定；默认 Off，5/8Mbps 需重新扫参。
 3. CFG_SET 当前只接受 500k/2M/80%，其他速率返回 status=1。
-4. 周期引擎已补 p99 抖动统计和 `rx_drop`，但尚未用新固件做长稳复测；
-   总线负载是位时间估算值，不是硬件测量。
+4. 周期引擎已完成 10 ms 短测（p99 14–35 µs）和 30 s 连续测试
+   （p99 11 µs、`cyc_miss=0`）；1 h 长稳仍未复测。总线负载是位时间
+   估算值，不是硬件测量。
 5. 原生 USB 已通过；烧录仍需 CH343P，不能通过应用 CDC 进入 ROM 下载模式。
 6. MCP 运行中掉电：SPI 连续 3 次失败后 STAT 报 `DEVICE MISSING` 并自动重试；
    只断 ATA6560 的 5V 而控制器 SPI 仍正常时，固件每 2 s 发一个零长度
@@ -263,6 +264,6 @@ RX 0x18FF5678 扩展 5/5
 
 ## 6. 结论
 
-P0 产品化功能完成：经典 CAN、CAN-FD 64B/BRS、BSTP、TDC 配置/扫参、
-周期发送、扩展帧、OLED 状态和上位机配置界面均已验证。下一阶段是原生
-USB 枚举验证、5/8 Mbps 标定、E2E 与批量收发。
+P0/P1 产品化功能完成：经典 CAN、CAN-FD 64B/BRS、BSTP、TDC 配置/扫参、
+周期发送、扩展帧、OLED 状态、原生 USB CDC 和上位机信号编辑/E2E 已验证。
+下一阶段是 1 h 长稳、固件侧 pre-TX E2E、多物理通道和 5/8 Mbps 标定。
