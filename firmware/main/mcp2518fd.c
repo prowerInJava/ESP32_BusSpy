@@ -53,6 +53,7 @@ static spi_device_handle_t s_spi;
 static SemaphoreHandle_t s_spi_lock;
 static bool s_ready;
 static bool s_offline;
+static uint32_t s_io_failures;
 static uint32_t s_tdc_value;
 static uint32_t s_rx_drop;
 static bool s_first_rx = true;
@@ -127,6 +128,14 @@ static esp_err_t xfer(const uint8_t *tx, uint8_t *rx, size_t length)
     const esp_err_t err = spi_device_transmit(s_spi, &transaction);
     if (s_spi_lock != NULL) {
         xSemaphoreGive(s_spi_lock);
+    }
+    if (err != ESP_OK) {
+        if (s_ready && ++s_io_failures >= 3) {
+            s_ready = false;
+            ESP_LOGE(TAG, "SPI lost; controller marked unavailable");
+        }
+    } else {
+        s_io_failures = 0;
     }
     return err;
 }
@@ -362,6 +371,7 @@ esp_err_t mcp2518fd_init(void)
     }
 
     s_ready = true;
+    s_io_failures = 0;
     ESP_LOGI(TAG, "MCP2518FD configured for 500 kbit/s classic CAN");
     return ESP_OK;
 }
@@ -375,15 +385,20 @@ esp_err_t mcp2518fd_set_normal(void)
      * This also makes BUS_ON deterministic after a long offline period. */
     esp_err_t err = request_mode(REQOP_CONFIG);
     if (err != ESP_OK) {
+        s_ready = false;
         return err;
     }
     if ((err = configure_controller()) != ESP_OK) {
+        s_ready = false;
         return err;
     }
     err = request_mode(REQOP_NORMAL_FD);
     if (err == ESP_OK) {
         s_offline = false;
+        s_io_failures = 0;
         mcp2518fd_write_reg(REG_C1FIFOSTA1, 0);
+    } else {
+        s_ready = false;
     }
     return err;
 }
@@ -414,6 +429,11 @@ esp_err_t mcp2518fd_set_offline(void)
 bool mcp2518fd_is_offline(void)
 {
     return s_offline;
+}
+
+bool mcp2518fd_is_ready(void)
+{
+    return s_ready;
 }
 
 esp_err_t mcp2518fd_reset(void)

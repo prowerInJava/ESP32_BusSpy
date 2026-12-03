@@ -523,11 +523,16 @@ static void cyc_task(void *arg)
 static void send_stat(uint16_t seq)
 {
     uint32_t trec = mcp2518fd_debug_trec();
+    const uint8_t tec = (uint8_t)((trec >> 8) & 0xFF);
+    const uint8_t rec = (uint8_t)(trec & 0xFF);
     uint8_t err = 0;
     if (trec & (1u << 21)) err = 3;       /* TXBO */
     else if (trec & (1u << 20)) err = 2;  /* TXBP */
     else if (trec & (1u << 19)) err = 2;  /* RXBP */
-    if (mcp2518fd_is_offline()) err = 3;  /* host-requested offline */
+    else if (tec > 96 || rec > 96) err = 2;
+    else if (tec > 0 || rec > 0) err = 1;
+    if (!mcp2518fd_is_ready()) err = 4;   /* SPI/controller lost */
+    else if (mcp2518fd_is_offline()) err = 3;  /* host-requested offline */
 
     uint8_t payload[43] = {0};
     uint32_t cyc_active = 0;
@@ -571,8 +576,8 @@ static void send_stat(uint16_t seq)
     payload[36] = (uint8_t)(load & 0xFF);
     payload[37] = (uint8_t)(load >> 8);
     payload[38] = err;
-    payload[39] = (uint8_t)((trec >> 8) & 0xFF);
-    payload[40] = (uint8_t)(trec & 0xFF);
+    payload[39] = tec;
+    payload[40] = rec;
     payload[41] = 0;                       /* link_up: no Ethernet yet */
     payload[42] = 0;                       /* wifi_up: not implemented */
     send_packet(MSG_STAT, seq, payload, sizeof(payload));

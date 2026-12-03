@@ -65,6 +65,10 @@ static void status_task(void *arg)
         uint32_t rx, tx, fail;
         bstp_link_get_counters(&rx, &tx, &fail);
         mcp2518fd_poll_timestamp();
+        const bool ready = mcp2518fd_is_ready();
+        const char *state = !ready ? "BUS FAIL" :
+                            (mcp2518fd_is_offline() ? "OFFLINE" : "READY");
+        const char *detail = !ready ? "CHECK 5V" : "500K-2M";
         uint8_t mode = MCP_TDC_OFF;
         int8_t offset = 0;
         mcp2518fd_get_tdc(&mode, &offset);
@@ -77,9 +81,9 @@ static void status_task(void *arg)
 
         oled_clear_buffer();
         oled_draw_text("BusSpy", 0, 1);
-        oled_draw_text(mcp2518fd_is_offline() ? "OFFLINE" : "READY", 66, 1);
+        oled_draw_text(state, 66, 1);
         oled_draw_text("CH0", 0, 10);
-        oled_draw_text("500K-2M", 66, 10);
+        oled_draw_text(detail, 66, 10);
         oled_draw_text("TDC", 0, 19);
         oled_draw_text(tdc, 66, 19);
         oled_draw_text("RX", 0, 28);
@@ -117,6 +121,21 @@ static void can_rx_task(void *arg)
             bstp_link_send_rx_batch(frames, count, 0);
         }
         vTaskDelay(1);  // at least one tick even if the tick rate is low
+    }
+}
+
+/* Recover a controller that lost power/SPI after boot. */
+static void mcp_monitor_task(void *arg)
+{
+    (void)arg;
+    while (true) {
+        if (!mcp2518fd_is_ready()) {
+            if (mcp2518fd_init() == ESP_OK &&
+                mcp2518fd_set_normal() == ESP_OK) {
+                ESP_LOGI(TAG, "MCP2518FD recovered");
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
 
@@ -170,6 +189,9 @@ void app_main(void)
     show_status("BusSpy", "READY", "500K-2M", "TDC OFF");
     if (xTaskCreate(status_task, "status", 4096, NULL, 4, NULL) != pdPASS) {
         ESP_LOGE(TAG, "Could not start status task");
+    }
+    if (xTaskCreate(mcp_monitor_task, "mcp_mon", 3072, NULL, 3, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "Could not start MCP monitor task");
     }
 
     while (true) {

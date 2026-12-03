@@ -110,6 +110,9 @@ class Device:
             logger.error("设备未响应 HELLO：%s", self.transport.description)
             self._stop.set()
             self.connected = False
+            for thread in (self._rx_thread, self._stat_thread):
+                if thread and thread.is_alive():
+                    thread.join(timeout=0.5)
             self.transport.close()
             return False
         logger.info("已连接 %s", self.transport.description)
