@@ -102,6 +102,7 @@ class MainWindow(tb.Window):
         self.databases = DatabaseManager()
         self.device = None
         self._pages = {}
+        self.e2e_configs = {}
         # 页面在 _build() 里创建时就会注册/标脏，必须先于 _build 初始化
         self._frame_listeners = []
         self.project = Project()
@@ -577,6 +578,27 @@ class MainWindow(tb.Window):
         self.mark_project_dirty()
 
     # 给各页面用的查询接口
+    def arxml_channels(self):
+        channels = []
+        for database in self.databases.databases:
+            for channel in getattr(database, "channels", []) or []:
+                if channel not in channels:
+                    channels.append(channel)
+        return channels
+
+    def set_arxml_channel(self, channel: str):
+        for database in self.databases.databases:
+            if database.network and channel in database.channels:
+                database.set_selection(channel, database.simulated_nodes)
+        self._reload_db_tree()
+        self.mark_project_dirty()
+
+    def current_arxml_channel(self):
+        for database in self.databases.databases:
+            if database.network and database.active_channel:
+                return database.active_channel
+        return None
+
     def lookup_message(self, frame):
         return self.databases.lookup(frame.can_id, frame.ide, frame.chn)
 

@@ -22,7 +22,8 @@ ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / 
 | 上位机（GUI + CLI） | ✅ 可用，Windows / Linux 双平台实测通过 |
 | BSTP 协议 / 传输层 / 数据库 | ✅ 可用，自测全绿 |
 | 模拟设备 | ✅ 可用，**无硬件也能完整演示** |
-| ESP32 固件 | 🧪 产品固件 `firmware/`：MCP2518FD 500k/2M FD、BSTP over UART0/原生 USB CDC、TDC 配置与扫参、固件本地周期发送、64 位硬件 RX 时间戳、BUS OFF/复位、p99 抖动和估算总线负载已实现；E2E、过滤器未实现，周期时序长稳待验证；RX 批量打包、通道数据库和协议边界校验已实现。`demo/` 保留 OLED / Wi-Fi / BLE 验证固件 |
+| 信号收发 / E2E | ✅ 发送页支持按 DBC/ARXML 报文编辑信号、编码为原始帧；E2E 生成类解析、G/P1/P4/P11 CRC 算法、TX Protect/RX Check 面板已接入；E40 的 G 组可从 `*.py` 生成类导入 |
+| ESP32 固件 | 🧪 产品固件 `firmware/`：MCP2518FD 500k/2M FD、BSTP over UART0/原生 USB CDC、TDC 配置与扫参、固件本地周期发送、64 位硬件 RX 时间戳、BUS OFF/复位、p99 抖动、估算总线负载、MCP 掉电检测/Host Down 停止周期发送已实现；RX 批量打包、通道数据库和协议边界校验已实现。`demo/` 保留 OLED / Wi-Fi / BLE 验证固件 |
 | Linux 工作站（构建/烧录） | ✅ ESP-IDF v6.1.1（`~/esp/esp-idf`），代码经 `tools/sync_linux.py` 同步，见 [`docs/LINUX_WORKSTATION.md`](docs/LINUX_WORKSTATION.md)；从零安装见 [`docs/ESP_IDF_SETUP.md`](docs/ESP_IDF_SETUP.md) |
 | 能力基线（对齐同星 CAN-FD） | 📋 [`docs/TOSUN_PARITY.md`](docs/TOSUN_PARITY.md)，含 IniMap 反编译结论与分阶段验收 |
 | P0 测试计划（单路 CAN-FD） | 📋 [`docs/P0_TEST_PLAN.md`](docs/P0_TEST_PLAN.md)，内部回环 / ZQWL 对端 / 5–8 Mbps 分级；对端工具 `tools/zqwl_peer.py` |

@@ -10,6 +10,7 @@
 监视 20 个信号就只解 20 个信号所属的那几条报文，和总线上跑了多少帧无关。
 """
 import tkinter as tk
+from tkinter import messagebox
 from typing import Dict, List, Optional, Tuple
 
 import ttkbootstrap as tb
@@ -28,8 +29,9 @@ class WatchItem:
         self.updates = 0
 
     @property
-    def key(self) -> Tuple[int, bool, str]:
-        return (self.message.frame_id, self.message.is_extended, self.signal.name)
+    def key(self) -> Tuple[Optional[str], int, bool, str]:
+        return (self.message.channel, self.message.frame_id,
+                self.message.is_extended, self.signal.name)
 
 
 class SignalPage(tb.Frame):
@@ -41,19 +43,30 @@ class SignalPage(tb.Frame):
         ("unit", "单位", 70),
         ("range", "范围", 140),
         ("updates", "更新次数", 80),
+        ("e2e", "E2E", 90),
     )
 
     def __init__(self, master, owner):
         super().__init__(master, padding=6)
         self.owner = owner
         self.items: Dict[str, WatchItem] = {}
+        self.channel_var = tk.StringVar()
+        self._auto_loaded_channel = None
         self._build()
 
     def _build(self):
         bar = tb.Frame(self)
         bar.pack(fill=X, pady=(0, 6))
+        tb.Label(bar, text="ARXML 通道").pack(side=LEFT)
+        self.channel_box = tb.Combobox(
+            bar, textvariable=self.channel_var, width=24, state="readonly")
+        self.channel_box.pack(side=LEFT, padx=(4, 8))
+        self.channel_box.bind("<<ComboboxSelected>>",
+                              lambda _e: self._select_channel())
         tb.Button(bar, text="添加信号…", bootstyle="primary",
                   command=self._add_dialog).pack(side=LEFT, padx=2)
+        tb.Button(bar, text="加载当前通道 RX 信号", bootstyle="info-outline",
+                  command=self._load_channel_rx).pack(side=LEFT, padx=2)
         tb.Button(bar, text="删除选中", bootstyle="danger-outline",
                   command=self._remove_selected).pack(side=LEFT, padx=2)
         tb.Button(bar, text="全部清空", bootstyle="warning-outline",
@@ -78,6 +91,40 @@ class SignalPage(tb.Frame):
 
     # ---------- 列表 ----------
 
+    def _sync_channel(self):
+        channels = self.owner.arxml_channels()
+        if list(self.channel_box["values"]) != channels:
+            self.channel_box.configure(values=channels)
+        current = self.owner.current_arxml_channel() or ""
+        if self.channel_var.get() != current:
+            self.channel_var.set(current)
+
+    def _select_channel(self):
+        channel = self.channel_var.get()
+        if channel and channel != self.owner.current_arxml_channel():
+            self.owner.set_arxml_channel(channel)
+        self._auto_loaded_channel = None
+        self.clear()
+        self._load_channel_rx()
+
+    def _load_channel_rx(self, quiet: bool = False):
+        messages = []
+        for database in self.owner.databases.databases:
+            for info in database.messages:
+                if not info.signals:
+                    continue
+                if database.network and database.message_is_tx(info):
+                    continue
+                messages.append(info)
+        if not messages:
+            if not quiet:
+                messagebox.showinfo("没有信号",
+                                    "当前通道没有可监视的 RX 报文信号")
+            return
+        picks = [(info, signal) for info in messages for signal in info.signals]
+        self._add_items(picks)
+        self.owner.mark_project_dirty()
+
     def _add_dialog(self):
         messages = self.owner.databases.all_messages()
         if not messages:
@@ -93,7 +140,7 @@ class SignalPage(tb.Frame):
                 continue
             iid = self.tree.insert("", END, values=(
                 message.name, message.id_text(), signal.name,
-                "-", signal.unit, signal.range_text, "0"))
+                "-", signal.unit, signal.range_text, "0", "-"))
             self.items[iid] = item
 
     def _remove_selected(self):
@@ -129,6 +176,11 @@ class SignalPage(tb.Frame):
     # ---------- 刷新 ----------
 
     def refresh(self):
+        self._sync_channel()
+        current = self.owner.current_arxml_channel()
+        if current and not self.items and self._auto_loaded_channel != current:
+            self._auto_loaded_channel = current
+            self._load_channel_rx(quiet=True)
         if not self.items:
             return
         # 先按报文分组，一条报文只解码一次，供其所有被监视信号共享
@@ -138,10 +190,13 @@ class SignalPage(tb.Frame):
             wanted.setdefault(key, []).append(iid)
 
         decoded_cache: Dict[Tuple[int, bool], Optional[dict]] = {}
+        last_cache: Dict[Tuple[int, bool], object] = {}
+        e2e_cache: Dict[Tuple[str, int, bool], str] = {}
         for agg in self.owner.buffer.aggregates():
             key = (agg.can_id, agg.ide)
             if key not in wanted or agg.last is None:
                 continue
+            last_cache[key] = agg.last
             if key not in decoded_cache:
                 _info, decoded = self.owner.decode_frame(agg.last)
                 decoded_cache[key] = decoded
@@ -166,6 +221,18 @@ class SignalPage(tb.Frame):
                     shown = f"{shown} ({choice})"
                 self.tree.set(iid, "value", shown)
                 self.tree.set(iid, "updates", str(item.updates))
+                config = self.owner.e2e_configs.get(item.message.name)
+                frame = last_cache.get((item.message.frame_id,
+                                        item.message.is_extended))
+                if config is not None and frame is not None:
+                    cache_key = (item.message.name, item.message.frame_id,
+                                 item.message.is_extended)
+                    status = e2e_cache.get(cache_key)
+                    if status is None:
+                        results = config.check(frame.data)
+                        status = "OK" if all(r[1] for r in results) else "FAIL"
+                        e2e_cache[cache_key] = status
+                    self.tree.set(iid, "e2e", status)
 
 
 class SignalPickDialog(tb.Toplevel):
