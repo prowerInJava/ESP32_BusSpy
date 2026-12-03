@@ -14,6 +14,10 @@ Windows (requires Visual Studio Build Tools with Desktop C++ and CMake):
 
 ```powershell
 tools\build_native.ps1
+
+The script uses the CMake bundled with Visual Studio when `cmake` is not
+on PATH; it also runs CTest and copies the DLL to
+`data/native/win-x86_64/`.
 ```
 
 Artifacts are copied to `data/native/<platform>-x86_64/`. The Python host also
