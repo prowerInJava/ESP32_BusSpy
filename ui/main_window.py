@@ -844,6 +844,18 @@ class MainWindow(tb.Window):
             return
         self._apply_project(project)
 
+    def _ask_auto_open(self) -> None:
+        auto = messagebox.askyesno(
+            "下次自动打开",
+            "下次启动时自动打开此工程？" + chr(10) +
+            "默认否，只有本次选择“是”才自动加载。",
+            parent=self)
+        self.settings["auto_open_project"] = bool(auto)
+        try:
+            self._save_settings()
+        except Exception:
+            pass
+
     def _save_project(self) -> bool:
         if not self.project.path:
             return self._save_project_as()
@@ -852,6 +864,7 @@ class MainWindow(tb.Window):
             messagebox.showerror("保存失败", "详见日志页")
             return False
         self._update_title()
+        self._ask_auto_open()
         return True
 
     def _save_project_as(self) -> bool:
@@ -867,6 +880,7 @@ class MainWindow(tb.Window):
             messagebox.showerror("保存失败", "详见日志页")
             return False
         self._update_title()
+        self._ask_auto_open()
         return True
 
     # ---------- 采集 ----------
@@ -1088,6 +1102,8 @@ class MainWindow(tb.Window):
         data["target"] = self.target_var.get()
         if self.project.path:
             data["last_project"] = self.project.path
+        data["auto_open_project"] = bool(
+            self.settings.get("auto_open_project", False))
         try:
             data["window_geometry"] = self.winfo_geometry()
             actual_scale = detect_ui_scale(
@@ -1129,6 +1145,14 @@ class MainWindow(tb.Window):
         """
         if path is None:
             last = self.settings.get("last_project")
+            if (self.settings.get("auto_open_project") and last
+                    and os.path.isfile(last)):
+                try:
+                    self._apply_project(Project.load(last))
+                    logger.info("按上次保存时的选择自动打开工程：%s", last)
+                    return
+                except (OSError, ValueError) as error:
+                    logger.warning("自动打开工程失败 %s: %s", last, error)
             if last and os.path.isfile(last):
                 logger.info("上次工程可用：%s（文件 → 打开上次工程）", last)
             return
