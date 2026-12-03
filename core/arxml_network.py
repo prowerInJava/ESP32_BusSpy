@@ -17,13 +17,9 @@ from __future__ import annotations
 
 import os
 import re
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
-
-try:  # lxml is optional, but is 2-3x faster on 150-180 MB SDB files.
-    from lxml import etree as ET
-except ImportError:  # pragma: no cover - standard library fallback
-    import xml.etree.ElementTree as ET
 
 NS = "{http://autosar.org/schema/r4.0}"
 
