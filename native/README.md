@@ -64,4 +64,4 @@ across 87 messages / 1082 signals / 1300 decode+encode vectors.
 ARXML routing parity is checked by `tools/selftest.py` on the checked-in
 `native/fixtures/mini.arxml`, and on the real 175 MB ADCU11 extract:
 8 channels / 20 nodes / 581 frames, 0 metadata mismatches; native scan about
-1.1 s versus about 3.9 s for the Python scanner.
+0.7 s versus about 4.0 s for the Python scanner.
