@@ -96,8 +96,8 @@
 | 项目 | 结果 |
 |---|---|
 | 真实 ADCU11 ARXML（175 MB） | 8 通道 / 20 节点 / 581 帧，与 Python 解析逐字段对比 0 mismatch |
-| native 元数据扫描 | 约 1.08 s（Python 扫描约 3.9 s） |
-| CanDatabase 完整加载 | native 元数据 + cantools 信号约 7.7 s（纯 Python 回退约 11.3 s） |
+| native 元数据扫描 | 约 0.7 s（Python 扫描约 3.9 s） |
+| CanDatabase 完整加载 | native 元数据 + cantools 信号约 7.4 s（纯 Python 回退约 11.3 s） |
 | 控制单元测试 | `mini.arxml`：ECU、8 通道、TX/RX、FD、长度全部通过 |
 | 回退 | 无 native 库、缺少 `bs_arxml_scan` 符号、扫描异常时回退 `parse_arxml_network` |
 

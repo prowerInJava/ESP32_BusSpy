@@ -2,7 +2,6 @@
 
 #include <cctype>
 #include <fstream>
-#include <sstream>
 
 namespace busspy {
 namespace {
@@ -10,9 +9,16 @@ namespace {
 bool read_file(const std::string &path, std::string *out) {
     std::ifstream input(path, std::ios::binary);
     if (!input) return false;
-    std::ostringstream buffer;
-    buffer << input.rdbuf();
-    *out = buffer.str();
+    input.seekg(0, std::ios::end);
+    const std::streamoff size = input.tellg();
+    input.seekg(0, std::ios::beg);
+    if (size <= 0) {
+        out->clear();
+        return true;
+    }
+    out->resize(static_cast<size_t>(size));
+    input.read(&(*out)[0], size);
+    if (!input) return false;
     if (out->size() >= 3 &&
         static_cast<unsigned char>((*out)[0]) == 0xEF &&
         static_cast<unsigned char>((*out)[1]) == 0xBB &&
