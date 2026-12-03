@@ -134,7 +134,8 @@ class NetworkDialog(tb.Toplevel):
 
     def _render_nodes(self):
         channel = self.channel_var.get()
-        selected = set(self.database.simulated_nodes)
+        current = set(self._selected_nodes())
+        selected = current or set(self.database.simulated_nodes)
         self.listbox.delete(0, END)
         for node in self._nodes:
             channel_infos = [info for info in
