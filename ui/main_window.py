@@ -1130,12 +1130,6 @@ class MainWindow(tb.Window):
         if path is None:
             last = self.settings.get("last_project")
             if last and os.path.isfile(last):
-                name = os.path.basename(last)
-                try:
-                    self._last_project_item.configure(
-                        label=f"打开上次工程（{name}）")
-                except tk.TclError:
-                    pass
                 logger.info("上次工程可用：%s（文件 → 打开上次工程）", last)
             return
         try:
