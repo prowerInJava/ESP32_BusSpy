@@ -51,12 +51,13 @@ def wait_for(predicate, timeout: float = 2.0) -> bool:
     return predicate()
 
 
-def start_peer(port: str) -> subprocess.Popen:
+def start_peer(port: str, period_ms: int = 20,
+               count: int = 400) -> subprocess.Popen:
     cmd = [
         sys.executable, str(ROOT / "tools" / "zqwl_peer.py"),
         "--port", port, "--channel", "0", "--mode", "send", "--start",
         "--id", "0x322", "--fd", "--brs", "--dlc", "64",
-        "--count", "400", "--period-ms", "20",
+        "--count", str(count), "--period-ms", str(period_ms),
     ]
     print("peer:", " ".join(cmd))
     return subprocess.Popen(cmd, cwd=str(ROOT))
@@ -85,14 +86,25 @@ def main() -> int:
     args = parser.parse_args()
 
     received: List[Frame] = []
+    batches: List[int] = []
     device = Device.over_usb(args.esp)
     check("connect", device.connect(), device.description)
 
     def on_frames(frames: List[Frame]) -> None:
-        received.extend(f for f in frames if f.can_id == 0x322)
+        matching = [f for f in frames if f.can_id == 0x322]
+        if matching:
+            batches.append(len(matching))
+            received.extend(matching)
 
     device.add_listener(on_frames)
     check("HELLO advertises RX_SEQ", device._rx_seq_capable)
+
+    # Start from clean counters; a previous burst test may have left rx_drop.
+    device.reset()
+    check("initial RESET ack",
+          wait_for(lambda: device.last_ctrl_ack == (bstp.Ctrl.RESET, 0),
+                   timeout=2.0), str(device.last_ctrl_ack))
+    time.sleep(0.3)
 
     peer = start_peer(args.peer)
     try:
@@ -159,6 +171,18 @@ def main() -> int:
           str(device.stat.cyc_slots_active))
     check("RESET clears TX count", device.stat.tx_frames == 0,
           str(device.stat.tx_frames))
+
+    # Burst batching: 1 ms peer period lets the RX task accumulate frames.
+    batches.clear()
+    burst = start_peer(args.peer, period_ms=1, count=3000)
+    try:
+        time.sleep(4.0)
+    finally:
+        stop_peer(burst)
+    check("RX batching active", bool(batches) and max(batches) >= 2,
+          f"max {max(batches) if batches else 0} frames/packet")
+    check("burst keeps RX sequence clean", device.counters.seq_gaps == 0,
+          str(device.counters.seq_gaps))
 
     device.disconnect()
     print()

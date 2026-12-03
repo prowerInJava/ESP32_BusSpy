@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "esp_err.h"
@@ -12,6 +13,10 @@ esp_err_t bstp_link_start(void);
 /* Send one received CAN frame to the host as an RX_FRAME packet. */
 void bstp_link_send_rx(const mcp2518fd_frame_t *frame, uint8_t channel,
                        uint64_t ts_us);
+
+/* Send several received frames in one or more bounded RX_FRAME packets. */
+void bstp_link_send_rx_batch(const mcp2518fd_frame_t *frames, size_t count,
+                             uint8_t channel);
 
 /* Update the device-side TX counters used in STAT. */
 void bstp_link_note_tx(bool ok, const mcp2518fd_frame_t *frame);

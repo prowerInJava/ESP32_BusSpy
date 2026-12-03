@@ -96,17 +96,21 @@ static void can_rx_task(void *arg)
 {
     (void)arg;
     while (true) {
+        mcp2518fd_frame_t frames[8];
+        size_t count = 0;
         for (int i = 0; i < 8; i++) {
-            mcp2518fd_frame_t frame;
-            const esp_err_t err = mcp2518fd_receive(&frame);
+            const esp_err_t err = mcp2518fd_receive(&frames[count]);
             if (err == ESP_OK) {
-                bstp_link_send_rx(&frame, 0, frame.timestamp_us);
+                count++;
             } else if (err == ESP_ERR_NOT_FOUND) {
                 break;
             } else {
                 ESP_LOGW(TAG, "CAN RX error: %s", esp_err_to_name(err));
                 break;
             }
+        }
+        if (count > 0) {
+            bstp_link_send_rx_batch(frames, count, 0);
         }
         vTaskDelay(pdMS_TO_TICKS(2));
     }

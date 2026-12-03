@@ -263,30 +263,58 @@ void bstp_link_usb_rx(const uint8_t *data, size_t length)
     }
 }
 
+void bstp_link_send_rx_batch(const mcp2518fd_frame_t *frames, size_t count,
+                             uint8_t channel)
+{
+    if (frames == NULL || count == 0) {
+        return;
+    }
+    uint8_t payload[BSTP_MAX_PAYLOAD];
+    uint16_t used = 0;
+    uint32_t sent = 0;
+
+    for (size_t i = 0; i < count; i++) {
+        const mcp2518fd_frame_t *frame = &frames[i];
+        if (frame->dlc > 64) {
+            continue;
+        }
+        const uint16_t padded = (uint16_t)((frame->dlc + 3u) & ~3u);
+        const uint16_t record_len = (uint16_t)(16 + padded);
+        if (used + record_len > sizeof(payload)) {
+            send_packet(MSG_RX_FRAME, s_rx_seq++, payload, used);
+            used = 0;
+        }
+        bstp_frame_hdr_t *header = (bstp_frame_hdr_t *)(payload + used);
+        header->ts_us = frame->timestamp_us;
+        header->raw_id = frame->id & 0x1FFFFFFF;
+        if (frame->extended) header->raw_id |= ID_IDE;
+        header->chn = channel;
+        header->len = frame->dlc;
+        header->flags = (frame->fd ? F_FD : 0) |
+                        (frame->brs ? F_BRS : 0) |
+                        (frame->esi ? F_ESI : 0);
+        header->reserved = 0;
+        memcpy(payload + used + 16, frame->data, frame->dlc);
+        memset(payload + used + 16 + frame->dlc, 0, padded - frame->dlc);
+        used += record_len;
+        sent++;
+        note_bus_time(frame);
+    }
+    if (used > 0) {
+        send_packet(MSG_RX_FRAME, s_rx_seq++, payload, used);
+    }
+    s_rx_frames += sent;
+}
+
 void bstp_link_send_rx(const mcp2518fd_frame_t *frame, uint8_t channel,
                        uint64_t ts_us)
 {
-    if (frame == NULL || frame->dlc > 64) {
+    if (frame == NULL) {
         return;
     }
-    uint8_t payload[16 + 64 + 3];
-    bstp_frame_hdr_t *header = (bstp_frame_hdr_t *)payload;
-    header->ts_us = ts_us;
-    header->raw_id = frame->id & 0x1FFFFFFF;
-    if (frame->extended) header->raw_id |= ID_IDE;
-    header->chn = channel;
-    header->len = frame->dlc;
-    header->flags = (frame->fd ? F_FD : 0) |
-                    (frame->brs ? F_BRS : 0) |
-                    (frame->esi ? F_ESI : 0);
-    header->reserved = 0;
-    memcpy(payload + 16, frame->data, frame->dlc);
-    const uint16_t padded = (uint16_t)((frame->dlc + 3u) & ~3u);
-    memset(payload + 16 + frame->dlc, 0, padded - frame->dlc);
-    send_packet(MSG_RX_FRAME, s_rx_seq++, payload,
-                (uint16_t)(16 + padded));
-    s_rx_frames++;
-    note_bus_time(frame);
+    mcp2518fd_frame_t copy = *frame;
+    copy.timestamp_us = ts_us;
+    bstp_link_send_rx_batch(&copy, 1, channel);
 }
 
 static void handle_tx_frames(const uint8_t *payload, uint16_t length)
@@ -296,8 +324,14 @@ static void handle_tx_frames(const uint8_t *payload, uint16_t length)
         bstp_frame_hdr_t header;
         memcpy(&header, payload + offset, sizeof(header));
         offset += sizeof(header);
-        if (header.len > 64 || offset + header.len > length) {
+        const uint16_t padded = (uint16_t)((header.len + 3u) & ~3u);
+        if (header.len > 64 || offset + padded > length) {
             break;
+        }
+        for (uint16_t i = header.len; i < padded; i++) {
+            if (payload[offset + i] != 0) {
+                return;                 /* malformed padding: drop whole packet */
+            }
         }
 
         mcp2518fd_frame_t frame = {
@@ -314,7 +348,7 @@ static void handle_tx_frames(const uint8_t *payload, uint16_t length)
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "host TX failed: %s", esp_err_to_name(err));
         }
-        offset += (uint16_t)((header.len + 3u) & ~3u);
+        offset += padded;
     }
 }
 
@@ -392,7 +426,8 @@ static void handle_cyc_set(const uint8_t *payload, uint16_t length)
         bstp_frame_hdr_t header;
         memcpy(&header, payload + offset + 12, sizeof(header));
         const uint16_t data_off = (uint16_t)(offset + 12 + sizeof(header));
-        if (header.len > 64 || data_off + header.len > length) {
+        const uint16_t data_pad = (uint16_t)((header.len + 3u) & ~3u);
+        if (header.len > 64 || data_off + data_pad > length) {
             break;
         }
         const uint16_t record_len = (uint16_t)(12 + sizeof(header) +
