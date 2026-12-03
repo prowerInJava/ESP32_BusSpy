@@ -74,6 +74,9 @@ class SignalPage(tb.Frame):
         self.hint = tb.Label(bar, bootstyle="secondary",
                              text="只解码被监视的报文，与总线帧率无关")
         self.hint.pack(side=RIGHT)
+        self.node_label = tb.Label(bar, text="模拟节点: -",
+                                   bootstyle="secondary")
+        self.node_label.pack(side=RIGHT, padx=10)
 
         holder = tb.Frame(self)
         holder.pack(fill=BOTH, expand=True)
@@ -92,6 +95,14 @@ class SignalPage(tb.Frame):
     # ---------- 列表 ----------
 
     def _sync_channel(self):
+        network_dbs = [db for db in self.owner.databases.databases
+                       if db.network]
+        if network_dbs:
+            nodes = sorted(network_dbs[0].simulated_nodes)
+            self.node_label.configure(
+                text=f"模拟节点: {', '.join(nodes) if nodes else '-'}")
+        else:
+            self.node_label.configure(text="模拟节点: raw / 无 ARXML")
         channels = self.owner.arxml_channels()
         if list(self.channel_box["values"]) != channels:
             self.channel_box.configure(values=channels)
