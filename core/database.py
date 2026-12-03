@@ -513,6 +513,24 @@ class DatabaseManager:
             return info, db.decode(info, data)
         return None, None
 
+    def decode_message(self, info: MessageInfo, data: bytes) -> Optional[dict]:
+        for db in self._dbs:
+            if info.name in db._by_name:
+                return db.decode(info, data)
+        return None
+
+    def encode_message(self, info: MessageInfo,
+                       values: Dict[str, float]) -> Optional[bytes]:
+        """Encode values using the database that owns this exact message."""
+        for db in self._dbs:
+            if db.message_by_id(info.frame_id, info.is_extended,
+                                db.chn) is info:
+                return db.encode(info.name, values)
+        for db in self._dbs:
+            if info.name in db._by_name:
+                return db.encode(info.name, values)
+        return None
+
     def all_messages(self, tx_only: bool = False) -> List[MessageInfo]:
         out = []
         for db in self._dbs:

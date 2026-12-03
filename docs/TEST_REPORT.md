@@ -123,6 +123,22 @@ Windows 构建：`tools/build_native.ps1`（Visual Studio 17 2022 + 自带 CMake
 Windows 完整加载的 cantools 告警来自同一 ID 跨通道覆盖，属于已知的
 cantools 索引行为；native 路由元数据按通道保留，不受影响。
 
+### 0.5 信号收发、通道绑定与 E2E（2026-12-03）
+
+- 发送页新增 **ARXML 通道** 选择；加载 ARXML/DBC 后物理通道自动绑定
+  **CAN-FD 1**，没有数据库时仍保持 raw CAN-FD 1。
+- 发送页新增 **信号编辑**：按报文列出全部信号，双击修改物理值，
+  编码后回填原始帧；支持一次发送和周期发送。
+- 信号页新增 **加载当前通道 RX 信号**，通道切换后自动加载
+  ADCU 发往模拟节点的信号；显示实时物理值、更新次数和 E2E 状态。
+- E2E 生成类解析：可多选 E40 `can_lin_fr_cls/*.py`，读取
+  `sig_group_dict`、DataID、Profile、CRC/Counter 位布局。
+- E2E：G（E40）、Profile 1/4/11 算法；E2E 帧的周期发送由上位机线程
+  按周期更新 counter/CRC（不是固件本地周期），非 E2E 帧仍走固件
+  `CYC_SET`。E2E RX Check 显示 `OK/FAIL`。
+- Host Down：3 秒没有主机包后，固件清除周期槽并停止 TX，避免上位机
+  断开后继续向总线发周期帧。
+
 ## 1. 本轮完成的功能
 
 | 功能 | 状态 |

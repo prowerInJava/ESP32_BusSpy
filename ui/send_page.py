@@ -10,15 +10,18 @@
 
 可以直接填 hex 数据，也可以从已加载的数据库里挑报文自动带出长度与名称。
 """
+import threading
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import filedialog, messagebox
 from typing import Dict, Optional
 
 import ttkbootstrap as tb
 from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, X, Y
 
 from BusSpyTool.core.bstp import Chn, Frame
+from BusSpyTool.core.e2e_config import load_e2e_class_file
 from BusSpyTool.ui import ui_px
+from BusSpyTool.ui.signal_editor import SignalEditorDialog
 from BusSpyTool.ui.trace_page import CHN_NAMES
 
 
@@ -29,16 +32,21 @@ class SendEntry:
     工具不认识这些业务含义，它只负责把这条报文按配置发出去。
     """
 
-    def __init__(self, frame: Frame, period_ms: float = 0.0, name: str = ""):
+    def __init__(self, frame: Frame, period_ms: float = 0.0, name: str = "",
+                 message_name: str = ""):
         self.frame = frame
         self.period_ms = period_ms
         self.name = name
+        self.message_name = message_name
         self.slot_id: Optional[int] = None
+        self.host_stop: Optional[threading.Event] = None
+        self.host_thread: Optional[threading.Thread] = None
         self.sent = 0
 
     @property
     def running(self) -> bool:
-        return self.slot_id is not None
+        return (self.slot_id is not None or
+                (self.host_thread is not None and self.host_thread.is_alive()))
 
     def to_config(self) -> dict:
         frame = self.frame
@@ -51,6 +59,7 @@ class SendEntry:
             "brs": frame.brs,
             "data": frame.data_text(),
             "period_ms": self.period_ms,
+            "message": self.message_name,
         }
 
     @classmethod
@@ -69,7 +78,7 @@ class SendEntry:
             ide=bool(item.get("ext", False)),
             tx=True)
         return cls(frame, float(item.get("period_ms", 0) or 0),
-                   str(item.get("name", "")))
+                   str(item.get("name", "")), str(item.get("message", "")))
 
 
 class SendPage(tb.Frame):
@@ -88,19 +97,38 @@ class SendPage(tb.Frame):
         super().__init__(master, padding=6)
         self.owner = owner
         self.entries: Dict[str, SendEntry] = {}
+        self._current_message = None
         self._build()
 
     def _build(self):
         editor = tb.Labelframe(self, text="报文编辑", padding=8)
         editor.pack(fill=X, pady=(0, 6))
 
+        ds_row = tb.Frame(editor)
+        ds_row.pack(fill=X, pady=(0, 6))
+        tb.Label(ds_row, text="ARXML 通道").pack(side=LEFT)
+        self.ds_channel_var = tk.StringVar()
+        self.ds_channel_box = tb.Combobox(
+            ds_row, textvariable=self.ds_channel_var, width=28,
+            state="readonly")
+        self.ds_channel_box.pack(side=LEFT, padx=(4, 12))
+        self.ds_channel_box.bind("<<ComboboxSelected>>",
+                                 lambda _e: self._select_arxml_channel())
+        tb.Button(ds_row, text="加载 E2E 配置…", bootstyle="warning-outline",
+                  command=self._load_e2e).pack(side=LEFT, padx=2)
+        self.e2e_label = tb.Label(ds_row, text="E2E: 未加载",
+                                  bootstyle="secondary")
+        self.e2e_label.pack(side=LEFT, padx=8)
+
         row = tb.Frame(editor)
         row.pack(fill=X)
 
         tb.Label(row, text="通道").pack(side=LEFT)
         self.chn_var = tk.StringVar(value=CHN_NAMES[Chn.CANFD_1])
-        tb.Combobox(row, textvariable=self.chn_var, width=22, state="readonly",
-                    values=list(CHN_NAMES.values())).pack(side=LEFT, padx=(4, 12))
+        self.chn_box = tb.Combobox(
+            row, textvariable=self.chn_var, width=22, state="readonly",
+            values=list(CHN_NAMES.values()))
+        self.chn_box.pack(side=LEFT, padx=(4, 12))
 
         tb.Label(row, text="ID(hex)").pack(side=LEFT)
         self.id_var = tk.StringVar(value="123")
@@ -128,6 +156,8 @@ class SendPage(tb.Frame):
                                                         expand=True, padx=(4, 12))
         tb.Button(row2, text="从数据库选…", bootstyle="secondary-outline",
                   command=self._pick_from_db).pack(side=LEFT, padx=2)
+        tb.Button(row2, text="信号编辑…", bootstyle="info-outline",
+                  command=self._pick_for_signal).pack(side=LEFT, padx=2)
 
         row3 = tb.Frame(editor)
         row3.pack(fill=X, pady=(8, 0))
@@ -222,6 +252,7 @@ class SendPage(tb.Frame):
         PickDialog(self, messages, self._apply_picked)
 
     def _apply_picked(self, info):
+        self._current_message = info
         self.id_var.set(f"{info.frame_id:X}")
         self.ext_var.set(info.is_extended)
         self.fd_var.set(info.is_fd or info.length > 8)
@@ -230,6 +261,90 @@ class SendPage(tb.Frame):
             self.name_var.set(info.name)
         if info.cycle_ms:
             self.period_var.set(f"{info.cycle_ms:g}")
+        self._bind_physical_channel()
+        self._update_e2e_label()
+
+    def _bind_physical_channel(self):
+        # ARXML names a logical cluster; the prototype has one physical CAN-FD
+        # port, so logical selection always maps onto CAN-FD 1.
+        self.chn_var.set(CHN_NAMES[Chn.CANFD_1])
+
+    def _pick_for_signal(self):
+        messages = self.owner.databases.all_messages(tx_only=True)
+        if not messages:
+            messagebox.showinfo("没有数据库",
+                                "请先通过「数据库 -> 加载 DBC/ARXML」载入数据库")
+            return
+        PickDialog(self, messages, self._open_signal_editor)
+
+    def _open_signal_editor(self, info):
+        initial = self._parse_data() or b""
+        if self._current_message is not info:
+            initial = b""
+        e2e = self.owner.e2e_configs.get(info.name)
+        SignalEditorDialog(self, self.owner, info, initial, e2e,
+                           lambda data: self._apply_signal_data(info, data))
+
+    def _apply_signal_data(self, info, data: bytes):
+        self._current_message = info
+        self.id_var.set(f"{info.frame_id:X}")
+        self.ext_var.set(info.is_extended)
+        self.fd_var.set(info.is_fd or info.length > 8)
+        self.data_var.set(" ".join(f"{byte:02X}" for byte in data))
+        if not self.name_var.get().strip():
+            self.name_var.set(info.name)
+        if info.cycle_ms:
+            self.period_var.set(f"{info.cycle_ms:g}")
+        self._bind_physical_channel()
+        self._update_e2e_label()
+
+    def _update_e2e_label(self):
+        name = self._current_message.name if self._current_message else ""
+        config = self.owner.e2e_configs.get(name)
+        if config:
+            self.e2e_label.configure(
+                text=f"E2E: {config.message_name} ({len(config.groups)} 组)")
+        else:
+            self.e2e_label.configure(text="E2E: 未配置")
+
+    def _load_e2e(self):
+        paths = filedialog.askopenfilenames(
+            title="选择 E40 E2E 生成类文件（可多选）",
+            filetypes=[("Python generated class", "*.py"),
+                       ("All files", "*.*")])
+        if not paths:
+            return
+        configs = {}
+        try:
+            for path in paths:
+                configs.update(load_e2e_class_file(path))
+        except Exception as error:
+            messagebox.showerror("E2E 配置加载失败", str(error))
+            return
+        self.owner.e2e_configs.update(configs)
+        self.e2e_label.configure(text=f"E2E: 已加载 {len(configs)} 条报文")
+        messagebox.showinfo("E2E 配置", f"已加载 {len(configs)} 条报文的 E2E 组")
+
+    def _select_arxml_channel(self):
+        channel = self.ds_channel_var.get()
+        if channel and channel != self.owner.current_arxml_channel():
+            self.owner.set_arxml_channel(channel)
+        self._bind_physical_channel()
+        self._update_e2e_label()
+
+    def refresh(self):
+        channels = self.owner.arxml_channels()
+        if list(self.ds_channel_box["values"]) != channels:
+            self.ds_channel_box.configure(values=channels)
+        current = self.owner.current_arxml_channel() or ""
+        if self.ds_channel_var.get() != current:
+            self.ds_channel_var.set(current)
+        if channels:
+            self._bind_physical_channel()
+            self.chn_box.configure(state="disabled")
+        else:
+            self.chn_box.configure(state="readonly")
+        self._update_e2e_label()
 
     # ---------- 列表操作 ----------
 
@@ -246,7 +361,9 @@ class SendPage(tb.Frame):
             # 没起名就用数据库里的报文名兜底，再不行用 ID
             info = self.owner.lookup_message(frame)
             name = info.name if info else frame.id_text()
-        entry = SendEntry(frame, period, name)
+        message_name = (self._current_message.name
+                        if self._current_message else "")
+        entry = SendEntry(frame, period, name, message_name)
         iid = self.tree.insert("", END, values=self._values(entry))
         self.entries[iid] = entry
         self.owner.mark_project_dirty()
@@ -299,14 +416,29 @@ class SendPage(tb.Frame):
             return
         if not self.owner.require_device():
             return
+        name = self._current_message.name if self._current_message else ""
+        config = self.owner.e2e_configs.get(name)
+        if config:
+            frame = replace(frame, data=config.apply(frame.data))
+            self.data_var.set(" ".join(f"{byte:02X}" for byte in frame.data))
         self.owner.device.send_frame(frame)
 
     def _send_selected(self):
         if not self.owner.require_device():
             return
-        frames = [self.entries[iid].frame for iid in self._selected()]
-        if frames:
-            self.owner.device.send_frames(frames)
+        plain = []
+        for iid in self._selected():
+            entry = self.entries[iid]
+            config = self.owner.e2e_configs.get(entry.message_name)
+            if config:
+                frame = replace(entry.frame,
+                                data=config.apply(entry.frame.data))
+                entry.frame.data = frame.data
+                self.owner.device.send_frame(frame)
+            else:
+                plain.append(entry.frame)
+        if plain:
+            self.owner.device.send_frames(plain)
 
     def _start_selected(self):
         if not self.owner.require_device():
@@ -318,9 +450,34 @@ class SendPage(tb.Frame):
         entry = self.entries[iid]
         if entry.running or entry.period_ms <= 0:
             return
+        if self.owner.e2e_configs.get(entry.message_name):
+            self._start_e2e(iid)
+            return
         slot = self.owner.device.add_cyc(entry.frame,
                                          int(entry.period_ms * 1000))
         entry.slot_id = slot
+        self._refresh_row(iid)
+
+    def _start_e2e(self, iid):
+        entry = self.entries[iid]
+        config = self.owner.e2e_configs[entry.message_name]
+        stop = threading.Event()
+        entry.host_stop = stop
+
+        def worker():
+            period = max(0.001, entry.period_ms / 1000.0)
+            while not stop.wait(period):
+                if self.owner.device is None:
+                    break
+                frame = replace(entry.frame,
+                                data=config.apply(entry.frame.data))
+                entry.frame.data = frame.data
+                self.owner.device.send_frame(frame)
+                entry.sent += 1
+
+        entry.host_thread = threading.Thread(
+            target=worker, name=f"e2e-{entry.name}", daemon=True)
+        entry.host_thread.start()
         self._refresh_row(iid)
 
     def _stop_selected(self):
@@ -329,11 +486,16 @@ class SendPage(tb.Frame):
 
     def _stop(self, iid):
         entry = self.entries[iid]
-        if not entry.running:
-            return
-        if self.owner.device:
-            self.owner.device.remove_cyc(entry.slot_id)
-        entry.slot_id = None
+        if entry.host_stop is not None:
+            entry.host_stop.set()
+            entry.host_stop = None
+        if entry.host_thread is not None:
+            entry.host_thread.join(timeout=0.5)
+            entry.host_thread = None
+        if entry.slot_id is not None:
+            if self.owner.device:
+                self.owner.device.remove_cyc(entry.slot_id)
+            entry.slot_id = None
         self._refresh_row(iid)
 
     def _bulk(self, start: bool):
@@ -352,6 +514,12 @@ class SendPage(tb.Frame):
     def on_disconnect(self):
         """断开时固件侧的槽位已失效，本地状态要跟着复位。"""
         for iid, entry in self.entries.items():
+            if entry.host_stop is not None:
+                entry.host_stop.set()
+                entry.host_stop = None
+            if entry.host_thread is not None:
+                entry.host_thread.join(timeout=0.5)
+                entry.host_thread = None
             entry.slot_id = None
             self._refresh_row(iid)
 

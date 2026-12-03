@@ -55,6 +55,7 @@ class Device:
         self._stop = threading.Event()
         self._seq = 0
         self._seq_lock = threading.Lock()
+        self._send_lock = threading.Lock()
         self._last_rx_seq: Optional[int] = None
 
         self.connected = False
@@ -173,7 +174,8 @@ class Device:
             return self._seq
 
     def _send(self, packet: Packet) -> bool:
-        return self.transport.send(packet)
+        with self._send_lock:
+            return self.transport.send(packet)
 
     def send_frames(self, frames: List[Frame]) -> bool:
         """批量发帧。按 MTU 自动切包。"""

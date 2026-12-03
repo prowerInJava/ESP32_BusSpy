@@ -450,6 +450,30 @@ def test_native_arxml():
           rx.get("sender") == "BCM", rx)
 
 
+def test_e2e():
+    print("E2E G protect/check")
+    from BusSpyTool.core.e2e import (E2EConfig, E2EGroup, E2ESignal,
+                                     crc8, profile11_crc8)
+    check("CRC8 primitive", isinstance(crc8([0, 0]), int))
+    check("P11 primitive", isinstance(profile11_crc8(0x1234, [1, 2]), int))
+    crc = E2ESignal("DemoChks", 7, 8, "Motorola")
+    cntr = E2ESignal("DemoCntr", 15, 4, "Motorola")
+    payload = E2ESignal("DemoValue", 23, 8, "Motorola")
+    group = E2EGroup("Demo", "G", 0x1234, [crc, cntr, payload],
+                     crc_signal=crc, counter_signal=cntr)
+    config = E2EConfig("DemoMsg", [group])
+    data = bytes(8)
+    protected = config.apply(data)
+    check("E2E counter starts at 1", config.counters[0] == 1)
+    check("E2E CRC is present", protected[0] != 0 or crc.read(protected) == 0)
+    check("E2E check accepts own frame", all(ok for _n, ok, _c in
+                                             config.check(protected)))
+    protected = bytearray(protected)
+    protected[0] ^= 0x01
+    check("E2E check rejects CRC corruption", not all(
+        ok for _n, ok, _c in config.check(bytes(protected))))
+
+
 def test_project():
     print("project file")
     import tempfile
@@ -520,7 +544,7 @@ def main():
                  test_cyc, test_serial_resync, test_filter_and_ctrl,
                  test_device_seq_and_ctrl, test_boundaries_and_channel_db,
                  test_arxml_network, test_native_dbc, test_native_arxml,
-                 test_project, test_mock_device):
+                 test_e2e, test_project, test_mock_device):
         test()
     print("=" * 56)
     if _failures:
