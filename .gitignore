@@ -31,3 +31,7 @@ build/
 *.spec
 build-win/
 dist-win/
+
+native/build/
+data/native/
+*.pyd

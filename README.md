@@ -62,6 +62,10 @@ python -m BusSpyTool.tools.uitest --seconds 10 --tab 1 --autograph 6 \
 | **以太网** | 裸 UDP / SOME/IP（界面先行，待固件） |
 | **日志** | 程序日志 |
 
+DBC 解析/编解码已有可选 C++ 原生后端（`native/`，C ABI + ctypes）；Windows
+需要 VS Build Tools，Linux 用 `tools/build_native.sh`。没有原生库时自动回退
+cantools。ARXML 原生化在下一阶段。
+
 ARXML 额外支持多通道与模拟节点选择：加载后先选 `ZCU_CANFD1` / `ChassisCANFD1` /
 `SafetyCANFD13` 等其中一个通道，再勾选要模拟的 ECU。勾选 ADCU 表示发送 ADCU 报文，
 勾选 BCM/PSCM/FLR 等表示向 ADCU 发送这些节点的报文；发送面板只列出当前模拟节点的

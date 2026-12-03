@@ -380,6 +380,47 @@ def test_arxml_network():
           by_name["AdcuC1Fr02"].length == 64)
 
 
+def test_native_dbc():
+    print("native DBC backend")
+    try:
+        from BusSpyTool.core.native_database import available
+    except Exception:
+        available = lambda: False
+    if not available():
+        print("  [skip] native library not built")
+        return
+    path = os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), "native", "fixtures", "test.dbc")
+    if not os.path.isfile(path):
+        print("  [skip] fixture missing")
+        return
+    from BusSpyTool.core.database import CanDatabase
+    old = os.environ.get("BUSSPY_DB_BACKEND")
+    os.environ["BUSSPY_DB_BACKEND"] = "native"
+    try:
+        db = CanDatabase(path)
+        check("native load", db.load(), db.load_error or "")
+        check("native backend", db._backend == "native", db._backend)
+        frames = db.encode("TestClassic", {
+            "Counter": 5, "Temp": -30, "Big": 0x1234,
+            "Mux": 0, "MuxA": 0xABC,
+        })
+        check("native encode", frames == bytes.fromhex(
+            "05 14 12 34 c0 ab ff ff"), repr(frames))
+        info = next(m for m in db.messages if m.name == "TestClassic")
+        decoded = db.decode(info, frames or b"")
+        check("native decode", decoded is not None and
+              decoded.get("Counter") == 5 and
+              decoded.get("Big") == 0x1234 and
+              decoded.get("MuxB") is None, str(decoded))
+        db.close()
+    finally:
+        if old is None:
+            os.environ.pop("BUSSPY_DB_BACKEND", None)
+        else:
+            os.environ["BUSSPY_DB_BACKEND"] = old
+
+
 def test_project():
     print("project file")
     import tempfile
@@ -449,7 +490,7 @@ def main():
     for test in (test_header, test_channel_ids, test_dlc, test_frame, test_batch, test_stat,
                  test_cyc, test_serial_resync, test_filter_and_ctrl,
                  test_device_seq_and_ctrl, test_boundaries_and_channel_db,
-                 test_arxml_network, test_project, test_mock_device):
+                 test_arxml_network, test_native_dbc, test_project, test_mock_device):
         test()
     print("=" * 56)
     if _failures:
