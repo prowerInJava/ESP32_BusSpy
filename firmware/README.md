@@ -29,6 +29,9 @@ Product firmware (P0/P1 bring-up, no automatic test traffic):
   the OLED and deep-sleeps; reset or BOOT wakes it;
 - monitors SPI health at runtime and reinitializes the controller if it
   disappears, reporting `DEVICE MISSING` in STAT while unavailable;
+- sends a zero-length standard probe frame `0x7F0` every 2 s. Three
+  consecutive unacknowledged probes raise `BUS FAULT` (STAT err_state 5),
+  which also catches a missing ATA6560 5 V rail while SPI is still alive;
 - does **not** send periodic test frames; all traffic comes from the host.
 
 The host can use either the CH343P UART (`/dev/ttyACM1`, 115200) or the
