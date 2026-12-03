@@ -71,6 +71,23 @@
 说明：p99 抖动依赖 2 kHz tick；若改回 1 kHz，实测约 868 µs。总线负载
 仍是按帧位时间估算，不是控制器硬件测量。
 
+## 0.2 ARXML 多通道 / 模拟节点（2026-12-03）
+
+使用 180 MB 的 `SDB326101_ADCU11` ARXML 验证：
+
+| 项目 | 结果 |
+|---|---|
+| CAN 通道 | 8 个：ZCU_CANFD1、ChassisCANFD1、SafetyCANFD13–17、ADRedundancyCANFD |
+| 报文 | 581 帧；默认通道 ZCU_CANFD1 上 81 帧（TX 42 / RX 39） |
+| 节点 | 20 个，含 ADCU11、BCM、PSCM、DHU、FLR、FSRL、SODL 等 |
+| 方向 | ADCU `FramePort_Out` = TX；`FramePort_In` 的报文名前缀为对端发送方 |
+| 加载 | cantools + 通道/方向扫描约 9–10 s，带模态进度条，界面不卡死 |
+| 示例 | ZCU 上勾选 BCM：TX 5 / RX 76；Chassis 上勾选 BCM：TX 3 / RX 33 |
+| 解码 | 按报文名取 cantools 对象，跨通道同 ID 不再解错 |
+
+说明：这是解析/角色选择验证，不是总线台架测试。没有 ARXML 时仍保持
+“用户填什么就发什么、总线上的帧自动接收”的 raw 模式。
+
 ## 1. 本轮完成的功能
 
 | 功能 | 状态 |
