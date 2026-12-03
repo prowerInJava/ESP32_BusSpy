@@ -208,10 +208,17 @@ class Aggregate:
 
 ## 7. 数据库（core/database.py）
 
-- 用 `cantools` 运行时加载 `.dbc/.arxml/.kcd/.sym`；
-- `CanDatabase` 以 `(frame_id, is_extended)` 为键，标准帧/扩展帧不会互相覆盖；
-- `DatabaseManager` 支持多数据库，按加载顺序找第一个认得的报文；
-- `decode()` 失败只记录第一次，避免热路径每帧刷日志；
+- 用 `cantools` 运行时加载 `.dbc/.arxml/.kcd/.sym`；加载过程有模态进度条，
+  cantools/XML 解析都在后台线程，界面不会假死；
+- ARXML 额外用 `core/arxml_network.py` 轻量扫描 `CAN-CLUSTER` / `CAN-FRAME-TRIGGERING`，
+  得到每个报文的通道、ID、FD、长度、相对 ECU 的 TX/RX 和报文名前缀节点；
+- ARXML 加载后弹出“选择 CAN 通道 / 模拟节点”对话框：每次只激活一个物理通道；
+  勾选 ADCU 表示发送 ADCU 报文，勾选 BCM/PSCM/FLR 等表示向 ADCU 发送这些节点的报文；
+  选择结果随工程保存，双击数据库根节点可重新选择；
+- `CanDatabase` 的 ARXML 键是 `(channel, frame_id, is_extended)`，因此不同通道的
+  相同 ID 不会互相覆盖；DBC 仍按 `(frame_id, is_extended)`；
+- `decode()` 按报文名取 cantools 对象，避免同 ID 跨通道解错；
+- 发送面板只列出当前模拟节点的 TX 报文；Trace/信号/波形仍可解码当前通道全部报文；
 - 没有 `cantools` 时退化为纯 raw 模式，Trace 只显示 hex。
 
 ## 8. 模拟设备（core/mock.py）

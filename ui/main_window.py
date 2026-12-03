@@ -38,6 +38,9 @@ from BusSpyTool.ui import (apply_titlebar_mode, apply_ui_scale,
                            set_physical_geometry, show_centered,
                            style_menus, tk_scaling_for, virtual_screen,
                            monitor_work_area)
+from BusSpyTool.ui.database_dialogs import (
+    NetworkDialog, load_database_with_progress,
+)
 from BusSpyTool.ui.eth_page import EthPage
 from BusSpyTool.ui.graph_page import GraphPage
 from BusSpyTool.ui.log_page import LogPage
@@ -350,6 +353,7 @@ class MainWindow(tb.Window):
         self.db_tree.configure(yscrollcommand=vsb.set)
         vsb.pack(side=RIGHT, fill=Y)
         self.db_tree.pack(side=LEFT, fill=BOTH, expand=True)
+        self.db_tree.bind("<Double-1>", self._on_db_tree_double)
 
     def _build_statusbar(self):
         bar = tb.Frame(self, padding=(10, 4))
@@ -483,17 +487,23 @@ class MainWindow(tb.Window):
             filetypes=[("CAN 数据库", "*.dbc *.arxml *.kcd *.sym"),
                        ("DBC", "*.dbc"), ("ARXML", "*.arxml"),
                        ("所有文件", "*.*")])
+        loaded = 0
         for path in filenames:
             if not path.lower().endswith(SUPPORTED_SUFFIXES):
                 logger.warning("跳过不支持的文件：%s", path)
                 continue
-            database = self.databases.add(path)
+            database = load_database_with_progress(self, path)
+            if database is None:
+                continue                    # cancelled channel/node dialog
             if database.load_error:
                 messagebox.showerror(
                     "加载失败",
                     f"{os.path.basename(path)}\n\n{database.load_error}")
+                continue
+            self.databases.add_loaded(database)
+            loaded += 1
         self._reload_db_tree()
-        if filenames:
+        if loaded:
             self.mark_project_dirty()
 
     def _remove_database(self):
@@ -514,6 +524,10 @@ class MainWindow(tb.Window):
         self.db_tree.delete(*self.db_tree.get_children())
         for database in self.databases.databases:
             label = f"{database.name}  ({len(database.messages)})"
+            if database.network:
+                roles = ",".join(sorted(database.simulated_nodes)) or "-"
+                label = (f"{database.name}  [{database.active_channel}]  "
+                         f"模拟 {roles}  ({len(database.messages)})")
             if database.load_error:
                 label = f"{database.name}  [加载失败]"
             root = self.db_tree.insert("", END, iid=f"db::{database.path}",
@@ -523,8 +537,12 @@ class MainWindow(tb.Window):
             messages = self.db_tree.insert(root, END, text="报文", open=False)
             # 只挂前 500 条，几万条报文全挂进 Treeview 会卡住界面
             for info in database.messages[:500]:
+                direction = ""
+                if database.network:
+                    direction = "TX " if database.message_is_tx(info) else "RX "
                 node = self.db_tree.insert(
-                    messages, END, text=f"{info.id_text()}  {info.name}")
+                    messages, END,
+                    text=f"{direction}{info.id_text()}  {info.name}")
                 for signal in info.signals[:200]:
                     unit = f"  [{signal.unit}]" if signal.unit else ""
                     self.db_tree.insert(node, END, text=f"{signal.name}{unit}")
@@ -533,12 +551,30 @@ class MainWindow(tb.Window):
                                     text=f"…另有 {len(database.messages) - 500} 条")
             nodes = self.db_tree.insert(root, END, text="节点", open=False)
             for name in database.nodes:
-                self.db_tree.insert(nodes, END, text=name)
+                suffix = "  ← 模拟" if name in database.simulated_nodes else ""
+                self.db_tree.insert(nodes, END, text=f"{name}{suffix}")
 
         count = self.databases.message_count
         self.status_db.configure(
             text=f"{len(self.databases)} 个数据库 / {count} 条报文"
             if count else "无数据库")
+
+    def _on_db_tree_double(self, event):
+        iid = self.db_tree.identify_row(event.y)
+        if not iid or not iid.startswith("db::"):
+            return
+        path = iid[4:]
+        database = next((db for db in self.databases.databases
+                         if db.path == path), None)
+        if database is None or not database.network:
+            return
+        picker = NetworkDialog(self, database)
+        self.wait_window(picker)
+        if picker.result is None:
+            return
+        database.set_selection(*picker.result)
+        self._reload_db_tree()
+        self.mark_project_dirty()
 
     # 给各页面用的查询接口
     def lookup_message(self, frame):
@@ -571,8 +607,13 @@ class MainWindow(tb.Window):
 
     def _collect_project(self) -> Project:
         project = self.project
-        project.databases = [{"path": db.path, "channel": db.chn}
-                             for db in self.databases.databases]
+        project.databases = []
+        for db in self.databases.databases:
+            item = {"path": db.path, "channel": db.chn}
+            if db.network:
+                item["arxml_channel"] = db.active_channel
+                item["nodes"] = sorted(db.simulated_nodes)
+            project.databases.append(item)
         project.device = {"mode": self.conn_mode.get(),
                           "target": self.target_var.get()}
         for key, attr in (("send", "transmit"), ("signal", "watch"),
@@ -597,9 +638,16 @@ class MainWindow(tb.Window):
                 if not path or not os.path.isfile(path):
                     logger.warning("工程里的数据库不存在，跳过：%s", path)
                     continue
-                database = self.databases.add(path, int(item.get("channel", 0)))
+                database = load_database_with_progress(
+                    self, path, int(item.get("channel", 0)),
+                    channel=item.get("arxml_channel"),
+                    nodes=item.get("nodes"), ask_selection=False)
+                if database is None:
+                    continue
                 if database.load_error:
                     logger.error("加载失败 %s: %s", path, database.load_error)
+                else:
+                    self.databases.add_loaded(database)
             self._reload_db_tree()
 
             device = project.device or {}

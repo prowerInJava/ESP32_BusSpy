@@ -214,7 +214,7 @@ class SendPage(tb.Frame):
             ide=self.ext_var.get(), tx=True)
 
     def _pick_from_db(self):
-        messages = self.owner.databases.all_messages()
+        messages = self.owner.databases.all_messages(tx_only=True)
         if not messages:
             messagebox.showinfo("没有数据库",
                                 "请先通过「数据库 -> 加载 DBC/ARXML」载入数据库")

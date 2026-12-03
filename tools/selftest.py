@@ -319,9 +319,9 @@ def test_boundaries_and_channel_db():
 
     from BusSpyTool.core.database import CanDatabase, DatabaseManager, MessageInfo
     db0 = CanDatabase("a.dbc", 0)
-    db0._messages[(0x123, False)] = MessageInfo("A0", 0x123, 8)
+    db0._messages[(None, 0x123, False)] = MessageInfo("A0", 0x123, 8)
     db1 = CanDatabase("b.dbc", 1)
-    db1._messages[(0x123, False)] = MessageInfo("B1", 0x123, 8)
+    db1._messages[(None, 0x123, False)] = MessageInfo("B1", 0x123, 8)
     manager = DatabaseManager()
     manager._dbs = [db0, db1]
     check("channel 0 decodes A0",
@@ -330,6 +330,54 @@ def test_boundaries_and_channel_db():
           manager.lookup(0x123, False, 1).name == "B1")
     check("unknown channel does not borrow",
           manager.lookup(0x123, False, 9) is None)
+
+
+def test_arxml_network():
+    print("ARXML channel/ECU parser")
+    import tempfile
+    from BusSpyTool.core.arxml_network import parse_arxml_network
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<AUTOSAR xmlns="http://autosar.org/schema/r4.0"><AR-PACKAGES>
+<AR-PACKAGE><SHORT-NAME>EcuInstances</SHORT-NAME><ELEMENTS>
+<ECU-INSTANCE><SHORT-NAME>ADCU11</SHORT-NAME></ECU-INSTANCE>
+</ELEMENTS></AR-PACKAGE>
+<AR-PACKAGE><SHORT-NAME>Communication</SHORT-NAME><ELEMENTS>
+<CAN-FRAME><SHORT-NAME>BcmC1Fr01</SHORT-NAME><FRAME-LENGTH>8</FRAME-LENGTH></CAN-FRAME>
+<CAN-FRAME><SHORT-NAME>AdcuC1Fr02</SHORT-NAME><FRAME-LENGTH>64</FRAME-LENGTH></CAN-FRAME>
+</ELEMENTS></AR-PACKAGE>
+<AR-PACKAGE><SHORT-NAME>CommunicationClusters</SHORT-NAME><ELEMENTS>
+<CAN-CLUSTER><SHORT-NAME>C1</SHORT-NAME><CAN-CLUSTER-VARIANTS>
+<CAN-CLUSTER-CONDITIONAL><PHYSICAL-CHANNELS><CAN-PHYSICAL-CHANNEL>
+<SHORT-NAME>C1</SHORT-NAME><FRAME-TRIGGERINGS>
+<CAN-FRAME-TRIGGERING><SHORT-NAME>FrTrBcmC1Fr01</SHORT-NAME>
+<FRAME-PORT-REFS><FRAME-PORT-REF>/EcuInstances/ADCU11/C1_ADCU/FramePort_In</FRAME-PORT-REF></FRAME-PORT-REFS>
+<FRAME-REF>/Communication/Frame/BcmC1Fr01</FRAME-REF>
+<CAN-ADDRESSING-MODE>STANDARD</CAN-ADDRESSING-MODE><CAN-FD-FRAME-SUPPORT>false</CAN-FD-FRAME-SUPPORT>
+<IDENTIFIER>291</IDENTIFIER></CAN-FRAME-TRIGGERING>
+<CAN-FRAME-TRIGGERING><SHORT-NAME>FrTrAdcuC1Fr02</SHORT-NAME>
+<FRAME-PORT-REFS><FRAME-PORT-REF>/EcuInstances/ADCU11/C1_ADCU/FramePort_Out</FRAME-PORT-REF></FRAME-PORT-REFS>
+<FRAME-REF>/Communication/Frame/AdcuC1Fr02</FRAME-REF>
+<CAN-ADDRESSING-MODE>STANDARD</CAN-ADDRESSING-MODE><CAN-FD-FRAME-SUPPORT>true</CAN-FD-FRAME-SUPPORT>
+<IDENTIFIER>292</IDENTIFIER></CAN-FRAME-TRIGGERING>
+</FRAME-TRIGGERINGS></CAN-PHYSICAL-CHANNEL></PHYSICAL-CHANNELS></CAN-CLUSTER-CONDITIONAL>
+</CAN-CLUSTER-VARIANTS></CAN-CLUSTER>
+</ELEMENTS></AR-PACKAGE></AR-PACKAGES></AUTOSAR>"""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "net.arxml")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(xml)
+        network = parse_arxml_network(path)
+    check("channel parsed", network.channels == ["C1"], str(network.channels))
+    check("ECU parsed", network.ecu == "ADCU11", network.ecu)
+    check("peer node parsed", "BCM" in network.nodes, str(network.nodes))
+    by_name = {frame.name: frame for frame in network.frames}
+    check("peer frame is RX for ADCU",
+          by_name["BcmC1Fr01"].direction == "rx" and
+          by_name["BcmC1Fr01"].sender == "BCM")
+    check("ADCU frame is TX",
+          by_name["AdcuC1Fr02"].direction == "tx" and
+          by_name["AdcuC1Fr02"].length == 64)
 
 
 def test_project():
@@ -401,7 +449,7 @@ def main():
     for test in (test_header, test_channel_ids, test_dlc, test_frame, test_batch, test_stat,
                  test_cyc, test_serial_resync, test_filter_and_ctrl,
                  test_device_seq_and_ctrl, test_boundaries_and_channel_db,
-                 test_project, test_mock_device):
+                 test_arxml_network, test_project, test_mock_device):
         test()
     print("=" * 56)
     if _failures:
