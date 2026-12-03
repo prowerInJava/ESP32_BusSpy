@@ -21,6 +21,8 @@ import tkinter as tk
 import ttkbootstrap as tb
 from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, W, X, Y
 
+from BusSpyTool.ui import ui_px
+
 
 class EthPage(tb.Frame):
     def __init__(self, master, owner):
@@ -89,7 +91,7 @@ class EthPage(tb.Frame):
                            show="headings", bootstyle="info")
         for key, title, width in columns:
             tree.heading(key, text=title)
-            tree.column(key, width=width,
+            tree.column(key, width=ui_px(width, page),
                         anchor="w" if key in ("name", "peer") else "center")
         tree.pack(fill=BOTH, expand=True)
         self.udp_tree = tree
@@ -119,7 +121,7 @@ class EthPage(tb.Frame):
                            show="headings", bootstyle="info")
         for key, title, width in columns:
             tree.heading(key, text=title)
-            tree.column(key, width=width, anchor="center")
+            tree.column(key, width=ui_px(width, page), anchor="center")
         tree.pack(fill=BOTH, expand=True)
         self.someip_tree = tree
         return page

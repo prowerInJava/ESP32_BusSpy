@@ -15,7 +15,7 @@ import ttkbootstrap as tb
 from ttkbootstrap.dialogs import Messagebox
 
 from BusSpyTool.core import bstp
-from BusSpyTool.ui import apply_window_icon
+from BusSpyTool.ui import apply_window_icon, ui_px
 
 
 class CanFdConfigDialog(tb.Toplevel):
@@ -24,8 +24,8 @@ class CanFdConfigDialog(tb.Toplevel):
         self.owner = owner
         self.device = owner.device
         self.title("CAN-FD / TDC 配置")
-        self.geometry("500x340")
-        self.minsize(500, 320)
+        self.geometry(f"{ui_px(500, self)}x{ui_px(340, self)}")
+        self.minsize(ui_px(500, self), ui_px(320, self))
         self.resizable(False, False)
         self.transient(master)
         apply_window_icon(self)

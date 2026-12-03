@@ -54,9 +54,15 @@ class MsgType:
     CFG_CALIBRATE = 0x14
     HELLO_ACK = 0x81
     CFG_ACK = 0x82
+    CTRL_ACK = 0x83
     RX_FRAME = 0x90
     STAT = 0x91
     ERROR = 0x9F
+
+
+class HelloFlags:
+    # HELLO_ACK payload[1] bit 0: RX_FRAME.seq is a real packet counter.
+    RX_SEQ = 0x01
 
 
 class Ctrl:

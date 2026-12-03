@@ -18,6 +18,7 @@ import ttkbootstrap as tb
 from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, X, Y
 
 from BusSpyTool.core.bstp import Chn, Frame
+from BusSpyTool.ui import ui_px
 from BusSpyTool.ui.trace_page import CHN_NAMES
 
 
@@ -160,7 +161,7 @@ class SendPage(tb.Frame):
                                 show="headings", bootstyle="info")
         for key, title, width in self.COLUMNS:
             self.tree.heading(key, text=title)
-            self.tree.column(key, width=width,
+            self.tree.column(key, width=ui_px(width, self),
                              anchor="w" if key in ("data", "comment") else "center",
                              stretch=(key == "data"))
         vsb = tb.Scrollbar(holder, orient="vertical", command=self.tree.yview,
@@ -378,7 +379,7 @@ class PickDialog(tb.Toplevel):
         for key, title, width in (("id", "ID", 90), ("name", "名称", 260),
                                   ("dlc", "长度", 60), ("cycle", "周期ms", 80)):
             self.tree.heading(key, text=title)
-            self.tree.column(key, width=width,
+            self.tree.column(key, width=ui_px(width, self),
                              anchor="w" if key == "name" else "center")
         self.tree.pack(fill=BOTH, expand=True, padx=8, pady=6)
         self.tree.bind("<Double-1>", lambda _e: self._choose())

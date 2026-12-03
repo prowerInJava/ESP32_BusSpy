@@ -16,6 +16,7 @@ import ttkbootstrap as tb
 from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, X, Y
 
 from BusSpyTool.core.database import MessageInfo, SignalInfo
+from BusSpyTool.ui import ui_px
 
 
 class WatchItem:
@@ -67,7 +68,7 @@ class SignalPage(tb.Frame):
                                 show="headings", bootstyle="info")
         for key, title, width in self.COLUMNS:
             self.tree.heading(key, text=title)
-            self.tree.column(key, width=width,
+            self.tree.column(key, width=ui_px(width, self),
                              anchor="w" if key in ("message", "signal") else "center")
         vsb = tb.Scrollbar(holder, orient="vertical", command=self.tree.yview,
                            bootstyle="round")

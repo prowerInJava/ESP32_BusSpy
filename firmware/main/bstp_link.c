@@ -27,11 +27,16 @@
 #define MSG_CFG_CALIBRATE 0x14
 #define MSG_HELLO_ACK 0x81
 #define MSG_CFG_ACK 0x82
+#define MSG_CTRL_ACK 0x83
 #define MSG_RX_FRAME 0x90
 #define MSG_STAT 0x91
 
+/* HELLO_ACK feature flags. Bit 0: RX_FRAME.seq is a real packet counter. */
+#define HELLO_FLAG_RX_SEQ 0x01
+
 #define CTRL_BUS_ON 4
 #define CTRL_BUS_OFF 5
+#define CTRL_RESET 3
 
 #define ID_IDE (1u << 31)
 #define ID_RTR (1u << 30)
@@ -90,7 +95,15 @@ static size_t s_rx_len;
 static uint32_t s_rx_frames;
 static uint32_t s_tx_frames;
 static uint32_t s_tx_fail;
+static uint16_t s_rx_seq;
 static TickType_t s_last_host_tick;
+
+#define JITTER_SAMPLES 256
+static uint32_t s_jitter_us[JITTER_SAMPLES];
+static uint32_t s_jitter_count;
+static uint32_t s_jitter_index;
+static uint64_t s_bus_busy_us;
+static int64_t s_load_last_us;
 
 #define MAX_CYC_SLOTS 32
 typedef struct {
@@ -131,9 +144,54 @@ static void put_u64(uint8_t *p, uint64_t value)
     put_u32(p + 4, (uint32_t)(value >> 32));
 }
 
-static uint64_t get_u64(const uint8_t *p)
+static void note_jitter(int64_t error_us)
 {
-    return (uint64_t)get_u32(p) | ((uint64_t)get_u32(p + 4) << 32);
+    uint32_t value = (uint32_t)(error_us < 0 ? -error_us : error_us);
+    s_jitter_us[s_jitter_index] = value;
+    s_jitter_index = (s_jitter_index + 1) % JITTER_SAMPLES;
+    if (s_jitter_count < JITTER_SAMPLES) {
+        s_jitter_count++;
+    }
+}
+
+static uint32_t jitter_p99(void)
+{
+    if (s_jitter_count == 0) {
+        return 0;
+    }
+    uint32_t copy[JITTER_SAMPLES];
+    memcpy(copy, s_jitter_us, s_jitter_count * sizeof(uint32_t));
+    /* Insertion sort: at most 256 values once per STAT request. */
+    for (uint32_t i = 1; i < s_jitter_count; i++) {
+        const uint32_t value = copy[i];
+        uint32_t j = i;
+        while (j > 0 && copy[j - 1] > value) {
+            copy[j] = copy[j - 1];
+            j--;
+        }
+        copy[j] = value;
+    }
+    uint32_t index = (s_jitter_count * 99u) / 100u;
+    if (index >= s_jitter_count) {
+        index = s_jitter_count - 1;
+    }
+    return copy[index];
+}
+
+/* Rough bus-time estimate; exact stuffing/CRC bits are not modelled. */
+static void note_bus_time(const mcp2518fd_frame_t *frame)
+{
+    if (frame == NULL) {
+        return;
+    }
+    const uint32_t overhead = frame->extended ? 67u : 47u;
+    uint32_t duration_us;
+    if (frame->fd) {
+        duration_us = overhead * 2u + (uint32_t)frame->dlc * 4u;
+    } else {
+        duration_us = (overhead + (uint32_t)frame->dlc * 8u) * 2u;
+    }
+    s_bus_busy_us += duration_us;
 }
 
 static void send_packet(uint8_t msg_type, uint16_t seq,
@@ -173,10 +231,11 @@ static void send_packet(uint8_t msg_type, uint16_t seq,
     }
 }
 
-void bstp_link_note_tx(bool ok)
+void bstp_link_note_tx(bool ok, const mcp2518fd_frame_t *frame)
 {
     if (ok) {
         s_tx_frames++;
+        note_bus_time(frame);
     } else {
         s_tx_fail++;
     }
@@ -205,7 +264,7 @@ void bstp_link_usb_rx(const uint8_t *data, size_t length)
 }
 
 void bstp_link_send_rx(const mcp2518fd_frame_t *frame, uint8_t channel,
-                       uint32_t ts_us)
+                       uint64_t ts_us)
 {
     if (frame == NULL || frame->dlc > 64) {
         return;
@@ -224,8 +283,10 @@ void bstp_link_send_rx(const mcp2518fd_frame_t *frame, uint8_t channel,
     memcpy(payload + 16, frame->data, frame->dlc);
     const uint16_t padded = (uint16_t)((frame->dlc + 3u) & ~3u);
     memset(payload + 16 + frame->dlc, 0, padded - frame->dlc);
-    send_packet(MSG_RX_FRAME, 0, payload, (uint16_t)(16 + padded));
+    send_packet(MSG_RX_FRAME, s_rx_seq++, payload,
+                (uint16_t)(16 + padded));
     s_rx_frames++;
+    note_bus_time(frame);
 }
 
 static void handle_tx_frames(const uint8_t *payload, uint16_t length)
@@ -249,7 +310,7 @@ static void handle_tx_frames(const uint8_t *payload, uint16_t length)
         };
         memcpy(frame.data, payload + offset, header.len);
         const esp_err_t err = mcp2518fd_send(&frame, pdMS_TO_TICKS(100));
-        bstp_link_note_tx(err == ESP_OK);
+        bstp_link_note_tx(err == ESP_OK, &frame);
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "host TX failed: %s", esp_err_to_name(err));
         }
@@ -394,9 +455,21 @@ static void cyc_task(void *arg)
                     now < slot->next_due_us) {
                     continue;
                 }
+                if (mcp2518fd_is_offline()) {
+                    /* Intentional offline is not a scheduling miss. */
+                    slot->next_due_us += slot->period_us;
+                    if (slot->next_due_us < now) {
+                        slot->next_due_us = now + slot->period_us;
+                    }
+                    continue;
+                }
+                const int64_t start_us = esp_timer_get_time();
                 const esp_err_t err =
                     mcp2518fd_send(&slot->frame, pdMS_TO_TICKS(10));
-                bstp_link_note_tx(err == ESP_OK);
+                if (err == ESP_OK) {
+                    note_jitter(start_us - slot->next_due_us);
+                }
+                bstp_link_note_tx(err == ESP_OK, &slot->frame);
                 if (err != ESP_OK) {
                     slot->miss++;
                 }
@@ -419,10 +492,12 @@ static void send_stat(uint16_t seq)
     if (trec & (1u << 21)) err = 3;       /* TXBO */
     else if (trec & (1u << 20)) err = 2;  /* TXBP */
     else if (trec & (1u << 19)) err = 2;  /* RXBP */
+    if (mcp2518fd_is_offline()) err = 3;  /* host-requested offline */
 
     uint8_t payload[43] = {0};
     uint32_t cyc_active = 0;
     uint32_t cyc_miss = 0;
+    uint32_t jitter = 0;
     if (s_cyc_lock != NULL &&
         xSemaphoreTake(s_cyc_lock, pdMS_TO_TICKS(10)) == pdTRUE) {
         for (int i = 0; i < MAX_CYC_SLOTS; i++) {
@@ -431,24 +506,69 @@ static void send_stat(uint16_t seq)
                 cyc_miss += s_cyc[i].miss;
             }
         }
+        jitter = jitter_p99();
         xSemaphoreGive(s_cyc_lock);
     }
-    put_u64(payload, (uint64_t)esp_timer_get_time());
+    const int64_t now_us = esp_timer_get_time();
+    const uint64_t busy_us = s_bus_busy_us;
+    uint32_t elapsed_us = 0;
+    if (s_load_last_us != 0 && now_us > s_load_last_us) {
+        elapsed_us = (uint32_t)(now_us - s_load_last_us);
+    }
+    uint32_t load = 0;
+    if (elapsed_us > 0) {
+        load = (uint32_t)(((uint64_t)busy_us * 1000u) / elapsed_us);
+        if (load > 1000u) {
+            load = 1000u;
+        }
+    }
+    s_bus_busy_us = 0;
+    s_load_last_us = now_us;
+
+    put_u64(payload, (uint64_t)now_us);
     put_u32(payload + 8, s_rx_frames);
     put_u32(payload + 12, s_tx_frames);
-    put_u32(payload + 16, 0);             /* rx_drop */
+    put_u32(payload + 16, mcp2518fd_get_rx_drop());
     put_u32(payload + 20, s_tx_fail);
     put_u32(payload + 24, cyc_active);
     put_u32(payload + 28, cyc_miss);
-    put_u32(payload + 32, 0);             /* jitter_p99_us */
-    payload[36] = 0;                       /* bus_load low byte */
-    payload[37] = 0;
+    put_u32(payload + 32, jitter);
+    payload[36] = (uint8_t)(load & 0xFF);
+    payload[37] = (uint8_t)(load >> 8);
     payload[38] = err;
     payload[39] = (uint8_t)((trec >> 8) & 0xFF);
     payload[40] = (uint8_t)(trec & 0xFF);
-    payload[41] = 1;                       /* link_up */
-    payload[42] = 0;                       /* wifi_up */
+    payload[41] = 0;                       /* link_up: no Ethernet yet */
+    payload[42] = 0;                       /* wifi_up: not implemented */
     send_packet(MSG_STAT, seq, payload, sizeof(payload));
+}
+
+static void send_ctrl_ack(uint16_t seq, uint8_t command, uint8_t status)
+{
+    const uint8_t payload[2] = {command, status};
+    send_packet(MSG_CTRL_ACK, seq, payload, sizeof(payload));
+}
+
+static void reset_runtime_state(void)
+{
+    /* Take the cyclic lock so an in-flight send cannot increment the TX
+     * counter after we clear it. */
+    if (s_cyc_lock != NULL) {
+        xSemaphoreTake(s_cyc_lock, portMAX_DELAY);
+    }
+    s_rx_frames = 0;
+    s_tx_frames = 0;
+    s_tx_fail = 0;
+    s_rx_seq = 0;
+    s_jitter_count = 0;
+    s_jitter_index = 0;
+    memset(s_jitter_us, 0, sizeof(s_jitter_us));
+    s_bus_busy_us = 0;
+    s_load_last_us = 0;
+    memset(s_cyc, 0, sizeof(s_cyc));
+    if (s_cyc_lock != NULL) {
+        xSemaphoreGive(s_cyc_lock);
+    }
 }
 
 static void handle_packet(uint8_t msg_type, uint16_t seq,
@@ -457,7 +577,7 @@ static void handle_packet(uint8_t msg_type, uint16_t seq,
     s_last_host_tick = xTaskGetTickCount();
     switch (msg_type) {
     case MSG_HELLO: {
-        uint8_t info[4] = {1, 0, 0, 0};
+        uint8_t info[4] = {1, HELLO_FLAG_RX_SEQ, 0, 0};
         send_packet(MSG_HELLO_ACK, seq, info, sizeof(info));
         break;
     }
@@ -476,15 +596,30 @@ static void handle_packet(uint8_t msg_type, uint16_t seq,
     case MSG_STAT:
         send_stat(seq);
         break;
-    case MSG_CTRL:
-        if (length >= 1) {
-            if (payload[0] == CTRL_BUS_ON) {
-                mcp2518fd_set_normal();
-            } else if (payload[0] == CTRL_BUS_OFF) {
-                mcp2518fd_set_tdc(MCP_TDC_OFF, 0);
-            }
+    case MSG_CTRL: {
+        if (length < 1) {
+            send_ctrl_ack(seq, 0, 1);
+            break;
         }
+        const uint8_t command = payload[0];
+        esp_err_t err = ESP_ERR_INVALID_ARG;
+        if (command == CTRL_BUS_ON) {
+            err = mcp2518fd_set_normal();
+        } else if (command == CTRL_BUS_OFF) {
+            err = mcp2518fd_set_offline();
+        } else if (command == CTRL_RESET) {
+            err = mcp2518fd_reset();
+        }
+        if (err == ESP_OK && command == CTRL_RESET) {
+            reset_runtime_state();
+        }
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "CTRL %u failed: %s", command,
+                     esp_err_to_name(err));
+        }
+        send_ctrl_ack(seq, command, err == ESP_OK ? 0 : 1);
         break;
+    }
     default:
         break;
     }

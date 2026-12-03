@@ -23,6 +23,8 @@ from typing import Dict, List, Optional, Tuple
 import ttkbootstrap as tb
 from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, W, X, Y
 
+from BusSpyTool.ui import current_ui_scale, ui_px
+
 # 区分度高的配色，依次分配给各条曲线
 PALETTE = ("#2e86de", "#ee5253", "#10ac84", "#f368e0", "#ff9f43",
            "#54a0ff", "#01a3a4", "#c8d6e5", "#5f27cd", "#feca57")
@@ -109,15 +111,16 @@ class GraphPage(tb.Frame):
         body = tb.Frame(self)
         body.pack(fill=BOTH, expand=True)
 
-        legend = tb.Labelframe(body, text="曲线", padding=4, width=320)
+        legend = tb.Labelframe(body, text="曲线", padding=4,
+                               width=ui_px(320, self))
         legend.pack(side=LEFT, fill=Y, padx=(0, 6))
         legend.pack_propagate(False)
         self.legend = tb.Treeview(legend, columns=("value",), show="tree headings",
                                   bootstyle="info", height=12)
         self.legend.heading("#0", text="信号")
         self.legend.heading("value", text="当前值")
-        self.legend.column("#0", width=190)
-        self.legend.column("value", width=108, anchor="e")
+        self.legend.column("#0", width=ui_px(190, self))
+        self.legend.column("value", width=ui_px(108, self), anchor="e")
         self.legend.pack(fill=BOTH, expand=True)
 
         self.canvas = tk.Canvas(body, bg="#11161c", highlightthickness=0)
@@ -300,7 +303,8 @@ class GraphPage(tb.Frame):
 
         if self._cursor_x is not None and pad_l <= self._cursor_x <= pad_l + plot_w:
             canvas.create_line(self._cursor_x, pad_t, self._cursor_x,
-                               pad_t + plot_h, fill="#5a6676", dash=(2, 2))
+                               pad_t + plot_h, fill="#5a6676", dash=(2, 2),
+                               width=max(1, ui_px(1, canvas)))
             ratio = (self._cursor_x - pad_l) / plot_w
             stamp = t_start + ratio * max(1e-9, t_end - t_start)
             self.readout.configure(text=f"游标 t = {stamp:.3f} s")
@@ -309,11 +313,13 @@ class GraphPage(tb.Frame):
     def _draw_grid(canvas, pad_l, pad_t, plot_w, plot_h,
                    t_start, t_end, y_min, y_max, as_percent=False):
         canvas.create_rectangle(pad_l, pad_t, pad_l + plot_w, pad_t + plot_h,
-                                outline="#2b3440", fill="#161c24")
+                                outline="#2b3440", fill="#161c24",
+                                width=max(1, ui_px(1, canvas)))
         rows = 5
         for index in range(rows + 1):
             y = pad_t + plot_h * index / rows
-            canvas.create_line(pad_l, y, pad_l + plot_w, y, fill="#232c38")
+            canvas.create_line(pad_l, y, pad_l + plot_w, y, fill="#232c38",
+                               width=max(1, ui_px(1, canvas)))
             if as_percent:
                 text = f"{100 - 100 * index / rows:.0f}%"
             else:
@@ -324,7 +330,8 @@ class GraphPage(tb.Frame):
         cols = 6
         for index in range(cols + 1):
             x = pad_l + plot_w * index / cols
-            canvas.create_line(x, pad_t, x, pad_t + plot_h, fill="#232c38")
+            canvas.create_line(x, pad_t, x, pad_t + plot_h, fill="#232c38",
+                               width=max(1, ui_px(1, canvas)))
             stamp = t_start + (t_end - t_start) * index / cols
             canvas.create_text(x, pad_t + plot_h + 12, anchor="n",
                                fill="#8b97a6", font=("Consolas", 8),
@@ -358,7 +365,9 @@ class GraphPage(tb.Frame):
                 coords.extend([x, previous])
             coords.extend([x, y])
             previous = y
-        canvas.create_line(*coords, fill=series.color, width=1.6, smooth=False)
+        canvas.create_line(*coords, fill=series.color,
+                           width=max(1, round(1.6 * current_ui_scale(canvas))),
+                           smooth=False)
 
     # ---------- 游标 ----------
 
