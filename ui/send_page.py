@@ -84,6 +84,7 @@ class SendEntry:
 class SendPage(tb.Frame):
     COLUMNS = (
         ("name", "名称", 150),
+        ("dir", "方向", 54),
         ("state", "状态", 58),
         ("chn", "通道", 70),
         ("id", "ID", 86),
@@ -120,6 +121,9 @@ class SendPage(tb.Frame):
         self.e2e_label = tb.Label(ds_row, text="E2E: 未加载",
                                   bootstyle="secondary")
         self.e2e_label.pack(side=LEFT, padx=8)
+        self.sim_label = tb.Label(ds_row, text="模拟节点: -",
+                                  bootstyle="secondary")
+        self.sim_label.pack(side=RIGHT, padx=4)
 
         row = tb.Frame(editor)
         row.pack(fill=X)
@@ -159,6 +163,9 @@ class SendPage(tb.Frame):
                   command=self._pick_from_db).pack(side=LEFT, padx=2)
         tb.Button(row2, text="信号编辑…", bootstyle="info-outline",
                   command=self._pick_for_signal).pack(side=LEFT, padx=2)
+        self.direction_label = tb.Label(row2, text="方向: -",
+                                        bootstyle="secondary")
+        self.direction_label.pack(side=LEFT, padx=8)
 
         row3 = tb.Frame(editor)
         row3.pack(fill=X, pady=(8, 0))
@@ -307,6 +314,32 @@ class SendPage(tb.Frame):
                 text=f"E2E: {config.message_name} ({len(config.groups)} 组)")
         else:
             self.e2e_label.configure(text="E2E: 未配置")
+        direction = self._direction_for(name)
+        if direction:
+            self.direction_label.configure(
+                text=f"方向: {direction}  "
+                     f"({'发往 ADCU' if direction == 'TX' else '来自 ADCU'})")
+        else:
+            self.direction_label.configure(text="方向: -")
+        network_dbs = [db for db in self.owner.databases.databases
+                       if db.network]
+        if network_dbs:
+            nodes = sorted(network_dbs[0].simulated_nodes)
+            self.sim_label.configure(
+                text=f"模拟节点: {', '.join(nodes) if nodes else '-'}")
+        else:
+            self.sim_label.configure(text="模拟节点: raw / 无 ARXML")
+
+    def _direction_for(self, name: str) -> str:
+        if not name:
+            return ""
+        for db in self.owner.databases.databases:
+            info = db.message_by_name(name)
+            if info is not None:
+                if not db.network:
+                    return ""
+                return "TX" if db.message_is_tx(info) else "RX"
+        return ""
 
     def _load_e2e(self):
         paths = filedialog.askopenfilenames(
@@ -367,6 +400,7 @@ class SendPage(tb.Frame):
         entry = SendEntry(frame, period, name, message_name)
         iid = self.tree.insert("", END, values=self._values(entry))
         self.entries[iid] = entry
+        self._update_e2e_label()
         self.owner.mark_project_dirty()
 
     # ---------- 工程序列化 ----------
@@ -394,6 +428,7 @@ class SendPage(tb.Frame):
             kind += "+BRS"
         return (
             entry.name,
+            self._direction_for(entry.message_name) or "-",
             "运行中" if entry.running else "停止",
             CHN_NAMES.get(frame.chn, str(frame.chn)),
             frame.id_text(),

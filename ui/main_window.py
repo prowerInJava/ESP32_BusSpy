@@ -540,7 +540,7 @@ class MainWindow(tb.Window):
             if database.load_error:
                 label = f"{database.name}  [加载失败]"
             root = self.db_tree.insert("", END, iid=f"db::{database.path}",
-                                       text=label, open=False)
+                                       text=label, open=True)
             if database.load_error:
                 continue
             messages = self.db_tree.insert(root, END, text="报文", open=False)
