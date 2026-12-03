@@ -49,4 +49,13 @@ cd "$FW"
 if [ ! -f sdkconfig ]; then
     idf.py set-target "${IDF_TARGET:-esp32s3}"
 fi
+# A stale sdkconfig can keep the old 100 Hz tick even after
+# sdkconfig.defaults changes. At 100 Hz pdMS_TO_TICKS(1/2) becomes zero and
+# the CAN/cyclic tasks busy-spin, starving IDLE0 and tripping the task WDT.
+hz="$(sed -n 's/^CONFIG_FREERTOS_HZ=//p' sdkconfig 2>/dev/null | head -n1)"
+if [ -n "$hz" ] && [ "$hz" -lt 1000 ]; then
+    echo "ERROR: CONFIG_FREERTOS_HZ=$hz in firmware/sdkconfig is too low." >&2
+    echo "Run: rm firmware/sdkconfig && tools/build_firmware.sh" >&2
+    exit 1
+fi
 idf.py build "$@"

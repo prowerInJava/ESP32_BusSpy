@@ -230,7 +230,7 @@ static esp_err_t request_mode(uint8_t reqop)
         if (((con >> 21) & 0x7) == reqop) {
             return ESP_OK;
         }
-        vTaskDelay(pdMS_TO_TICKS(1));
+        vTaskDelay(1);
     }
     ESP_LOGE(TAG, "mode %u timeout, C1CON=0x%08lX", reqop,
              (unsigned long)con);
@@ -326,16 +326,18 @@ esp_err_t mcp2518fd_init(void)
         return err;
     }
 
-    const spi_device_interface_config_t device_config = {
-        .clock_speed_hz = MCP_SPI_CLOCK_HZ,
-        .mode = 0,
-        .spics_io_num = BOARD_CAN1_CS_GPIO,
-        .queue_size = 1,
-    };
-    err = spi_bus_add_device(MCP_SPI_HOST, &device_config, &s_spi);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "SPI device add failed: %s", esp_err_to_name(err));
-        return err;
+    if (s_spi == NULL) {
+        const spi_device_interface_config_t device_config = {
+            .clock_speed_hz = MCP_SPI_CLOCK_HZ,
+            .mode = 0,
+            .spics_io_num = BOARD_CAN1_CS_GPIO,
+            .queue_size = 1,
+        };
+        err = spi_bus_add_device(MCP_SPI_HOST, &device_config, &s_spi);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "SPI device add failed: %s", esp_err_to_name(err));
+            return err;
+        }
     }
 
     /* The controller may not be in Configuration mode after a warm reset. */
@@ -530,7 +532,7 @@ int8_t mcp2518fd_calibrate_tdc(void)
             if (mcp2518fd_send(&frame, pdMS_TO_TICKS(50)) == ESP_OK) {
                 ok++;
             }
-            vTaskDelay(pdMS_TO_TICKS(5));
+            vTaskDelay(1);
         }
         const uint32_t tec_after =
             (mcp2518fd_debug_trec() >> 8) & 0xFF;
@@ -632,7 +634,7 @@ esp_err_t mcp2518fd_send(const mcp2518fd_frame_t *frame, TickType_t timeout)
         if (status & (1u << 2)) { /* TXQEIF: queue empty */
             break;
         }
-        vTaskDelay(pdMS_TO_TICKS(1));
+        vTaskDelay(1);
     }
     if ((status & (1u << 2)) == 0) {
         return ESP_ERR_TIMEOUT;

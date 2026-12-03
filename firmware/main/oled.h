@@ -27,3 +27,6 @@ void oled_draw_text_right(const char *text, int right_x, int y);
 
 /* Push the whole framebuffer to the panel. */
 esp_err_t oled_flush(void);
+
+/* Set SSD1306 contrast (0x00..0x7F); used for the low-brightness sleep screen. */
+esp_err_t oled_set_contrast(uint8_t value);

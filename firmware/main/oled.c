@@ -183,6 +183,18 @@ esp_err_t oled_flush(void)
     return ESP_OK;
 }
 
+esp_err_t oled_set_contrast(uint8_t value)
+{
+    if (s_panel == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_err_t err = send_command(0x81);
+    if (err != ESP_OK) {
+        return err;
+    }
+    return send_command(value & 0x7F);
+}
+
 void oled_clear_buffer(void)
 {
     memset(s_framebuffer, 0, sizeof(s_framebuffer));

@@ -60,7 +60,7 @@ The GUI's **CAN-FD / TDC 配置** dialog defaults to `Off` and can run
 
 - RX sequence capability, 64-bit hardware RX timestamps, `rx_drop`, estimated
   bus load, p99 jitter, BUS_OFF/BUS_ON and RESET pass with the ZQWL peer.
-- 10 ms cyclic slot measured p99 jitter 27–52 µs with the 2 kHz FreeRTOS tick.
+- 10 ms cyclic slot measured p99 jitter about 915 µs with the 1 kHz FreeRTOS tick (ESP-IDF maximum).
 
 ## Verified 2026-12-02
 
@@ -81,6 +81,10 @@ The GUI's **CAN-FD / TDC 配置** dialog defaults to `Off` and can run
   long-run timing validation is still pending. E2E and filters are not implemented yet; RX batching is implemented.
 - STAT bus load is an estimate from frame bit times, not a hardware
   measurement; the GUI labels it as estimated.
+- `CONFIG_FREERTOS_HZ` must stay >= 1000. At 100 Hz, `pdMS_TO_TICKS(1/2)`
+  becomes zero and the CAN/cyclic tasks busy-spin, tripping the task watchdog.
+  `tools/build_firmware.sh` now rejects a stale low tick; critical short sleeps
+  also use `vTaskDelay(1)` as a hard minimum.
 - TDC auto/manual values are hardware/harness-specific; re-calibrate for
   5/8 Mbit/s or long harnesses.
 
