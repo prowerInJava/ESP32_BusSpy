@@ -13,6 +13,7 @@ ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / 
 - 固件：[`docs/FIRMWARE_CODE_GUIDE_CN.md`](docs/FIRMWARE_CODE_GUIDE_CN.md)
 - 上位机：[`docs/HOST_CODE_GUIDE_CN.md`](docs/HOST_CODE_GUIDE_CN.md)
 - 测试报告：[`docs/TEST_REPORT.md`](docs/TEST_REPORT.md)
+- 2026-12-03 信号/E2E UI 测试：[`docs/TEST_REPORT_2026-12-03.md`](docs/TEST_REPORT_2026-12-03.md)
 - 手工用例表：[`docs/MANUAL_TEST_CASES.md`](docs/MANUAL_TEST_CASES.md)
 
 ## 当前状态
@@ -22,13 +23,27 @@ ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / 
 | 上位机（GUI + CLI） | ✅ 可用，Windows / Linux 双平台实测通过 |
 | BSTP 协议 / 传输层 / 数据库 | ✅ 可用，自测全绿 |
 | 模拟设备 | ✅ 可用，**无硬件也能完整演示** |
-| 信号收发 / E2E | ✅ 发送页支持按 DBC/ARXML 报文编辑信号、编码为原始帧；E2E 生成类解析、G/P1/P4/P11 CRC 算法、TX Protect/RX Check 面板已接入；E40 的 G 组可从 `*.py` 生成类导入 |
+| 信号收发 / E2E | ✅ 发送页支持按 DBC/ARXML 报文编辑信号、编码为原始帧；E2E 从 ARXML `END-TO-END-PROTECTION-SET` 自动解析，G 组可直接生效，G/P1/P4/P11 CRC、TX Protect/RX Check 已接入；旧 `.py` 生成类仅作兼容导入 |
 | ESP32 固件 | 🧪 产品固件 `firmware/`：MCP2518FD 500k/2M FD、BSTP over UART0/原生 USB CDC、TDC 配置与扫参、固件本地周期发送、64 位硬件 RX 时间戳、BUS OFF/复位、p99 抖动、估算总线负载、MCP 掉电检测/Host Down 停止周期发送已实现；RX 批量打包、通道数据库和协议边界校验已实现。`demo/` 保留 OLED / Wi-Fi / BLE 验证固件 |
 | Linux 工作站（构建/烧录） | ✅ ESP-IDF v6.1.1（`~/esp/esp-idf`），代码经 `tools/sync_linux.py` 同步，见 [`docs/LINUX_WORKSTATION.md`](docs/LINUX_WORKSTATION.md)；从零安装见 [`docs/ESP_IDF_SETUP.md`](docs/ESP_IDF_SETUP.md) |
 | 能力基线（对齐同星 CAN-FD） | 📋 [`docs/TOSUN_PARITY.md`](docs/TOSUN_PARITY.md)，含 IniMap 反编译结论与分阶段验收 |
 | P0 测试计划（单路 CAN-FD） | 📋 [`docs/P0_TEST_PLAN.md`](docs/P0_TEST_PLAN.md)，内部回环 / ZQWL 对端 / 5–8 Mbps 分级；对端工具 `tools/zqwl_peer.py` |
 
 版本号暂不启用，界面与 CLI 一律显示「开发版」。启用后上位机与固件**分开管理**。
+
+## 信号收发 / E2E 快速流程
+
+1. 加载 ARXML/DBC，在数据库对话框选择逻辑通道和要模拟的节点；
+2. `信号` 页会自动加载当前通道的 RX 信号，显示物理值、更新次数和 E2E 状态；
+3. `发送` 页选择 `ARXML 通道`，物理通道自动锁定为 **CAN-FD 1**；
+4. 点 `从数据库选…` 选择报文，再点 `信号编辑…` 修改信号物理值；
+5. ARXML 的 `END-TO-END-PROTECTION-SET` 会自动解析为 E2E 组；
+   旧 E40 `*.py` 生成类仅作为兼容数据源保留；
+6. E2E 帧周期发送时由上位机按帧更新 counter/CRC；非 E2E 帧仍由固件
+   `CYC_SET` 调度。
+
+注意：当前只有一路物理 CAN-FD；ARXML 的 ZCU/Chassis/Safety 等逻辑通道
+都映射到 CAN-FD 1。
 
 ## 快速开始（不需要任何硬件）
 

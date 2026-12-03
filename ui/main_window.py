@@ -521,7 +521,15 @@ class MainWindow(tb.Window):
         self._reload_db_tree()
         self.mark_project_dirty()
 
+    def _sync_e2e_configs(self):
+        configs = {}
+        for database in self.databases.databases:
+            configs.update(getattr(database, "e2e_configs", {}) or {})
+        self.e2e_configs.clear()
+        self.e2e_configs.update(configs)
+
     def _reload_db_tree(self):
+        self._sync_e2e_configs()
         self.db_tree.delete(*self.db_tree.get_children())
         for database in self.databases.databases:
             label = f"{database.name}  ({len(database.messages)})"

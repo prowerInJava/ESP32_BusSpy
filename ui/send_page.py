@@ -114,7 +114,8 @@ class SendPage(tb.Frame):
         self.ds_channel_box.pack(side=LEFT, padx=(4, 12))
         self.ds_channel_box.bind("<<ComboboxSelected>>",
                                  lambda _e: self._select_arxml_channel())
-        tb.Button(ds_row, text="加载 E2E 配置…", bootstyle="warning-outline",
+        tb.Button(ds_row, text="导入旧 E2E 类文件…（可选）",
+                  bootstyle="warning-outline",
                   command=self._load_e2e).pack(side=LEFT, padx=2)
         self.e2e_label = tb.Label(ds_row, text="E2E: 未加载",
                                   bootstyle="secondary")
@@ -309,7 +310,7 @@ class SendPage(tb.Frame):
 
     def _load_e2e(self):
         paths = filedialog.askopenfilenames(
-            title="选择 E40 E2E 生成类文件（可多选）",
+            title="选择旧版 E40 E2E 生成类文件（可选，ARXML 已自动解析）",
             filetypes=[("Python generated class", "*.py"),
                        ("All files", "*.*")])
         if not paths:

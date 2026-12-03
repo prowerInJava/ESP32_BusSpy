@@ -88,7 +88,9 @@ The GUI's **CAN-FD / TDC 配置** dialog defaults to `Off` and can run
 - Only 500k/2M/80% is accepted by CFG_SET; other rates return status=1.
 - The firmware-local cyclic TX engine (`CYC_SET`) is implemented and has a
   bench-tested 10 ms case; p99 jitter is now measured and reported, but
-  long-run timing validation is still pending. E2E and filters are not implemented yet; RX batching is implemented.
+  long-run timing validation is still pending. Firmware-side pre-TX E2E and
+  filters are not implemented yet; host-side E2E TX Protect/RX Check is
+  available for signal frames. RX batching is implemented.
 - STAT bus load is an estimate from frame bit times, not a hardware
   measurement; the GUI labels it as estimated.
 - Losing only the ATA6560 5 V rail while the MCP2518FD SPI side stays alive

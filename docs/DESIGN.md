@@ -1102,7 +1102,7 @@ SD 需要多播 `224.244.224.245:30490`（lwIP 的 IGMP 支持，W5500 可用）
 
 ### 固件（P 阶段；主功能待做）
 
-已创建一个独立的 OLED / Wi-Fi 配网 / BLE 状态 demo（`demo/fireware/`），同时控制板载 `RGB@IO48` WS2812；它尚不包含 BSTP 或总线功能。产品固件工程位于 `firmware/`，已实现 MCP2518FD 500k/2M FD 驱动、BSTP over UART0 + 原生 USB CDC、TDC 配置/扫参、周期引擎和 OLED 状态页；E2E 尚未实现。以下 P 阶段是产品固件工作，不包含 demo 功能：
+已创建一个独立的 OLED / Wi-Fi 配网 / BLE 状态 demo（`demo/fireware/`），同时控制板载 `RGB@IO48` WS2812；它尚不包含 BSTP 或总线功能。产品固件工程位于 `firmware/`，已实现 MCP2518FD 500k/2M FD 驱动、BSTP over UART0 + 原生 USB CDC、TDC 配置/扫参、周期引擎和 OLED 状态页；固件侧 pre-TX E2E 尚未实现，但上位机已支持 ARXML E2E 的 TX Protect / RX Check。以下 P 阶段是产品固件工作，不包含 demo 功能：
 
 | 阶段 | 内容 | 验收判据 |
 |---|---|---|

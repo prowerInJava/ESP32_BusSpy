@@ -136,11 +136,11 @@
 
 | # | TOSUN 能力 | 证据 | ESP32/BSTP 现状 | 目标 |
 |---|---|---|---|---|
-| G1 | 旧式 PROFILE_G（CRC 字节起点 + RC 模 15 递增 + DataID） | IniMap `transmit_can_e2e_impl`、`applySignalGroupE2E`、`write_signal_bits` | 🟡 设计有，未实现 | P4，与 IniMap 位级一致 |
+| G1 | 旧式 PROFILE_G（CRC 字节起点 + RC 模 15 递增 + DataID） | IniMap `transmit_can_e2e_impl`、`applySignalGroupE2E`、`write_signal_bits` | 🟡 上位机已实现 TX Protect / RX Check；固件 pre-TX 未实现 | P4，与 IniMap 位级一致 |
 | G2 | 标准 Profile 1/2/4/5/6/7/11/22 | `config/IniMap` 符号 `E2E_P01…E2E_P22Protect/Check`；`loadE2EGroups`/`applyStandardE2E` | ❌ | P4，上位机或固件实现 |
 | G3 | E2E 故障注入（`Fault=crc/counter`、旧式 CRC=0xFF、RC=0x0F） | `loadE2EGroups` 的 `Fault` 键；`protectWithCounter(15)`；CRC 区写 0xFF；`updateStandardFaultRequests` | ❌ | `CTRL/E2E_FAULT` + 同样语义 |
 | G4 | 每 30 组 / 每组 64 信号上限（旧式 G） | `get_ini_config.py`、`E2EGroupCount must be 0..30` | — | 文档化；固件按 32/64 规划 |
-| G5 | pre-TX 每次发送重算 CRC/RC | `transmit_can_e2e_impl` 在 `tscan_transmit_canfd_async` 前调用 `applyStandardE2E` | ❌ | P4 |
+| G5 | pre-TX 每次发送重算 CRC/RC | `transmit_can_e2e_impl` 在 `tscan_transmit_canfd_async` 前调用 `applyStandardE2E` | 🟡 上位机 E2E 帧由主机线程每帧重算；固件 pre-TX 未实现 | P4 |
 | G6 | DBC 信号编解码、RBS | `TSDB`、`TMasterDevice` | ✅ 上位机 cantools | 已对齐 |
 | G7 | E2E 接收校验（Check） | `xbus::E2EProfileProcessor::check` 两个调用点；错误串 `E2E Check failed: ` | ❌ | P4，固件校验或上位机校验 |
 
