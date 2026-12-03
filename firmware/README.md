@@ -67,7 +67,7 @@ The GUI's **CAN-FD / TDC 配置** dialog defaults to `Off` and can run
 
 - RX sequence capability, 64-bit hardware RX timestamps, `rx_drop`, estimated
   bus load, p99 jitter, BUS_OFF/BUS_ON and RESET pass with the ZQWL peer.
-- 10 ms cyclic slot measured p99 jitter about 915 µs with the 1 kHz FreeRTOS tick (ESP-IDF maximum).
+- 10 ms cyclic slot measured p99 jitter 14–35 µs using a 2 ms pre-deadline busy wait on top of the 1 kHz FreeRTOS tick.
 
 ## Verified 2026-12-02
 

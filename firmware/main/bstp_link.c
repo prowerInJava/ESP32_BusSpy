@@ -531,10 +531,48 @@ static void bus_health_task(void *arg)
 static void cyc_task(void *arg)
 {
     (void)arg;
+    /* FreeRTOS ticks are 1 ms, too coarse for a <500 us p99 target. Sleep
+     * until shortly before the earliest deadline, then spin on the 64-bit
+     * microsecond timer for the last couple of milliseconds. The lock is
+     * released while sleeping, so CYC_SET can update slots concurrently. */
+    const int64_t pre_spin_us = 2000;
     while (true) {
-        const int64_t now = esp_timer_get_time();
+        int64_t earliest = INT64_MAX;
         if (s_cyc_lock != NULL &&
             xSemaphoreTake(s_cyc_lock, pdMS_TO_TICKS(5)) == pdTRUE) {
+            for (int i = 0; i < MAX_CYC_SLOTS; i++) {
+                const cyc_slot_t *slot = &s_cyc[i];
+                if (slot->used && slot->period_us != 0 &&
+                    slot->next_due_us < earliest) {
+                    earliest = slot->next_due_us;
+                }
+            }
+            xSemaphoreGive(s_cyc_lock);
+        }
+        if (earliest == INT64_MAX) {
+            vTaskDelay(pdMS_TO_TICKS(5));
+            continue;
+        }
+
+        int64_t now = esp_timer_get_time();
+        if (now + pre_spin_us < earliest) {
+            int64_t sleep_us = earliest - now - pre_spin_us;
+            /* Cap the nap so a newly created slot is noticed quickly. */
+            if (sleep_us > 2000) sleep_us = 2000;
+            const uint32_t sleep_ms =
+                (uint32_t)((sleep_us + 999) / 1000);
+            TickType_t ticks = pdMS_TO_TICKS(sleep_ms);
+            vTaskDelay(ticks > 0 ? ticks : 1);
+            continue;
+        }
+
+        while (esp_timer_get_time() < earliest) {
+            /* Short busy wait: the 1 ms tick cannot hit sub-500 us. */
+        }
+
+        if (s_cyc_lock != NULL &&
+            xSemaphoreTake(s_cyc_lock, pdMS_TO_TICKS(5)) == pdTRUE) {
+            now = esp_timer_get_time();
             for (int i = 0; i < MAX_CYC_SLOTS; i++) {
                 cyc_slot_t *slot = &s_cyc[i];
                 if (!slot->used || slot->period_us == 0 ||
@@ -567,7 +605,6 @@ static void cyc_task(void *arg)
             }
             xSemaphoreGive(s_cyc_lock);
         }
-        vTaskDelay(1);
     }
 }
 
