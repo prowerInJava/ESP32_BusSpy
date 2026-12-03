@@ -44,6 +44,7 @@ esp_err_t mcp2518fd_set_internal_loopback(void);
  * Offline enters Configuration mode and aborts the pending TXQ object. */
 esp_err_t mcp2518fd_set_offline(void);
 bool mcp2518fd_is_offline(void);
+bool mcp2518fd_is_ready(void);
 
 /* Full controller reset: reset registers, reapply timing/FIFO/TDC, Normal FD. */
 esp_err_t mcp2518fd_reset(void);

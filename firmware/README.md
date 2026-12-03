@@ -25,6 +25,10 @@ Product firmware (P0/P1 bring-up, no automatic test traffic):
 - receives CAN frames in a FreeRTOS task, with per-object hardware RX
   timestamps extended to 64-bit microseconds;
 - supports controller offline/online and a full reset from the host;
+- retries MCP init/Normal mode for 30 s when the 5 V rail is late, then dims
+  the OLED and deep-sleeps; reset or BOOT wakes it;
+- monitors SPI health at runtime and reinitializes the controller if it
+  disappears, reporting `DEVICE MISSING` in STAT while unavailable;
 - does **not** send periodic test frames; all traffic comes from the host.
 
 The host can use either the CH343P UART (`/dev/ttyACM1`, 115200) or the
@@ -81,6 +85,10 @@ The GUI's **CAN-FD / TDC 配置** dialog defaults to `Off` and can run
   long-run timing validation is still pending. E2E and filters are not implemented yet; RX batching is implemented.
 - STAT bus load is an estimate from frame bit times, not a hardware
   measurement; the GUI labels it as estimated.
+- Losing only the ATA6560 5 V rail while the MCP2518FD SPI side stays alive
+  cannot be detected until a TX attempt raises TEC/REC or a bus error; there is
+  no 5 V sense GPIO on the current prototype. Losing the controller/SPI supply
+  is detected after three failed SPI transactions.
 - `CONFIG_FREERTOS_HZ` must stay >= 1000. At 100 Hz, `pdMS_TO_TICKS(1/2)`
   becomes zero and the CAN/cyclic tasks busy-spin, tripping the task watchdog.
   `tools/build_firmware.sh` now rejects a stale low tick; critical short sleeps

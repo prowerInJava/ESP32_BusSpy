@@ -225,13 +225,20 @@ class SerialTransport(Transport):
             return False
 
     def recv(self, timeout: float = 0.2) -> List[Packet]:
-        if not self._ser:
+        ser = self._ser
+        if ser is None or not getattr(ser, "is_open", False):
             return []
         try:
-            self._ser.timeout = timeout
-            chunk = self._ser.read(4096)
+            # A disconnect can race this call; keep the handle local and use a
+            # concrete default instead of passing None into pyserial.
+            ser.timeout = 0.2 if timeout is None else timeout
+            chunk = ser.read(4096)
         except Exception as error:
-            logger.warning("串口读取失败: %s", error)
+            # A closed/cable-pulled port is an expected disconnect, not a
+            # useful "NoneType object..." traceback in the UI log.
+            if not getattr(ser, "is_open", False) or self._ser is None:
+                return []
+            logger.warning("串口读取失败（%s）：%s", type(error).__name__, error)
             return []
         if chunk:
             self._buf.extend(chunk)

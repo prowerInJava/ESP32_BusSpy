@@ -112,8 +112,9 @@ class ErrState:
     WARN = 1
     PASSIVE = 2
     BUSOFF = 3
+    DEVICE_MISSING = 4
 
-    NAMES = ("ACTIVE", "WARN", "PASSIVE", "BUSOFF")
+    NAMES = ("ACTIVE", "WARN", "PASSIVE", "BUSOFF", "DEVICE MISSING")
 
     @classmethod
     def name(cls, value):
