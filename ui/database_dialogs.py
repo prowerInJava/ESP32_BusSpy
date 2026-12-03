@@ -15,6 +15,21 @@ import ttkbootstrap as tb
 from BusSpyTool.core.database import CanDatabase
 
 
+def _center_on_parent(window, parent) -> None:
+    """Place a modal on the parent's monitor, not blindly on screen 1."""
+    try:
+        window.update_idletasks()
+        width = max(1, window.winfo_reqwidth())
+        height = max(1, window.winfo_reqheight())
+        px = parent.winfo_rootx() + parent.winfo_width() // 2
+        py = parent.winfo_rooty() + parent.winfo_height() // 2
+        x = px - width // 2
+        y = py - height // 2
+        window.geometry(f"{width}x{height}+{x}+{y}")
+    except Exception:
+        pass
+
+
 class _LoadProgressDialog(tb.Toplevel):
     """Indeterminate progress while cantools/ARXML parsing runs off the UI thread."""
 
@@ -37,6 +52,7 @@ class _LoadProgressDialog(tb.Toplevel):
         self._bar = tb.Progressbar(body, mode="indeterminate", length=360)
         self._bar.pack(fill=X)
         self._bar.start(12)
+        _center_on_parent(self, parent)
 
         self._thread = threading.Thread(target=self._work, daemon=True)
         self._thread.start()
@@ -124,10 +140,7 @@ class NetworkDialog(tb.Toplevel):
                   command=self._accept).pack(side=RIGHT, padx=(0, 6))
 
         self._render_nodes()
-        self.update_idletasks()
-        self.geometry("+%d+%d" % (
-            max(0, parent.winfo_rootx() + 80),
-            max(0, parent.winfo_rooty() + 80)))
+        _center_on_parent(self, parent)
 
     def _selected_nodes(self) -> list:
         return [self._nodes[i] for i in self.listbox.curselection()]

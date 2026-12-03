@@ -43,7 +43,7 @@ from BusSpyTool.ui.database_dialogs import (
 )
 from BusSpyTool.ui.eth_page import EthPage
 from BusSpyTool.ui.graph_page import GraphPage
-from BusSpyTool.ui.log_page import LogPage
+from BusSpyTool.ui.log_page import LogDock, LogPage
 from BusSpyTool.ui.send_page import SendPage
 from BusSpyTool.ui.signal_page import SignalPage
 from BusSpyTool.ui.stat_page import StatPage
@@ -231,6 +231,8 @@ class MainWindow(tb.Window):
             self._pages[key] = page
         body.add(right, weight=4)
 
+        self.log_dock = LogDock(self, self)
+        self.log_dock.pack(fill=X, padx=8, pady=(0, 2))
         self._build_statusbar()
 
     def _build_menubar(self):
@@ -241,6 +243,8 @@ class MainWindow(tb.Window):
         file_menu = self._add_menu(bar, "文件")
         file_menu.add_command(label="新建工程", command=self._new_project)
         file_menu.add_command(label="打开工程…", command=self._open_project)
+        self._last_project_item = file_menu.add_command(
+            label="打开上次工程", command=self._open_last_project)
         file_menu.add_command(label="保存工程", command=self._save_project)
         file_menu.add_command(label="工程另存为…", command=self._save_project_as)
         file_menu.add_separator()
@@ -354,7 +358,14 @@ class MainWindow(tb.Window):
         self.db_tree.configure(yscrollcommand=vsb.set)
         vsb.pack(side=RIGHT, fill=Y)
         self.db_tree.pack(side=LEFT, fill=BOTH, expand=True)
+        self.db_tree.tag_configure("simulated", background="#c8e6c9",
+                                   foreground="#1b5e20")
+        self.db_tree.tag_configure("node", foreground="#2c3e50")
         self.db_tree.bind("<Double-1>", self._on_db_tree_double)
+        self.db_tree.bind("<Motion>", self._show_db_tooltip)
+        self.db_tree.bind("<Leave>", lambda _e: self._hide_db_tooltip())
+        self._db_tooltips = {}
+        self._db_tooltip = None
 
     def _build_statusbar(self):
         bar = tb.Frame(self, padding=(10, 4))
@@ -532,17 +543,45 @@ class MainWindow(tb.Window):
         self._sync_e2e_configs()
         self.db_tree.delete(*self.db_tree.get_children())
         for database in self.databases.databases:
-            label = f"{database.name}  ({len(database.messages)})"
+            short_name = database.name
+            if len(short_name) > 30:
+                short_name = short_name[:27] + "..."
+            if database.load_error:
+                label = f"[加载失败] {short_name}"
+            elif database.network:
+                roles = ",".join(sorted(database.simulated_nodes)) or "-"
+                label = (f"{database.active_channel} | 模拟 {roles} | "
+                         f"{short_name} ({len(database.messages)})")
+            else:
+                label = f"{short_name} ({len(database.messages)})"
+            full_label = database.name
             if database.network:
                 roles = ",".join(sorted(database.simulated_nodes)) or "-"
-                label = (f"{database.name}  [{database.active_channel}]  "
-                         f"模拟 {roles}  ({len(database.messages)})")
-            if database.load_error:
-                label = f"{database.name}  [加载失败]"
+                full_label = (f"{database.active_channel} | 模拟 {roles}" +
+                              chr(10) + database.name)
             root = self.db_tree.insert("", END, iid=f"db::{database.path}",
                                        text=label, open=True)
+            self._db_tooltips[root] = full_label
             if database.load_error:
                 continue
+            if database.network:
+                nodes_root = self.db_tree.insert(
+                    root, END, text=f"节点 ({len(database.network.nodes)})",
+                    open=True)
+                for node in database.network.nodes:
+                    selected = node in database.simulated_nodes
+                    channel_infos = [info for info in
+                                     database.all_channel_messages
+                                     if info.channel == database.active_channel]
+                    tx = sum(1 for info in channel_infos
+                             if database.message_is_tx(info, [node]))
+                    rx = len(channel_infos) - tx
+                    marker = "●" if selected else "○"
+                    self.db_tree.insert(
+                        nodes_root, END,
+                        iid=f"node::{database.path}::{node}",
+                        text=f"{marker} {node:<12} TX {tx:3d} / RX {rx:3d}",
+                        tags=("simulated",) if selected else ("node",))
             messages = self.db_tree.insert(root, END, text="报文", open=False)
             # 只挂前 500 条，几万条报文全挂进 Treeview 会卡住界面
             for info in database.messages[:500]:
@@ -558,18 +597,65 @@ class MainWindow(tb.Window):
             if len(database.messages) > 500:
                 self.db_tree.insert(messages, END,
                                     text=f"…另有 {len(database.messages) - 500} 条")
-            nodes = self.db_tree.insert(root, END, text="节点", open=False)
-            for name in database.nodes:
-                suffix = "  ← 模拟" if name in database.simulated_nodes else ""
-                self.db_tree.insert(nodes, END, text=f"{name}{suffix}")
-
         count = self.databases.message_count
         self.status_db.configure(
             text=f"{len(self.databases)} 个数据库 / {count} 条报文"
             if count else "无数据库")
 
+    def _show_db_tooltip(self, event):
+        iid = self.db_tree.identify_row(event.y)
+        text = self._db_tooltips.get(iid)
+        if not text:
+            self._hide_db_tooltip()
+            return
+        if (self._db_tooltip is not None and
+                getattr(self._db_tooltip, "_text", None) == text):
+            self._db_tooltip.geometry(f"+{event.x_root + 14}+{event.y_root + 12}")
+            return
+        self._hide_db_tooltip()
+        try:
+            tip = tk.Toplevel(self)
+            tip.overrideredirect(True)
+            tip.attributes("-topmost", True)
+            label = tk.Label(tip, text=text, justify="left", anchor="w",
+                             background="#ffffe0", relief="solid", borderwidth=1,
+                             padx=6, pady=3)
+            label.pack()
+            tip.geometry(f"+{event.x_root + 14}+{event.y_root + 12}")
+            tip._text = text
+            self._db_tooltip = tip
+        except tk.TclError:
+            self._db_tooltip = None
+
+    def _hide_db_tooltip(self):
+        if self._db_tooltip is not None:
+            try:
+                self._db_tooltip.destroy()
+            except tk.TclError:
+                pass
+            self._db_tooltip = None
+
     def _on_db_tree_double(self, event):
         iid = self.db_tree.identify_row(event.y)
+        if iid and iid.startswith("node::"):
+            _prefix, path, node = iid.split("::", 2)
+            database = next((db for db in self.databases.databases
+                             if db.path == path), None)
+            if database is None or not database.network:
+                return
+            selected = set(database.simulated_nodes)
+            if node in selected and len(selected) > 1:
+                selected.remove(node)
+                action = "取消模拟"
+            else:
+                selected.add(node)
+                action = "模拟"
+            database.set_selection(database.active_channel, selected)
+            logger.info("%s节点: %s；当前模拟 %s", action, node,
+                        ", ".join(sorted(selected)))
+            self._reload_db_tree()
+            self.mark_project_dirty()
+            return
         if not iid or not iid.startswith("db::"):
             return
         path = iid[4:]
@@ -595,11 +681,14 @@ class MainWindow(tb.Window):
         return channels
 
     def set_arxml_channel(self, channel: str):
+        old = self.current_arxml_channel()
         for database in self.databases.databases:
             if database.network and channel in database.channels:
                 database.set_selection(channel, database.simulated_nodes)
         self._reload_db_tree()
         self.mark_project_dirty()
+        if old != channel:
+            logger.info("切换 ARXML 通道: %s -> %s", old or "-", channel)
 
     def current_arxml_channel(self):
         for database in self.databases.databases:
@@ -828,6 +917,7 @@ class MainWindow(tb.Window):
                     page.refresh()
             if keys[current] != "log":
                 self._pages["log"].refresh()
+            self.log_dock.refresh()
             self._refresh_status()
         except Exception as error:
             logger.debug("UI tick 异常: %s", error)
@@ -1023,11 +1113,30 @@ class MainWindow(tb.Window):
         self.disconnect()
         self.destroy()
 
-    def open_project_on_start(self, path=None):
-        """启动时加载工程：命令行给的优先，否则用上次打开的那个。"""
-        if path is None:
-            path = self.settings.get("last_project")
+    def _open_last_project(self):
+        path = self.settings.get("last_project")
         if not path or not os.path.isfile(path):
+            messagebox.showinfo("上次工程", "没有可用的上次工程快照")
+            return
+        self._open_project(path)
+
+    def open_project_on_start(self, path=None):
+        """Only load a project when the user explicitly supplied/opened one.
+
+        The previous project path is kept in settings as a snapshot and offered
+        through 文件 → 打开上次工程; startup itself does not load 175 MB ARXML
+        or change channels/nodes behind the user's back.
+        """
+        if path is None:
+            last = self.settings.get("last_project")
+            if last and os.path.isfile(last):
+                name = os.path.basename(last)
+                try:
+                    self._last_project_item.configure(
+                        label=f"打开上次工程（{name}）")
+                except tk.TclError:
+                    pass
+                logger.info("上次工程可用：%s（文件 → 打开上次工程）", last)
             return
         try:
             self._apply_project(Project.load(path))
