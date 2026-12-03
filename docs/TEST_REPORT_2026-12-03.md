@@ -134,3 +134,57 @@ END-TO-END-PROTECTION-SET
   - 10 ms 周期 p99：14–35 µs；
   - 30 s 连续运行 p99：11 µs，`cyc_miss=0`；
   - Host Down 后 3 s 宽限期结束，周期槽清零，TX 停止增长。
+
+## 7. Windows app + ESP32 + Linux USBCANFD 双端循环长测
+
+### 7.1 环境与拓扑
+
+| 项 | 配置 |
+|---|---|
+| 发送端 | Windows App + ESP32-S3 + MCP2518FD，USB CDC `COM7` |
+| 对端 | Linux USBCANFD/ZQWL，`/dev/ttyACM0` |
+| CAN-FD | 500 kbit/s / 2 Mbit/s，ISO CAN-FD |
+| ARXML 通道 | `ChassisCANFD1` |
+| 模拟节点 | `BCM` |
+| App TX 帧 | `BcmChasCANFD1Fr02`，ID `0x61`，3 个 E2E 组 |
+| 对端 TX 帧 | `AsdmChassisCANFD1SecuredFrame01`，ID `0x56`，1 个 E2E 组 |
+| 周期 | 20 ms |
+| 时长 | Linux 对端 100 s；Windows App 60 s |
+
+运行入口：
+
+```bash
+# Linux USBCANFD
+python3 -m BusSpyTool.tools.linux_e2e_peer   --port /dev/ttyACM0 --arxml /tmp/busspy_test.arxml   --channel ChassisCANFD1 --node BCM --period-ms 20   --duration 100 --report /tmp/linux_e2e_peer.json
+
+# Windows App + ESP32
+python -m BusSpyTool.tools.windows_e2e_test   --project D:\code_hub\ESP32_BusSpy	est_windows.bsp   --port COM7 --duration 60
+```
+
+### 7.2 结果
+
+| 指标 | Windows App/ESP32 | Linux USBCANFD |
+|---|---:|---:|
+| 周期发送帧数 | 1,983 | 4,990 |
+| 接收帧数 | 1,013（聚合窗口检查） | 1,940 |
+| E2E CRC 通过 | 1,013 | 1,940 |
+| E2E CRC 失败 | 0 | 0 |
+| 计数器跳变 | 956（聚合窗口采样，非逐帧） | 2 |
+| 发送信号变化 | `isWhlDirRotlFrntLe_0`：1/2/3 循环 | `isAsyPinionAgReqSafe...`：0..4,990 |
+| 接收解码变化 | 对端信号值 2,280 → 2,336 | App 信号值保持 0（用于判断帧有效性） |
+| 错误 | 0 | 0 |
+
+结论：
+
+- 两端都在持续发送循环报文；
+- Linux 对端逐帧校验 Windows App 发出的 1,940 帧，**CRC 全部通过**；
+- Windows App 检查 Linux 对端发出的 1,013 个聚合窗口，**CRC 全部通过**；
+- 循环期间修改了信号值：Windows 信号值按 1/2/3 循环，Linux 信号值递增；
+- Linux 侧计数器出现 2 次跳变，CRC 仍全部正确，属于丢帧/采样窗口导致，不是 CRC 错误；
+- Windows 侧的 `counter_jumps` 是 App 用聚合表“最后一帧”计算，不是逐帧计数，不能作为链路丢帧指标。
+
+### 7.3 说明
+
+- 本次是 60/100 秒长测，不是 1 小时长稳；1 小时仍待补。
+- E2E 帧的周期发送由 Windows App 的主机线程驱动，因此 App 发送速率约 33 帧/s，不是固件 `CYC_SET` 的精确 20 ms 硬件周期；非 E2E 帧仍走固件周期引擎。
+- Linux 对端帧级校验是本次 E2E 通过性的主要依据。
