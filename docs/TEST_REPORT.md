@@ -168,6 +168,26 @@ p99 jitter = 42 µs, cyc_miss=0
 长稳仍需台架对端按对应速率实测。raw timing、Listen-Only/Restricted、
 终端电阻控制尚未实现。
 
+### 0.7 UART0 文本命令（2026-12-04）
+
+- `help`：列出基础命令；
+- `stat`：输出版本、状态、计数器、周期槽、TEC/REC、时钟同步和 CLKO；
+- `reset`：重启 ESP32。
+
+实测输出：
+
+```text
+BusSpy 0.1.0
+state=READY host=DOWN
+rx=0 tx=0 fail=0
+cyc_slots=0 cyc_miss=0 p99=0 us
+TEC=0 REC=0
+clock_valid=1 offset=-186052 us drift=31 ppm clko=3994655 Hz
+```
+
+BSTP 二进制协议与文本命令共用 UART0；二进制帧仍按 `BSTP` magic 解析。
+TDC 仍由 GUI/`CFG_SET` 配置，`tdc off` 不是串口命令。
+
 ## 1. 本轮完成的功能
 
 | 功能 | 状态 |
