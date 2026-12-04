@@ -23,7 +23,7 @@ python3 -m BusSpyTool.tools.ui_dbc_test \
 | 2 | 报文数量 = 159 | PASS |
 | 3 | 信号数量 = 4,150 | PASS |
 | 4 | native 后端 | PASS |
-| 5 | Trace 有聚合报文 | PASS，20 个聚合 |
+| 5 | Trace 有聚合报文 | PASS，18 个聚合 |
 | 6 | 信号页添加 40 个信号 | PASS |
 | 7 | 选择 TX 报文 | PASS，`AdcuZCUCANFD1Fr02` |
 | 8 | 原生编码 | PASS，64 字节 |
@@ -37,11 +37,15 @@ RESULT 9/9 passed
 
 ### 截图
 
-- `docs/images/test-2026-12-04-dbc/01_trace.png`
-- `docs/images/test-2026-12-04-dbc/02_signals.png`
-- `docs/images/test-2026-12-04-dbc/03_send.png`
-- `docs/images/test-2026-12-04-dbc/04_signal_editor.png`
-- `docs/images/test-2026-12-04-dbc/05_dbc_tree.png`
+![Trace](images/test-2026-12-04-dbc-real/01_trace.png)
+
+![信号页](images/test-2026-12-04-dbc-real/02_signals.png)
+
+![发送页](images/test-2026-12-04-dbc-real/03_send.png)
+
+![信号编辑](images/test-2026-12-04-dbc-real/04_signal_editor.png)
+
+![DBC 节点与报文](images/test-2026-12-04-dbc-real/05_dbc_tree.png)
 
 ## 2. CLI 测试
 
@@ -102,7 +106,7 @@ python3 -m BusSpyTool.cli cyc \
 - native DBC 元数据、编码、解码与 cantools 差分 0 mismatch；
 - UI Trace、信号页、发送页和信号编辑窗口均可用；
 - CLI `ports`、`stat`、`monitor`、`send`、`cyc`、DBC 差分均可运行；
-- 本次 DBC 测试使用 mock 设备产生帧流，没有占用真实串口；
+- 本次 DBC 测试使用真实 ESP32 + USBCANFD；界面截图来自真实总线；
 - ARXML 测试作为下一步单独执行。
 
 ## 4. 说明

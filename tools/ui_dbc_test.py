@@ -51,6 +51,8 @@ def main(argv=None):
     parser.add_argument("--signals", type=int, default=40)
     parser.add_argument("--keep", action="store_true",
                         help="leave the window open for manual inspection")
+    parser.add_argument("--usb",
+                        help="use a real ESP32 port instead of the mock device")
     args = parser.parse_args(argv)
 
     from BusSpyTool.ui.main_window import MainWindow, CONN_MOCK
@@ -73,20 +75,37 @@ def main(argv=None):
           str(sum(len(m.signals) for m in db.messages)))
     check("DBC native 后端", db._backend == "native", db._backend)
 
-    # Feed DB-defined traffic through the mock device.
-    device = MockDevice(frame_rate=400)
-    device.load_traffic(db.messages, limit=80)
-    device.add_listener(window.buffer.extend)
-    for callback in window._frame_listeners:
-        device.add_listener(callback)
-    device.connect()
-    window.device = device
-    window.conn_mode.set(CONN_MOCK)
-    window._on_conn_mode()
-    window.connect_btn.configure(state="disabled")
-    window.disconnect_btn.configure(state="normal")
-    window.status_conn.configure(text="已连接  模拟设备", bootstyle="success")
-    pump(window, 1.5)
+    # Use a real ESP32 when requested; otherwise feed DB-defined traffic
+    # through the mock device for a no-hardware UI smoke test.
+    if args.usb:
+        from BusSpyTool.core.device import Device
+        device = Device.over_usb(args.usb)
+        if not device.connect():
+            raise SystemExit(f"cannot connect {args.usb}")
+        device.add_listener(window.buffer.extend)
+        for callback in window._frame_listeners:
+            device.add_listener(callback)
+        window.device = device
+        window.conn_mode.set("USB (CDC)")
+        window.target_var.set(args.usb)
+        window.connect_btn.configure(state="disabled")
+        window.disconnect_btn.configure(state="normal")
+        window.status_conn.configure(
+            text=f"已连接  {device.description}", bootstyle="success")
+    else:
+        device = MockDevice(frame_rate=400)
+        device.load_traffic(db.messages, limit=80)
+        device.add_listener(window.buffer.extend)
+        for callback in window._frame_listeners:
+            device.add_listener(callback)
+        device.connect()
+        window.device = device
+        window.conn_mode.set(CONN_MOCK)
+        window._on_conn_mode()
+        window.connect_btn.configure(state="disabled")
+        window.disconnect_btn.configure(state="normal")
+        window.status_conn.configure(text="已连接  模拟设备", bootstyle="success")
+    pump(window, 3.0 if args.usb else 1.5)
 
     window.notebook.select(0)
     pump(window, 0.5)
@@ -150,6 +169,7 @@ def main(argv=None):
 
     result = {
         "dbc": args.dbc,
+        "source": ("usb " + args.usb) if args.usb else "mock",
         "results": [{"name": n, "ok": ok, "detail": d}
                     for n, ok, d in _RESULTS],
         "screenshots": [{"name": n, "path": p} for n, p in _SHOTS],
