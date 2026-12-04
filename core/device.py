@@ -68,6 +68,7 @@ class Device:
         self._config_ack: Optional[bstp.ConfigAck] = None
         self._hello_event = threading.Event()
         self._rx_seq_capable = False
+        self.firmware_version: Optional[str] = None
         self.last_ctrl_ack: Optional[Tuple[int, int]] = None
         self._cyc_slots: Dict[int, bstp.CycSlot] = {}
         self._next_slot = 0
@@ -303,6 +304,10 @@ class Device:
             self._rx_seq_capable = (
                 len(payload) >= 2 and
                 bool(payload[1] & bstp.HelloFlags.RX_SEQ))
+            if len(payload) > 4:
+                raw = bytes(payload[4:]).split(b"\x00", 1)[0]
+                if raw:
+                    self.firmware_version = raw.decode("utf-8", "replace")
             self._hello_event.set()
         elif packet.msg_type == MsgType.CTRL_ACK:
             if len(packet.payload) >= 2:
