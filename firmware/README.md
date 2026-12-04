@@ -86,7 +86,9 @@ The GUI's **CAN-FD / TDC 配置** dialog defaults to `Off` and can run
 - `Host Down` means no host BSTP packet for 3 s. Cycling slots are cleared and
   TX stops after that grace period, so a disconnected host cannot leave a
   stale transmitter running on the bus.
-- Only 500k/2M/80% is accepted by CFG_SET; other rates return status=1.
+- CFG_SET now accepts arbitration 10–1000 kbit/s and data 50–8000 kbit/s
+  with a configurable sample point; the timing is saved in NVS. Raw timing,
+  controller modes and termination control are still pending.
 - The firmware-local cyclic TX engine (`CYC_SET`) is implemented and has a
   bench-tested 10 ms case; p99 jitter is now measured and reported, but
   long-run timing validation is still pending. Firmware-side pre-TX E2E and

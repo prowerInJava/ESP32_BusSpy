@@ -445,14 +445,17 @@ static void handle_cfg_set(const uint8_t *payload, uint16_t length,
     bstp_cfg_t cfg;
     memcpy(&cfg, payload, sizeof(cfg));
 
-    if (cfg.arb_kbps != 500 || cfg.data_kbps != 2000 ||
-        cfg.sample_point != 80 ||
-        cfg.tdc_mode > MCP_TDC_MANUAL) {
+    if (cfg.tdc_mode > MCP_TDC_MANUAL ||
+        cfg.sample_point == 0) {
         send_cfg_ack(seq, 1, &cfg, -1);
         return;
     }
 
-    const esp_err_t err = mcp2518fd_set_tdc(cfg.tdc_mode, cfg.tdc_offset);
+    esp_err_t err = mcp2518fd_set_bitrate(
+        cfg.arb_kbps, cfg.data_kbps, cfg.sample_point);
+    if (err == ESP_OK) {
+        err = mcp2518fd_set_tdc(cfg.tdc_mode, cfg.tdc_offset);
+    }
     uint8_t mode;
     int8_t offset;
     if (err == ESP_OK) {
@@ -475,6 +478,11 @@ static void handle_calibrate(const uint8_t *payload, uint16_t length,
     };
     if (length >= sizeof(cfg)) {
         memcpy(&cfg, payload, sizeof(cfg));
+    }
+    if (mcp2518fd_set_bitrate(cfg.arb_kbps, cfg.data_kbps,
+                              cfg.sample_point) != ESP_OK) {
+        send_cfg_ack(seq, 1, &cfg, -1);
+        return;
     }
     const int8_t best = mcp2518fd_calibrate_tdc();
     cfg.tdc_mode = best >= 0 ? MCP_TDC_MANUAL : MCP_TDC_OFF;
