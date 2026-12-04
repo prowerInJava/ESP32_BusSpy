@@ -1,0 +1,172 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""Visible Linux UI test for the ZCU_CANFD1 DBC file."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+_RESULTS = []
+_SHOTS = []
+
+
+def check(name, ok, detail=""):
+    _RESULTS.append((name, bool(ok), detail))
+    print(("[ok]   " if ok else "[FAIL] ") + name +
+          (f"  {detail}" if detail else ""), flush=True)
+
+
+def pump(window, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        window.update()
+        time.sleep(0.03)
+
+
+def shot(window, outdir, name):
+    from PIL import ImageGrab
+    window.update_idletasks()
+    window.update()
+    time.sleep(0.25)
+    x, y = window.winfo_rootx(), window.winfo_rooty()
+    box = (x, y, x + window.winfo_width(), y + window.winfo_height())
+    kwargs = {}
+    if sys.platform.startswith("linux"):
+        kwargs["xdisplay"] = os.environ.get("DISPLAY", ":1")
+    image = ImageGrab.grab(bbox=box, **kwargs)
+    path = outdir / name
+    image.save(path)
+    _SHOTS.append((name, str(path)))
+    print(f"[shot] {path} ({image.width}x{image.height})", flush=True)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dbc", default="/tmp/zcu_canfd1.dbc")
+    parser.add_argument("--out", default="docs/images/test-2026-12-04-dbc")
+    parser.add_argument("--signals", type=int, default=40)
+    parser.add_argument("--keep", action="store_true",
+                        help="leave the window open for manual inspection")
+    args = parser.parse_args(argv)
+
+    from BusSpyTool.ui.main_window import MainWindow, CONN_MOCK
+    from BusSpyTool.core.mock import MockDevice
+    from BusSpyTool.ui.signal_editor import SignalEditorDialog
+
+    outdir = Path(args.out)
+    outdir.mkdir(parents=True, exist_ok=True)
+    window = MainWindow()
+    window.geometry("1600x1000+80+60")
+    window.deiconify()
+    window.lift()
+    pump(window, 0.8)
+
+    db = window.databases.add(args.dbc)
+    window._reload_db_tree()
+    check("DBC 加载", db.load_error is None, db.load_error or "")
+    check("DBC 报文数量", len(db.messages) == 159, str(len(db.messages)))
+    check("DBC 信号数量", sum(len(m.signals) for m in db.messages) == 4150,
+          str(sum(len(m.signals) for m in db.messages)))
+    check("DBC native 后端", db._backend == "native", db._backend)
+
+    # Feed DB-defined traffic through the mock device.
+    device = MockDevice(frame_rate=400)
+    device.load_traffic(db.messages, limit=80)
+    device.add_listener(window.buffer.extend)
+    for callback in window._frame_listeners:
+        device.add_listener(callback)
+    device.connect()
+    window.device = device
+    window.conn_mode.set(CONN_MOCK)
+    window._on_conn_mode()
+    window.connect_btn.configure(state="disabled")
+    window.disconnect_btn.configure(state="normal")
+    window.status_conn.configure(text="已连接  模拟设备", bootstyle="success")
+    pump(window, 1.5)
+
+    window.notebook.select(0)
+    pump(window, 0.5)
+    shot(window, outdir, "01_trace.png")
+    check("Trace 有报文", len(window.buffer.aggregates()) > 0,
+          f"{len(window.buffer.aggregates())} aggregates")
+
+    # Add a representative spread of DBC signals to the live signal table.
+    picks = []
+    for info in db.messages:
+        for signal in info.signals:
+            if len(picks) >= args.signals:
+                break
+            picks.append((info, signal))
+        if len(picks) >= args.signals:
+            break
+    signal_page = window._pages["signal"]
+    signal_page._add_items(picks)
+    window.notebook.select(3)
+    pump(window, 1.0)
+    signal_page.refresh()
+    check("信号页添加信号", len(signal_page.items) == len(picks),
+          f"{len(signal_page.items)} items")
+    shot(window, outdir, "02_signals.png")
+
+    # Pick a DBC message and edit one signal in the dialog.
+    send = window._pages["send"]
+    window.notebook.select(2)
+    tx_info = next((info for info in db.messages if info.signals), None)
+    check("可选 TX 报文", tx_info is not None, tx_info.name if tx_info else "")
+    if tx_info is not None:
+        values = {s.name: 0 for s in tx_info.signals}
+        raw = db.encode(tx_info.name, values)
+        check("DBC 原生编码", raw is not None,
+              f"{len(raw)} bytes" if raw else "None")
+        if raw is not None:
+            decoded = db.decode(tx_info, raw)
+            check("DBC 原生解码", decoded is not None,
+                  f"{len(decoded)} signals" if decoded else "None")
+            send._current_message = tx_info
+            send._bind_physical_channel()
+            send.id_var.set(f"{tx_info.frame_id:X}")
+            send.ext_var.set(tx_info.is_extended)
+            send.fd_var.set(tx_info.is_fd)
+            send.brs_var.set(tx_info.is_fd)
+            send.data_var.set(" ".join(f"{b:02X}" for b in raw))
+            send.name_var.set(tx_info.name)
+            send.period_var.set("20")
+            send._add_entry()
+            pump(window, 0.5)
+            shot(window, outdir, "03_send.png")
+            dialog = SignalEditorDialog(window, window, tx_info, raw)
+            pump(window, 0.5)
+            shot(dialog, outdir, "04_signal_editor.png")
+            dialog.destroy()
+
+    # Exercise the DBC tree screenshot separately.
+    window.notebook.select(0)
+    pump(window, 0.3)
+    shot(window, outdir, "05_dbc_tree.png")
+
+    result = {
+        "dbc": args.dbc,
+        "results": [{"name": n, "ok": ok, "detail": d}
+                    for n, ok, d in _RESULTS],
+        "screenshots": [{"name": n, "path": p} for n, p in _SHOTS],
+    }
+    Path("/tmp/busspy_ui_dbc_results.json").write_text(
+        json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    if args.keep:
+        window.notebook.select(3)
+        window.lift()
+        print("窗口保持打开；关闭窗口结束测试", flush=True)
+        window.mainloop()
+    device.disconnect()
+    window.destroy()
+    failed = [n for n, ok, _ in _RESULTS if not ok]
+    print(f"RESULT {len(_RESULTS)-len(failed)}/{len(_RESULTS)} passed", flush=True)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
