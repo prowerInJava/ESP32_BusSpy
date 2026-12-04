@@ -1,0 +1,50 @@
+# MCP2518FD 时钟参考接线
+
+## 当前固件
+
+**不需要额外接线。** ESP32 与 MCP2518FD 的时钟同步通过 SPI 读取 MCP TBC，
+在 `clock_sync.c` 中估计 offset/drift；周期发送使用同步后的时基。
+
+## 可选 CLKO 接线（开发板临时）
+
+仅用于测量 MCP 时钟或后续外部时钟参考：
+
+| MCP2518FD Pro | ESP32-S3 | 本板排针 |
+|---|---|---|
+| CLKO | GPIO14 | J1.20 |
+| GND | GND | J1.22 / J2.22 |
+
+要求：
+
+- CLKO 是 3.3 V 逻辑（模块 P3 必须为 3V3，不要切 5V 逻辑）；
+- 使用短线，和 ESP32 共地；
+- 可在 MCP CLKO 源端串 **100 Ω** 电阻，减小振铃；
+- 不要把 CLKO 接到 5V，也不要把它当 CAN_H/CAN_L。
+
+## 重要冲突
+
+GPIO14 在完整产品规划中仍保留为：
+
+```text
+CAN2.0B 2 INT
+```
+
+因此：
+
+- 这是**开发板临时接法**，不是最终 PCB 分配；
+- 正式产品要为 CLKO 单独预留 GPIO/测试点，或者把 CAN2.0B2 INT 改到其它脚；
+- 不要在没有更新产品引脚表前直接锁定 PCB。
+
+## 当前固件状态
+
+固件目前**不消费 CLKO**，仍使用 SPI TBC + `clock_sync` 软件同步。
+接线后不会自动改变同步算法；如果后续要使用 CLKO 做硬件参考，需要增加
+PCNT/定时器捕获和相应配置。
+
+## 相关图
+
+- `docs/images/ESP32-S3-MCP2518FD-OLED-接线图.svg`
+- `docs/images/ESP32-S3-DevKitC-clone-pinout.svg`
+- `docs/images/ESP32-S3-5-CAN-GPIO-接线预留图.svg`
+- `docs/BOARD_PINOUT.md`
+- `docs/HARDWARE_PINOUT.md`
