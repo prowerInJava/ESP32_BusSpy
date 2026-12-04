@@ -41,6 +41,11 @@ CAN2.0B 2 INT
 接线后不会自动改变同步算法；如果后续要使用 CLKO 做硬件参考，需要增加
 PCNT/定时器捕获和相应配置。
 
+## 双路规划
+
+CAN2 增加后，采用 **CAN1 主时钟、CAN2 软件跟随**，不要让 CAN2 单独成为
+另一个时间域。完整设计见 [`CLOCK_SYNC_DUAL_CAN.md`](CLOCK_SYNC_DUAL_CAN.md)。
+
 ## 相关图
 
 - `docs/images/ESP32-S3-MCP2518FD-OLED-接线图.svg`
