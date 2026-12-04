@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<AUTOSAR xmlns="http://autosar.org/schema/r4.0">
+  <AR-PACKAGES>
+    <AR-PACKAGE>
+      <ELEMENTS>
+        <ECU-INSTANCE>
+          <SHORT-NAME>ADCU11</SHORT-NAME>
+        </ECU-INSTANCE>
+        <CAN-CLUSTER>
+          <SHORT-NAME>ZCU_CANFD1</SHORT-NAME>
+          <CAN-CLUSTER-VARIANTS>
+            <CAN-CLUSTER-CONDITIONAL>
+              <PHYSICAL-CHANNELS>
+                <CAN-PHYSICAL-CHANNEL>
+                  <SHORT-NAME>ZCU_CANFD1</SHORT-NAME>
+                  <FRAME-TRIGGERINGS>
+                    <CAN-FRAME-TRIGGERING>
+                      <SHORT-NAME>FrTrAdcuZCUCANFD1Fr34</SHORT-NAME>
+                      <FRAME-PORT-REFS>
+                        <FRAME-PORT-REF DEST="FRAME-PORT">/EcuInstances/ADCU11/ZCU_CANFD1_ADCU11/FramePort_Out</FRAME-PORT-REF>
+                      </FRAME-PORT-REFS>
+                      <FRAME-REF DEST="CAN-FRAME">/Communication/Frame/AdcuZCUCANFD1Fr34</FRAME-REF>
+                      <CAN-ADDRESSING-MODE>STANDARD</CAN-ADDRESSING-MODE>
+                      <CAN-FD-FRAME-SUPPORT>true</CAN-FD-FRAME-SUPPORT>
+                      <IDENTIFIER>450</IDENTIFIER>
+                    </CAN-FRAME-TRIGGERING>
+                    <CAN-FRAME-TRIGGERING>
+                      <SHORT-NAME>FrTrBcmZCUCANFD1Fr29</SHORT-NAME>
+                      <FRAME-PORT-REFS>
+                        <FRAME-PORT-REF DEST="FRAME-PORT">/EcuInstances/ADCU11/ZCU_CANFD1_ADCU11/FramePort_In</FRAME-PORT-REF>
+                      </FRAME-PORT-REFS>
+                      <FRAME-REF DEST="CAN-FRAME">/Communication/Frame/BcmZCUCANFD1Fr29</FRAME-REF>
+                      <CAN-ADDRESSING-MODE>STANDARD</CAN-ADDRESSING-MODE>
+                      <CAN-FD-FRAME-SUPPORT>true</CAN-FD-FRAME-SUPPORT>
+                      <IDENTIFIER>300</IDENTIFIER>
+                    </CAN-FRAME-TRIGGERING>
+                  </FRAME-TRIGGERINGS>
+                </CAN-PHYSICAL-CHANNEL>
+              </PHYSICAL-CHANNELS>
+            </CAN-CLUSTER-CONDITIONAL>
+          </CAN-CLUSTER-VARIANTS>
+        </CAN-CLUSTER>
+        <CAN-FRAME>
+          <SHORT-NAME>AdcuZCUCANFD1Fr34</SHORT-NAME>
+          <FRAME-LENGTH>64</FRAME-LENGTH>
+        </CAN-FRAME>
+        <CAN-FRAME>
+          <SHORT-NAME>BcmZCUCANFD1Fr29</SHORT-NAME>
+          <FRAME-LENGTH>8</FRAME-LENGTH>
+        </CAN-FRAME>
+      </ELEMENTS>
+    </AR-PACKAGE>
+  </AR-PACKAGES>
+</AUTOSAR>

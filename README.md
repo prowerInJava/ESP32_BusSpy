@@ -1,11 +1,20 @@
 # ESP32-BusSpyTool
 
-ESP32-S3 + MCP2518FD 自制的多总线分析与仿真工具，**仿 CANoe / TSMaster**：
-单通道 CAN-FD + CAN 2.0 预留通道 + 以太网侧信号。
+ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / TSMaster**。
+
+**最终产品目标**：3 路独立 CAN2.0B + 2 路独立 CAN-FD + W5500 以太网；两路 CAN-FD 目标数据段速率最高 8 Mbps（典型负载，待定义验收负载）。**当前开发阶段先做 CAN-FD 1**；另外 4 路 CAN 与 W5500 的软件通道和 GPIO/SPI 资源已按完整产品预留，见 `docs/HARDWARE_PINOUT.md`。总线并发吞吐仍待验证。
 
 > **当前是独立工具**，不依赖任何专用测试框架。
 
 详细设计见 [`docs/DESIGN.md`](docs/DESIGN.md)。
+
+代码导读（中文）：
+
+- 固件：[`docs/FIRMWARE_CODE_GUIDE_CN.md`](docs/FIRMWARE_CODE_GUIDE_CN.md)
+- 上位机：[`docs/HOST_CODE_GUIDE_CN.md`](docs/HOST_CODE_GUIDE_CN.md)
+- 测试报告：[`docs/TEST_REPORT.md`](docs/TEST_REPORT.md)
+- 2026-12-03 信号/E2E UI 测试：[`docs/TEST_REPORT_2026-12-03.md`](docs/TEST_REPORT_2026-12-03.md)
+- 手工用例表：[`docs/MANUAL_TEST_CASES.md`](docs/MANUAL_TEST_CASES.md)
 
 ## 当前状态
 
@@ -14,9 +23,39 @@ ESP32-S3 + MCP2518FD 自制的多总线分析与仿真工具，**仿 CANoe / TSM
 | 上位机（GUI + CLI） | ✅ 可用，Windows / Linux 双平台实测通过 |
 | BSTP 协议 / 传输层 / 数据库 | ✅ 可用，自测全绿 |
 | 模拟设备 | ✅ 可用，**无硬件也能完整演示** |
-| ESP32 固件 | ❌ 尚未开始 |
+| 信号收发 / E2E | ✅ 发送页支持按 DBC/ARXML 报文编辑信号、编码为原始帧；E2E 从 ARXML `END-TO-END-PROTECTION-SET` 自动解析，G 组可直接生效，G/P1/P4/P11 CRC、TX Protect/RX Check 已接入；RX Check 目前只校验 CRC，counter 连续性未实现；旧 `.py` 生成类仅作兼容导入 |
+| ESP32 固件 | 🧪 产品固件 `firmware/`：MCP2518FD 500k/2M FD、BSTP over UART0/原生 USB CDC、TDC 配置与扫参、固件本地周期发送、64 位硬件 RX 时间戳、BUS OFF/复位、p99 抖动、估算总线负载、MCP 掉电检测/Host Down 停止周期发送已实现；RX 批量打包、通道数据库和协议边界校验已实现。`demo/` 保留 OLED / Wi-Fi / BLE 验证固件 |
+| Linux 工作站（构建/烧录） | ✅ ESP-IDF v6.1.1（`~/esp/esp-idf`），代码经 `tools/sync_linux.py` 同步，见 [`docs/LINUX_WORKSTATION.md`](docs/LINUX_WORKSTATION.md)；从零安装见 [`docs/ESP_IDF_SETUP.md`](docs/ESP_IDF_SETUP.md) |
+| 能力基线（对齐同星 CAN-FD） | 📋 [`docs/TOSUN_PARITY.md`](docs/TOSUN_PARITY.md)，含 IniMap 反编译结论与分阶段验收 |
+| P0 测试计划（单路 CAN-FD） | 📋 [`docs/P0_TEST_PLAN.md`](docs/P0_TEST_PLAN.md)，内部回环 / ZQWL 对端 / 5–8 Mbps 分级；对端工具 `tools/zqwl_peer.py` |
 
 版本号暂不启用，界面与 CLI 一律显示「开发版」。启用后上位机与固件**分开管理**。
+
+## 启动、工程与界面状态
+
+- 启动默认进入 **raw 模式**，不自动加载上次工程；上次工程路径保留在
+  `工程 → 打开上次工程`，点击后才加载 ARXML/DBC。
+- 保存工程时会询问“下次启动时自动打开此工程？”，默认否；选择是才在
+  下次启动自动加载。
+- 左侧“节点”列表用绿色背景高亮当前模拟节点；双击节点可切换模拟对象。
+- 主窗口底部有常驻日志框，通道切换、节点切换、连接和加载都会直接显示，
+  不需要切到“日志”页。
+- 加载 ARXML 后，逻辑通道名和模拟节点显示在数据库根节点前面；长文件名
+  自动截断，鼠标悬停显示完整名称。
+
+## 信号收发 / E2E 快速流程
+
+1. 加载 ARXML/DBC，在数据库对话框选择逻辑通道和要模拟的节点；
+2. `信号` 页会自动加载当前通道的 RX 信号，显示物理值、更新次数和 E2E 状态；
+3. `发送` 页选择 `ARXML 通道`，物理通道自动锁定为 **CAN-FD 1**；
+4. 点 `从数据库选…` 选择报文，再点 `信号编辑…` 修改信号物理值；
+5. ARXML 的 `END-TO-END-PROTECTION-SET` 会自动解析为 E2E 组；
+   旧 E40 `*.py` 生成类仅作为兼容数据源保留；
+6. E2E 帧周期发送时由上位机按帧更新 counter/CRC；非 E2E 帧仍由固件
+   `CYC_SET` 调度。
+
+注意：当前只有一路物理 CAN-FD；ARXML 的 ZCU/Chassis/Safety 等逻辑通道
+都映射到 CAN-FD 1。
 
 ## 快速开始（不需要任何硬件）
 
@@ -50,6 +89,16 @@ python -m BusSpyTool.tools.uitest --seconds 10 --tab 1 --autograph 6 \
 | **统计** | 设备侧（固件 STAT）与上位机侧计数**分开显示** —— 两边对不上就是链路丢包 |
 | **以太网** | 裸 UDP / SOME/IP（界面先行，待固件） |
 | **日志** | 程序日志 |
+
+DBC 解析/编解码已有可选 C++ 原生后端（`native/`，C ABI + ctypes）；Windows
+需要 VS Build Tools，Linux 用 `tools/build_native.sh`。没有原生库时自动回退
+cantools。ARXML 的通道/节点/路由元数据已走原生 C++（Phase 2a），信号解析
+和编解码仍用 cantools；Phase 2b 再原生化信号树。
+
+ARXML 额外支持多通道与模拟节点选择：加载后先选 `ZCU_CANFD1` / `ChassisCANFD1` /
+`SafetyCANFD13` 等其中一个通道，再勾选要模拟的 ECU。勾选 ADCU 表示发送 ADCU 报文，
+勾选 BCM/PSCM/FLR 等表示向 ADCU 发送这些节点的报文；发送面板只列出当前模拟节点的
+TX 报文，Trace/信号/波形仍解码当前通道全部报文。加载大 ARXML 时显示进度条。
 
 ## 命令行（无界面，可在无 X 的机器上跑）
 
@@ -86,16 +135,20 @@ BusSpyTool/
 
 依赖方向单向：`ui -> core -> config/utils`。
 
-## 硬件（固件尚未开始）
+## 硬件产品架构与当前器件边界
+
+产品系统架构按 3 路独立 CAN2.0B、2 路独立 CAN-FD 和 W5500 规划。当前先交付 CAN-FD 1，不缩减最终产品功能范围。产品 GPIO/SPI 预留方案已列出，并保持当前 CAN-FD 1 引脚不变；PCB 定版前仍须核对 2025-V1.4 板级资料并完成接口/供电及并发吞吐验证。
 
 | 件 | 型号 | 备注 |
 |---|---|---|
-| 主控 | ESP32-S3 N16R8 | **Octal PSRAM 占用 GPIO 33–37**，引脚分配要避开 |
-| CAN-FD | MCP2518FD + 收发器 | **晶振必须 40 MHz**，20 MHz 算不出 8 Mbps |
-| CAN 2.0 | SN65HVD230 | 接内置 TWAI，预留通道 |
+| 主控 | ESP32-S3 N16R8（当前评估对象） | **Octal PSRAM 在芯片层面占用 GPIO 33–37**（模块仅引出 35–37）；仅 1 个 TWAI 和 2 个通用 SPI 主机，五路全负载能力待验证 |
+| CAN-FD | 最终目标 2 路；当前阶段 1 路 | 当前接 MCP2518FD；第二路控制器/收发器预留，双路吞吐待验证 |
+| CAN 2.0B | 最终目标 3 路 | 1 路计划用内置 TWAI，另外 2 路需外部控制器；通道 ID 已预留，驱动未实现 |
 | 以太网 | W5500 | **专用于被测网络**（接被测 ECU），不接上位机 |
+| 显示 | 0.96 英寸 I2C OLED | I2C 预留 GPIO 8/7；可与模式控制 GPIO 扩展器共总线；控制器版本以实物核对 |
+| 供电/隔离 | USB-C 5 V；非隔离 | CAN 总线与设备地共地；每路保护、终端和电源预算需产品级设计 |
 
-上位机连接走 **USB CDC**（S3 原生 USB-OTG 2.0 Full-Speed，12 Mbps）。
+各通道固定 ID、固件接口与未决硬件风险见 [`docs/HARDWARE_PINOUT.md`](docs/HARDWARE_PINOUT.md)。ID 0–2 保持现有 BSTP v1 含义，新增端点追加 ID；上位机连接计划走 **USB CDC**，ESP32-S3 原生 USB OTG 为 Full-Speed（12 Mbps），五路总线的无损实时上传能力尚未验证。
 
 ## 依赖
 

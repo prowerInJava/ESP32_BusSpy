@@ -1,0 +1,223 @@
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#include "esp_err.h"
+#include "esp_log.h"
+#include "esp_sleep.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "nvs_flash.h"
+
+#include "board.h"
+#include "bstp_link.h"
+#include "mcp2518fd.h"
+#include "driver/gpio.h"
+#include "oled.h"
+#include "usb_link.h"
+
+static const char *TAG = "busspy";
+
+static void init_nvs(void)
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES ||
+        err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGW(TAG, "NVS reinitialize (%s)", esp_err_to_name(err));
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(err);
+}
+
+static void show_boot_screen(void)
+{
+    /* Overwrite every GDDRAM page before drawing; the panel keeps RAM
+     * across an ESP32 reset. */
+    ESP_ERROR_CHECK(oled_fill(0x00));
+    oled_clear_buffer();
+    oled_draw_text("BusSpy", 46, 16);
+    oled_draw_text("CAN-FD", 46, 34);
+    oled_draw_text("BOOTING...", 34, 52);
+    ESP_ERROR_CHECK(oled_flush());
+}
+
+static void show_status(const char *line1, const char *line2,
+                        const char *line3, const char *line4)
+{
+    oled_clear_buffer();
+    oled_draw_text(line1, 2, 2);
+    oled_draw_text(line2, 2, 18);
+    oled_draw_text(line3, 2, 34);
+    oled_draw_text(line4, 2, 50);
+    ESP_ERROR_CHECK(oled_flush());
+}
+
+/* Two-column status page: labels on the left, values right-aligned. */
+static void status_task(void *arg)
+{
+    (void)arg;
+    char rx_text[12];
+    char tx_text[12];
+    char err_text[12];
+    while (true) {
+        uint32_t rx, tx, fail;
+        bstp_link_get_counters(&rx, &tx, &fail);
+        mcp2518fd_poll_timestamp();
+        const bool ready = mcp2518fd_is_ready();
+        const bool bus_fault = bstp_link_bus_fault();
+        const char *state = !ready ? "BUS FAIL" :
+                            (mcp2518fd_is_offline() ? "OFFLINE" :
+                             (bus_fault ? "BUS FAULT" : "READY"));
+        const char *detail = (!ready || bus_fault) ? "CHECK 5V" : "500K-2M";
+        uint8_t mode = MCP_TDC_OFF;
+        int8_t offset = 0;
+        mcp2518fd_get_tdc(&mode, &offset);
+        (void)offset;
+        const char *tdc = mode == MCP_TDC_AUTO ? "AUTO" :
+                          mode == MCP_TDC_MANUAL ? "MAN" : "OFF";
+        snprintf(rx_text, sizeof(rx_text), "%lu", (unsigned long)rx);
+        snprintf(tx_text, sizeof(tx_text), "%lu", (unsigned long)tx);
+        snprintf(err_text, sizeof(err_text), "%lu", (unsigned long)fail);
+
+        oled_clear_buffer();
+        oled_draw_text("BusSpy", 0, 1);
+        oled_draw_text(state, 66, 1);
+        oled_draw_text("CH0", 0, 10);
+        oled_draw_text(detail, 66, 10);
+        oled_draw_text("TDC", 0, 19);
+        oled_draw_text(tdc, 66, 19);
+        oled_draw_text("RX", 0, 28);
+        oled_draw_text(rx_text, 66, 28);
+        oled_draw_text("TX", 0, 37);
+        oled_draw_text(tx_text, 66, 37);
+        oled_draw_text("ERR", 0, 46);
+        oled_draw_text(err_text, 66, 46);
+        oled_draw_text("HOST", 0, 55);
+        oled_draw_text(bstp_link_host_connected() ? "UP" : "DOWN", 66, 55);
+        ESP_ERROR_CHECK(oled_flush());
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+}
+
+/* Poll RX FIFO1 and forward frames to the host over BSTP. */
+static void can_rx_task(void *arg)
+{
+    (void)arg;
+    while (true) {
+        mcp2518fd_frame_t frames[8];
+        size_t count = 0;
+        for (int i = 0; i < 8; i++) {
+            const esp_err_t err = mcp2518fd_receive(&frames[count]);
+            if (err == ESP_OK) {
+                count++;
+            } else if (err == ESP_ERR_NOT_FOUND) {
+                break;
+            } else {
+                ESP_LOGW(TAG, "CAN RX error: %s", esp_err_to_name(err));
+                break;
+            }
+        }
+        if (count > 0) {
+            bstp_link_send_rx_batch(frames, count, 0);
+        }
+        vTaskDelay(1);  // at least one tick even if the tick rate is low
+    }
+}
+
+/* Recover a controller that lost power/SPI after boot. */
+static void mcp_monitor_task(void *arg)
+{
+    (void)arg;
+    while (true) {
+        if (!mcp2518fd_is_ready()) {
+            if (mcp2518fd_init() == ESP_OK &&
+                mcp2518fd_set_normal() == ESP_OK) {
+                ESP_LOGI(TAG, "MCP2518FD recovered");
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+
+void app_main(void)
+{
+    ESP_LOGI(TAG, "BusSpy product firmware starting (reset=%d wake=%d)",
+             (int)esp_reset_reason(),
+             (unsigned)esp_sleep_get_wakeup_causes());
+
+    init_nvs();
+    ESP_ERROR_CHECK(oled_init());
+    show_boot_screen();
+    show_status("BusSpy", "CAN-FD 1", "INIT...", "");
+
+    /* Keep retrying both controller init and Normal mode. The MCP2518FD
+     * controller can answer SPI before its 5 V transceiver rail is present;
+     * set_normal() then fails. Poll quickly for a short window so a late 5 V
+     * rail recovers without reset, then fall back to slow idle polling. */
+    const int64_t power_wait_start = esp_timer_get_time();
+    while (true) {
+        const bool initialized = mcp2518fd_init() == ESP_OK;
+        if (initialized &&
+            mcp2518fd_set_tdc(MCP_TDC_OFF, 0) == ESP_OK &&
+            mcp2518fd_set_normal() == ESP_OK) {
+            break;
+        }
+        const int64_t waited_ms =
+            (esp_timer_get_time() - power_wait_start) / 1000;
+        if (waited_ms >= 30000) {
+            /* Give the user a dim, readable hint, then deep-sleep. Reset or
+             * BOOT (GPIO0 low) wakes the board and retries from scratch. */
+            show_status("BusSpy", "CAN-FD 1", "SLEEP", "RESET/BOOT");
+            oled_set_contrast(0x0F);
+            /* BOOT (GPIO0) is an active-low strap. Enable its internal
+             * pull-up and only arm it as a wake source when it is released;
+             * otherwise a floating/low pin wakes deep sleep immediately and
+             * the board looks like it never slept. Reset always wakes. */
+            const gpio_config_t boot_cfg = {
+                .pin_bit_mask = 1ULL << BOARD_BOOT_GPIO,
+                .mode = GPIO_MODE_INPUT,
+                .pull_up_en = GPIO_PULLUP_ENABLE,
+                .pull_down_en = GPIO_PULLDOWN_DISABLE,
+                .intr_type = GPIO_INTR_DISABLE,
+            };
+            gpio_config(&boot_cfg);
+            vTaskDelay(pdMS_TO_TICKS(50));
+            if (gpio_get_level(BOARD_BOOT_GPIO) != 0) {
+                (void)esp_sleep_enable_ext1_wakeup_io(
+                    1ULL << BOARD_BOOT_GPIO, ESP_EXT1_WAKEUP_ANY_LOW);
+            } else {
+                ESP_LOGW(TAG, "BOOT pin low at sleep; reset-only wake");
+            }
+            ESP_LOGI(TAG, "Entering deep sleep (MCP 5V absent)");
+            esp_deep_sleep_start();
+        }
+        show_status("BusSpy", "CAN-FD 1",
+                    initialized ? "BUS FAIL" : "INIT FAIL",
+                    initialized ? "CHECK 5V" : "RETRY");
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+
+    ESP_ERROR_CHECK(bstp_link_start());
+    if (usb_link_start() != ESP_OK) {
+        ESP_LOGW(TAG, "Native USB CDC unavailable; UART0 BSTP remains active");
+    }
+    if (xTaskCreate(can_rx_task, "can_rx", 4096, NULL, 7, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "Could not start CAN RX task");
+    }
+
+    ESP_LOGI(TAG, "Ready: 500 kbit/s arbitration, 2 Mbit/s data, TDC off");
+    show_status("BusSpy", "READY", "500K-2M", "TDC OFF");
+    if (xTaskCreate(status_task, "status", 4096, NULL, 4, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "Could not start status task");
+    }
+    if (xTaskCreate(mcp_monitor_task, "mcp_mon", 3072, NULL, 3, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "Could not start MCP monitor task");
+    }
+
+    while (true) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}

@@ -1,0 +1,31 @@
+# BusSpy product firmware defaults (ESP32-S3-N16R8).
+
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# N16R8: 8 MB Octal PSRAM. Product firmware uses it for capture buffers.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_TYPE_AUTO=y
+CONFIG_SPIRAM_SPEED_80M=y
+
+# 1 kHz is the maximum supported by ESP-IDF; lower rates make
+# pdMS_TO_TICKS(1/2) zero and let CAN tasks starve IDLE0.
+CONFIG_FREERTOS_HZ=1000
+
+# Flashing/logs use the CH343P UART (UART0, GPIO43/44).
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+
+# Native USB CDC (TinyUSB) is the product data path.
+CONFIG_TINYUSB_CDC_ENABLED=y
+CONFIG_TINYUSB_CDC_COUNT=1
+CONFIG_TINYUSB_DESC_MANUFACTURER_STRING="BusSpy"
+CONFIG_TINYUSB_DESC_PRODUCT_STRING="BusSpy CAN-FD"
+CONFIG_TINYUSB_DESC_SERIAL_STRING=""
+CONFIG_TINYUSB_DESC_CDC_STRING="BusSpy CDC"
+
+# Keep the binary small enough for responsive OTA on 3 MiB slots while
+# retaining symbols useful for field diagnostics.
+CONFIG_COMPILER_OPTIMIZATION_PERF=y

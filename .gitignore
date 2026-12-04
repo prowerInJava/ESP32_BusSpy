@@ -31,3 +31,9 @@ build/
 *.spec
 build-win/
 dist-win/
+
+native/build/
+*.pyd
+settings.json
+*.bsp
+!data/native/**/*.so
