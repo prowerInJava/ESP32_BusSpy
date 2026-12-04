@@ -20,7 +20,8 @@ Product firmware (P0/P1 bring-up, no automatic test traffic):
 - **TDC Off by default**; host can set Off/Auto/Manual or run a TDCO sweep;
 - runs **BSTP over UART0** at 115200 8N1 **and native USB CDC**
   (TinyUSB, `303a:4001`, `BusSpy CAN-FD`):
-  HELLO, TX_FRAME, RX_FRAME, STAT, CFG_SET, CFG_CALIBRATE, CFG_ACK,
+  HELLO, TX_FRAME, RX_FRAME (including F_TX echo), STAT, CFG_SET,
+  CFG_CALIBRATE, CFG_ACK,
   CTRL/CTRL_ACK;
 - receives CAN frames in a FreeRTOS task, with per-object hardware RX
   timestamps extended to 64-bit microseconds;
@@ -85,7 +86,9 @@ The GUI's **CAN-FD / TDC 配置** dialog defaults to `Off` and can run
 - `Host Down` means no host BSTP packet for 3 s. Cycling slots are cleared and
   TX stops after that grace period, so a disconnected host cannot leave a
   stale transmitter running on the bus.
-- Only 500k/2M/80% is accepted by CFG_SET; other rates return status=1.
+- CFG_SET now accepts arbitration 10–1000 kbit/s and data 50–8000 kbit/s
+  with a configurable sample point; the timing is saved in NVS. Raw timing,
+  controller modes and termination control are still pending.
 - The firmware-local cyclic TX engine (`CYC_SET`) is implemented and has a
   bench-tested 10 ms case; p99 jitter is now measured and reported, but
   long-run timing validation is still pending. Firmware-side pre-TX E2E and
@@ -97,6 +100,13 @@ The GUI's **CAN-FD / TDC 配置** dialog defaults to `Off` and can run
   cannot be detected until a TX attempt raises TEC/REC or a bus error; there is
   no 5 V sense GPIO on the current prototype. Losing the controller/SPI supply
   is detected after three failed SPI transactions.
+- `clock_ref.c` configures the MCP CLKO output to about 4 MHz and counts it
+  with PCNT on GPIO14 for a hardware reference/health signal.
+- `clock_sync.c` samples MCP2518FD TBC against `esp_timer_get_time()` every
+  500 ms and exposes ESP↔MCP microsecond conversion plus offset/drift. Cyclic
+  deadlines are stored in the MCP-synchronized timebase and converted to the
+  ESP timer only for the final sleep/busy-wait. TX and RX frame timestamps now
+  both use the MCP TBC; successful TX is echoed to the host with `F_TX`.
 - `CONFIG_FREERTOS_HZ` must stay >= 1000. At 100 Hz, `pdMS_TO_TICKS(1/2)`
   becomes zero and the CAN/cyclic tasks busy-spin, tripping the task watchdog.
   `tools/build_firmware.sh` now rejects a stale low tick; critical short sleeps

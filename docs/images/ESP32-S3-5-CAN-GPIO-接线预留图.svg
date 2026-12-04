@@ -144,7 +144,7 @@
   <rect x="35" y="880" width="1430" height="92" rx="12" class="warn"/>
   <text x="55" y="910" class="label">Power / grounding: USB-C 5 V enters a product power tree sized for MCU, five CAN transceivers, and W5500; all CAN grounds are common (non-isolated).</text>
   <text x="55" y="938" class="small">Do not use the development board regulator as the final multi-channel supply. One transceiver per port; W5500 reset uses POR/I2C expander, not a scarce direct GPIO.</text>
-  <text x="55" y="958" class="small">GPIO reservation is intended to keep CAN-FD 1 wiring unchanged. Confirm exact board revision and run full concurrent-throughput tests before locking PCB copper.</text>
+  <text x="55" y="958" class="small">CLKO clock reference is optional and shares GPIO14 with CAN2.0B2 INT in this baseline; final PCB must choose one or add a dedicated test point. GPIO reservation is intended to keep CAN-FD 1 wiring unchanged. Confirm exact board revision and run full concurrent-throughput tests before locking PCB copper.</text>
 
   <text x="35" y="1020" class="small">Sources: user-provided vendor pin map / seller confirmation; Espressif ESP32-S3 Datasheet, GPIO restrictions and peripheral pin assignment sections.</text>
   <text x="35" y="1044" class="small">Status: CAN-FD 1 GPIOs are fixed in this design baseline; verify the exact board schematic and concurrent load before PCB release.</text>

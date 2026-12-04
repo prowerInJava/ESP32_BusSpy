@@ -195,7 +195,7 @@
 <text x="1264.0" y="1506.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">19</text>
 <rect x="1230" y="1556" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
 <rect x="910" y="1548" width="300" height="44" rx="7" fill="#7e5109" opacity="0.96"/>
-<text x="920.0" y="1576.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">GPIO14  CAN2.0B2 INT（P3）</text>
+<text x="920.0" y="1576.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">GPIO14  CAN2.0B2 INT / CLKO 参考（临时）</text>
 <circle cx="1200" cy="1557" r="5" fill="#2ecc71"/>
 <text x="1264.0" y="1576.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">20</text>
 <rect x="1230" y="1626" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
