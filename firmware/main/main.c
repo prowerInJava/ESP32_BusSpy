@@ -13,6 +13,7 @@
 
 #include "board.h"
 #include "bstp_link.h"
+#include "clock_sync.h"
 #include "mcp2518fd.h"
 #include "driver/gpio.h"
 #include "oled.h"
@@ -66,6 +67,7 @@ static void status_task(void *arg)
         uint32_t rx, tx, fail;
         bstp_link_get_counters(&rx, &tx, &fail);
         mcp2518fd_poll_timestamp();
+        (void)clock_sync_sample();
         const bool ready = mcp2518fd_is_ready();
         const bool bus_fault = bstp_link_bus_fault();
         const char *state = !ready ? "BUS FAIL" :
