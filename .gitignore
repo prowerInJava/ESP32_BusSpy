@@ -35,3 +35,5 @@ dist-win/
 native/build/
 data/native/
 *.pyd
+settings.json
+*.bsp
