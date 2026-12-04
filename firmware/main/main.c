@@ -13,6 +13,8 @@
 
 #include "board.h"
 #include "bstp_link.h"
+#include "clock_sync.h"
+#include "clock_ref.h"
 #include "mcp2518fd.h"
 #include "driver/gpio.h"
 #include "oled.h"
@@ -66,6 +68,7 @@ static void status_task(void *arg)
         uint32_t rx, tx, fail;
         bstp_link_get_counters(&rx, &tx, &fail);
         mcp2518fd_poll_timestamp();
+        (void)clock_sync_sample();
         const bool ready = mcp2518fd_is_ready();
         const bool bus_fault = bstp_link_bus_fault();
         const char *state = !ready ? "BUS FAIL" :
@@ -200,6 +203,10 @@ void app_main(void)
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 
+    /* Establish the MCP/ESP mapping before cyclic slots are created. */
+    clock_sync_reset();
+    (void)clock_sync_sample();
+    (void)clock_ref_start();
     ESP_ERROR_CHECK(bstp_link_start());
     if (usb_link_start() != ESP_OK) {
         ESP_LOGW(TAG, "Native USB CDC unavailable; UART0 BSTP remains active");

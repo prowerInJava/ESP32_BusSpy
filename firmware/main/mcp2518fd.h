@@ -36,8 +36,11 @@ int8_t mcp2518fd_calibrate_tdc(void);
 /* Initialize SPI2 and the controller at 500 kbit/s nominal, no data phase. */
 esp_err_t mcp2518fd_init(void);
 
-/* Reconfigure the controller for 500 kbit/s classic CAN. */
+/* Reconfigure the controller for the configured CAN-FD timing. */
 esp_err_t mcp2518fd_set_normal(void);
+/* Change arbitration/data bitrate and sample point at runtime. */
+esp_err_t mcp2518fd_set_bitrate(uint32_t arb_kbps, uint32_t data_kbps,
+                                uint8_t sample_point);
 esp_err_t mcp2518fd_set_internal_loopback(void);
 
 /* Stop/restore CAN traffic without touching the saved TDC setting.

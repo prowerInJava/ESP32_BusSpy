@@ -75,14 +75,14 @@
 
 | # | TOSUN 能力 | 证据 | ESP32/BSTP 现状 | 目标 |
 |---|---|---|---|---|
-| B1 | 按波特率配置 CAN | `tscan_config_can_by_baudrate` | 🟡 `CFG_SET` 字段已有，固件未接 | P2 |
+| B1 | 按波特率配置 CAN | `tscan_config_can_by_baudrate` | 🟡 `CFG_SET` 已接受 10–1000k 仲裁/50–8000k 数据并写入 NVS；经典 CAN 通道仍待接 | P2 |
 | B2 | **按原始寄存器配置 CAN** | `tscan_config_can_by_raw_parameters` | ❌ | `CFG_SET` 增加 raw timing |
-| B3 | 按波特率配置 CAN-FD | `tscan_config_canfd_by_baudrate` | 🟡 同上 | P2 |
+| B3 | 按波特率配置 CAN-FD | `tscan_config_canfd_by_baudrate` | ✅ 已支持仲裁/数据速率、采样点和 NVS 持久化；8 Mbps 组合已做 ACK 验证 | P2 |
 | B4 | **CAN-FD 原始寄存器配置** | `tscan_configure_canfd_regs` | ❌ | BRP/TSEG1/TSEG2/SJW + 数据段 + TDC |
 | B5 | 控制器类型：Classic / ISO FD / non-ISO FD | `TLIBCANFDControllerType` | ❌ | MCP2518FD `CiCON.ISOCRCEN` 等 |
 | B6 | 控制器模式：Normal / ACK-off / Restricted | `TLIBCANFDControllerMode` | ❌ | `CiCON.REQOP` Listen-Only/Restricted |
 | B7 | 120 Ω 终端使能/禁用 | `A120` 枚举；IniMap 调用固定传 1 | ❌ | 产品预留 I2C 扩展器/继电器；先做能力位 |
-| B8 | 位时序表运行时可切换并持久化 | 无（IniMap 写死） | ❌ | NVS + `CFG_SET` |
+| B8 | 位时序表运行时可切换并持久化 | 无（IniMap 写死） | 🟡 `CFG_SET` + NVS 已实现；raw timing 寄存器尚未开放 | NVS + `CFG_SET` |
 | B9 | 总线统计自动计算开关 | `tscan_set_auto_calc_bus_statistics` | 🟡 固件固定统计 | `CFG_SET` 开关 |
 
 ### C. 发送

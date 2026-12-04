@@ -32,7 +32,7 @@
 | 17 | GPIO11 | GPIO11 | 实测 | CAN-FD1 MOSI | — |
 | 18 | GPIO12 | GPIO12 | 实测 | CAN-FD1 SCK | — |
 | 19 | GPIO13 | GPIO13 | 实测 | CAN-FD1 MISO | — |
-| 20 | GPIO14 | GPIO14 | 实测 | CAN2.0B2 INT（P3） | — |
+| 20 | GPIO14 | GPIO14 | 实测 | CAN2.0B2 INT（P3）；可临时接 MCP CLKO | 正式产品二选一 |
 | 21 | 5V | — | 丝印 | 5 V | — |
 | 22 | GND | — | 丝印 | 公共地 | — |
 
@@ -78,7 +78,7 @@
 | STBY | GND | J1.22 |
 | NS | 3V3 | J1.1 / J1.2 |
 
-STBY 接 GND、NS 接 3V3 为正常收发；接反会进待机/静默。
+STBY 接 GND、NS 接 3V3 为正常收发；接反会进待机/静默。CLKO→GPIO14 只用于可选时钟参考；GPIO14 在完整产品规划中仍保留为 CAN2.0B2 INT，开发板飞线时需明确这是临时占用。
 CAN 总线端（DB9）见 [`CAN-DB9-接线图.svg`](images/CAN-DB9-接线图.svg)。
 本机 USBCANFD CAN0：4=CAN_H、8=CAN_L；MCP 侧 7=CH、2=CL，以通断为准。
 
@@ -109,7 +109,7 @@ CAN 总线端（DB9）见 [`CAN-DB9-接线图.svg`](images/CAN-DB9-接线图.svg
 | CAN-FD 2 | INT / CS | GPIO5 / GPIO6 | J1.5 / J1.6 |
 | SPI3 | SCK / MOSI / MISO | GPIO18 / 17 / 16 | J1.11 / J1.10 / J1.9 |
 | CAN2.0B 1（TWAI） | TX / RX | GPIO1 / GPIO2 | J2.4 / J2.5 |
-| CAN2.0B 2 | CS / INT | GPIO15 / GPIO14 | J1.8 / J1.20 |
+| CAN2.0B 2 | CS / INT | GPIO15 / GPIO14 | J1.8 / J1.20；GPIO14 也可临时接 MCP CLKO |
 | CAN2.0B 3 | CS / INT | GPIO4 / GPIO21 | J1.4 / J2.18 |
 | W5500 | CS / INT | GPIO47 / GPIO38 | J2.17 / J2.10 |
 

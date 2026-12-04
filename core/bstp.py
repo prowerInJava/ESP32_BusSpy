@@ -63,6 +63,7 @@ class MsgType:
 class HelloFlags:
     # HELLO_ACK payload[1] bit 0: RX_FRAME.seq is a real packet counter.
     RX_SEQ = 0x01
+    TX_ECHO = 0x02
 
 
 class Ctrl:
@@ -333,8 +334,9 @@ CFG_ACK_FMT = "<BBbBIIb3x"
 class CanFdConfig:
     """CAN-FD channel timing/TDC configuration sent with CFG_SET.
 
-    The P0 firmware only accepts 500 kbit/s arbitration, 2 Mbit/s data and
-    80% sample point; other values are rejected with CFG_ACK status=1.
+    The current firmware accepts arbitration 10–1000 kbit/s and data
+    50–8000 kbit/s with a configurable sample point. Invalid combinations
+    return CFG_ACK status=1. Timing is persisted in NVS.
     """
     channel: int = 0
     tdc_mode: int = TdcMode.OFF

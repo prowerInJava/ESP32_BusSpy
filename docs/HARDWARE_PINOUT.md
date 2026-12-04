@@ -33,7 +33,7 @@
 | CAN-FD 2 | CS GPIO 6、INT GPIO 5 | 独立片选和中断 |
 | SPI3 / 外设总线 B | SCK GPIO 18、MOSI GPIO 17、MISO GPIO 16 | Classic CAN 2/3 控制器与 W5500 共用信号线 |
 | CAN2.0B 1 | TWAI TX GPIO 1、RX GPIO 2 | 使用 ESP32-S3 内置 TWAI |
-| CAN2.0B 2 | CS GPIO 15、INT GPIO 14 | 独立外部经典 CAN 控制器 |
+| CAN2.0B 2 | CS GPIO 15、INT GPIO 14 | 独立外部经典 CAN 控制器；GPIO14 也可临时接 MCP CLKO，正式产品需二选一 |
 | CAN2.0B 3 | CS GPIO 4、INT GPIO 21 | 独立外部经典 CAN 控制器 |
 | W5500 | CS GPIO 47、INT GPIO 38 | SPI3 上独立片选与中断；RSTn 由 I2C 扩展器或上电复位电路管理，不额外占用 MCU GPIO |
 | OLED / I2C 扩展 | SCL GPIO 8、SDA GPIO 7 | 保留现有 OLED 接线；如需每路收发器模式控制，可在同一 I2C 总线增加 GPIO 扩展器 |
@@ -228,7 +228,7 @@ SPI 信号为 3.3V 逻辑，不要把模块 P3 设为 5V 逻辑。开发板上�
 | SDI | SPI 数据输入（MOSI） | 接 ESP GPIO 11 |
 | 3V3 | 逻辑 I/O 电源 | 接 ESP 3V3；P3 选择 3V3 |
 | GND（两处） | 地 | 与 ESP 共地 |
-| CLKO | MCP 时钟输出 | 基础 SPI 通信不需要，可不接 |
+| CLKO | MCP 时钟输出 | 可选：接 ESP GPIO14（J1.20）作为时钟参考；开发板临时占用，产品规划中 GPIO14 仍预留 CAN2.0B2 INT |
 | INT | MCP 主中断输出 | 推荐接 ESP GPIO 9；只有采用轮询驱动时才可不接，产品固件通常应优先使用中断 |
 | INT0、INT1 | MCP 可配置辅助 GPIO/中断功能（以模块原理图和芯片配置为准） | 不用相关功能时可不接；产品 PCB 可留测试焊盘，固件勿配置成未定义的输出状态 |
 | NC（两处） | 未连接/预留 | 保持不接，不要在产品 PCB 上擅自接电源或信号 |
@@ -236,7 +236,7 @@ SPI 信号为 3.3V 逻辑，不要把模块 P3 设为 5V 逻辑。开发板上�
 
 本模块按当前实物和 ATA6560 系列定义接线：**STBY 接 GND、NS 接 3V3**，即正常收发。若板上收发器为 ATA6561，NS 脚是 VIO，仍接 3V3；若模块跳线/焊桥已经把 STBY、NS 固定在正常档，保持跳线即可，不要重复飞线。不要把这几个脚直接接到 ESP GPIO 做动态控制，除非产品明确需要待机/静默模式。
 
-`CLKO` 是 MCP 的时钟输出，不是正常 SPI 通信所需的时钟输入；不使用该输出时可不接。成熟产品可以把它引到测试点，便于测量时钟，但只有确认有诊断/同步用途后才需要接 MCU。这里的“可不接”表示该功能未使用时允许保持未连接，不代表所有排针都可以悬空：`STBY` 和 `NS`/`NSIL` 仍须有确定的默认状态。
+`CLKO` 是 MCP 的时钟输出，不是正常 SPI 通信所需的时钟输入。当前固件的时钟同步通过 SPI 读取 TBC；CLKO 已可选接到 ESP GPIO14（J1.20），并由 PCNT 监测约 4 MHz 输出，短线、共地，建议源端串 100 Ω。注意 GPIO14 在完整产品规划中仍预留给 CAN2.0B2 INT，因此这是开发板临时接法；正式 PCB 应为 CLKO 单独预留测试点/GPIO，或先确认第二路经典 CAN 的 INT 改脚。`STBY` 和 `NS`/`NSIL` 仍须有确定的默认状态。
 
 ## CAN 总线端（DB9）
 

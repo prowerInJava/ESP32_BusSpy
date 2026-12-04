@@ -6,6 +6,7 @@
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "esp_log.h"
+#include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -27,6 +28,9 @@
 #define REG_C1DBTCFG 0x008
 #define REG_C1TDC 0x00C
 #define REG_C1TBC 0x010
+#define REG_OSC 0xE00
+#define MCP_CLOCK_HZ 40000000u
+#define REG_IOCON 0xE04
 #define REG_C1TSCON 0x014
 #define REG_C1TREC 0x034
 #define REG_C1TXQCON 0x050
@@ -55,6 +59,9 @@ static bool s_ready;
 static bool s_offline;
 static uint32_t s_io_failures;
 static uint32_t s_tdc_value;
+static uint32_t s_arb_kbps = 500;
+static uint32_t s_data_kbps = 2000;
+static uint8_t s_sample_point = 80;
 static uint32_t s_rx_drop;
 static bool s_first_rx = true;
 
@@ -256,6 +263,49 @@ static esp_err_t controller_reset(void)
     return err;
 }
 
+static bool calc_bit_timing(uint32_t rate_kbps, uint8_t sample_point,
+                           uint32_t *nbcfg)
+{
+    if (rate_kbps == 0 || sample_point < 50 || sample_point > 95) {
+        return false;
+    }
+    const uint32_t bit_hz = rate_kbps * 1000u;
+    uint32_t best_brp = 0;
+    uint32_t best_t1 = 0, best_t2 = 0;
+    uint32_t best_error = 0xFFFFFFFFu;
+    for (uint32_t brp = 1; brp <= 256; brp++) {
+        const uint32_t total = MCP_CLOCK_HZ / (bit_hz * brp);
+        if (total < 5 || total > 256) {
+            continue;
+        }
+        uint32_t t2 = (total * (100u - sample_point) + 50u) / 100u;
+        if (t2 < 1) t2 = 1;
+        if (t2 > total - 2) t2 = total - 2;
+        const uint32_t t1 = total - 1u - t2;
+        if (t1 < 2) continue;
+        const uint32_t actual = (1u + t1) * 100u / total;
+        const uint32_t error = actual > sample_point
+                                   ? actual - sample_point
+                                   : sample_point - actual;
+        if (error < best_error) {
+            best_error = error;
+            best_brp = brp;
+            best_t1 = t1;
+            best_t2 = t2;
+        }
+        if (best_error == 0) break;
+    }
+    if (best_brp == 0) {
+        return false;
+    }
+    uint32_t sjw = best_t2 < 4 ? best_t2 : 4;
+    *nbcfg = ((best_brp - 1u) << 24) |
+             ((best_t1 - 1u) << 16) |
+             ((best_t2 - 1u) << 8) |
+             (sjw - 1u);
+    return true;
+}
+
 static esp_err_t configure_controller(void)
 {
     /*
@@ -263,17 +313,35 @@ static esp_err_t configure_controller(void)
      * 40 MHz: 500 kbit/s = 80 TQ, 2 Mbit/s = 20 TQ.
      * TXQ: 1 x 64 B. RX FIFO1: 16 x 64 B. Filter 0 accepts all to FIFO1.
      */
-    /* 40 MHz / (1 * 80 TQ) = 500 kbit/s, sample point 81.25%. */
-    esp_err_t err = mcp2518fd_write_reg(REG_C1NBTCFG, 0x003F0E07);
+    uint32_t nbcfg = 0;
+    uint32_t dbcfg = 0;
+    if (!calc_bit_timing(s_arb_kbps, s_sample_point, &nbcfg) ||
+        !calc_bit_timing(s_data_kbps, s_sample_point, &dbcfg)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    esp_err_t err = mcp2518fd_write_reg(REG_C1NBTCFG, nbcfg);
     if (err != ESP_OK) return err;
-
-    /* 40 MHz / (1 * 20 TQ) = 2 Mbit/s, 80% sample point. */
-    if ((err = mcp2518fd_write_reg(REG_C1DBTCFG, 0x000E0303)) != ESP_OK) return err;
+    if ((err = mcp2518fd_write_reg(REG_C1DBTCFG, dbcfg)) != ESP_OK) return err;
     /* TDC off by default; manual/auto values are kept across resets. */
     if ((err = mcp2518fd_write_reg(REG_C1TDC, s_tdc_value)) != ESP_OK) return err;
 
     /* 1 us time base: 40 MHz / 40 = 1 MHz. Used for frame timestamps. */
     if ((err = mcp2518fd_write_reg(REG_C1TSCON, (1u << 16) | 39u)) != ESP_OK) return err;
+
+    /* Optional CLKO reference: 40 MHz / 10 = 4 MHz, clock (not SOF).
+     * SCLKDIV stays 0 so the MCP system clock/TBC are not divided.
+     * The PCNT monitor uses BOARD_CAN1_CLKO_GPIO if the board is wired. */
+    uint32_t osc = 0;
+    if (mcp2518fd_read_reg(REG_OSC, &osc) == ESP_OK) {
+        osc &= ~((3u << 5) | (1u << 4));
+        osc |= (3u << 5);
+        (void)mcp2518fd_write_reg(REG_OSC, osc);
+    }
+    uint32_t iocon = 0;
+    if (mcp2518fd_read_reg(REG_IOCON, &iocon) == ESP_OK) {
+        iocon &= ~(1u << 29);  /* IOCON.SOF = 0: CLKO outputs clock */
+        (void)mcp2518fd_write_reg(REG_IOCON, iocon);
+    }
 
     uint32_t con;
     /* TXQ: 64-byte payload, depth 1, TX enable, FIFO reset. */
@@ -307,8 +375,46 @@ static esp_err_t configure_controller(void)
     return ESP_OK;
 }
 
+static void load_saved_timing(void)
+{
+    nvs_handle_t handle;
+    if (nvs_open("canfd", NVS_READONLY, &handle) != ESP_OK) {
+        return;
+    }
+    uint32_t value = 0;
+    if (nvs_get_u32(handle, "arb", &value) == ESP_OK &&
+        value >= 10 && value <= 1000) {
+        s_arb_kbps = value;
+    }
+    if (nvs_get_u32(handle, "data", &value) == ESP_OK &&
+        value >= 50 && value <= 8000) {
+        s_data_kbps = value;
+    }
+    if (nvs_get_u32(handle, "sample", &value) == ESP_OK &&
+        value >= 50 && value <= 95) {
+        s_sample_point = (uint8_t)value;
+    }
+    nvs_close(handle);
+}
+
+static void save_timing(void)
+{
+    nvs_handle_t handle;
+    if (nvs_open("canfd", NVS_READWRITE, &handle) != ESP_OK) {
+        return;
+    }
+    (void)nvs_set_u32(handle, "arb", s_arb_kbps);
+    (void)nvs_set_u32(handle, "data", s_data_kbps);
+    (void)nvs_set_u32(handle, "sample", s_sample_point);
+    (void)nvs_commit(handle);
+    nvs_close(handle);
+}
+
 esp_err_t mcp2518fd_init(void)
 {
+    if (!s_ready) {
+        load_saved_timing();
+    }
     if (s_ready) {
         return ESP_OK;
     }
@@ -374,6 +480,36 @@ esp_err_t mcp2518fd_init(void)
     s_io_failures = 0;
     ESP_LOGI(TAG, "MCP2518FD configured for 500 kbit/s classic CAN");
     return ESP_OK;
+}
+
+esp_err_t mcp2518fd_set_bitrate(uint32_t arb_kbps, uint32_t data_kbps,
+                                uint8_t sample_point)
+{
+    uint32_t nbcfg = 0;
+    uint32_t dbcfg = 0;
+    if (!calc_bit_timing(arb_kbps, sample_point, &nbcfg) ||
+        !calc_bit_timing(data_kbps, sample_point, &dbcfg)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const uint32_t old_arb = s_arb_kbps;
+    const uint32_t old_data = s_data_kbps;
+    const uint8_t old_sample = s_sample_point;
+    s_arb_kbps = arb_kbps;
+    s_data_kbps = data_kbps;
+    s_sample_point = sample_point;
+    const esp_err_t err = mcp2518fd_set_normal();
+    if (err != ESP_OK) {
+        s_arb_kbps = old_arb;
+        s_data_kbps = old_data;
+        s_sample_point = old_sample;
+        (void)mcp2518fd_set_normal();
+    } else {
+        save_timing();
+    }
+    return err;
 }
 
 esp_err_t mcp2518fd_set_normal(void)
