@@ -10,7 +10,6 @@
 监视 20 个信号就只解 20 个信号所属的那几条报文，和总线上跑了多少帧无关。
 """
 import tkinter as tk
-from tkinter import messagebox
 from typing import Dict, List, Optional, Tuple
 
 import ttkbootstrap as tb
@@ -18,6 +17,7 @@ from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, X, Y
 
 from BusSpyTool.core.database import MessageInfo, SignalInfo
 from BusSpyTool.ui import ui_px
+from BusSpyTool.ui.dialogs import messagebox, simpledialog
 
 
 class WatchItem:
@@ -27,6 +27,7 @@ class WatchItem:
         self.value = None
         self.raw = None
         self.updates = 0
+        self.direction = "-"
 
     @property
     def key(self) -> Tuple[Optional[str], int, bool, str]:
@@ -38,6 +39,7 @@ class SignalPage(tb.Frame):
     COLUMNS = (
         ("message", "报文", 190),
         ("id", "ID", 80),
+        ("dir", "方向", 50),
         ("signal", "信号", 220),
         ("value", "值", 120),
         ("unit", "单位", 70),
@@ -52,6 +54,10 @@ class SignalPage(tb.Frame):
         self.items: Dict[str, WatchItem] = {}
         self.channel_var = tk.StringVar()
         self._auto_loaded_channel = None
+        self._filter_job = None
+        self.msg_filter_var = tk.StringVar()
+        self.sig_filter_var = tk.StringVar()
+        self.dir_filter_var = tk.StringVar(value="ALL")
         self._build()
 
     def _build(self):
@@ -65,7 +71,7 @@ class SignalPage(tb.Frame):
                               lambda _e: self._select_channel())
         tb.Button(bar, text="添加信号…", bootstyle="primary",
                   command=self._add_dialog).pack(side=LEFT, padx=2)
-        tb.Button(bar, text="加载当前通道 RX 信号", bootstyle="info-outline",
+        tb.Button(bar, text="加载当前通道全部信号", bootstyle="info-outline",
                   command=self._load_channel_rx).pack(side=LEFT, padx=2)
         tb.Button(bar, text="删除选中", bootstyle="danger-outline",
                   command=self._remove_selected).pack(side=LEFT, padx=2)
@@ -91,8 +97,56 @@ class SignalPage(tb.Frame):
         self.tree.configure(yscrollcommand=vsb.set)
         vsb.pack(side=RIGHT, fill=Y)
         self.tree.pack(side=LEFT, fill=BOTH, expand=True)
+        self.tree.bind("<Button-1>", self._on_header_click, add="+")
+
+    def _on_header_click(self, event):
+        if self.tree.identify_region(event.x, event.y) != "heading":
+            return
+        column = self.tree.identify_column(event.x)
+        if column == "#3":  # direction
+            menu = tk.Menu(self, tearoff=0)
+            for label in ("ALL", "TX", "RX"):
+                menu.add_radiobutton(label=label, value=label,
+                                     variable=self.dir_filter_var,
+                                     command=self._apply_filter)
+            menu.tk_popup(event.x_root, event.y_root)
+            return
+        if column in ("#1", "#2"):
+            value = simpledialog.askstring(
+                "过滤报文/ID", "输入报文名或 ID 包含的文本（空=全部）",
+                initialvalue=self.msg_filter_var.get(), parent=self)
+            if value is not None:
+                self.msg_filter_var.set(value.strip())
+                self._apply_filter()
+            return
+        if column == "#4":
+            value = simpledialog.askstring(
+                "过滤信号", "输入信号名包含的文本（空=全部）",
+                initialvalue=self.sig_filter_var.get(), parent=self)
+            if value is not None:
+                self.sig_filter_var.set(value.strip())
+                self._apply_filter()
+
+    def _update_filter_headings(self):
+        self.tree.heading("dir", text="方向▾" +
+                          (" [" + self.dir_filter_var.get() + "]"
+                           if self.dir_filter_var.get() != "ALL" else ""))
+        self.tree.heading("message", text="报文▾" +
+                          (" *" if self.msg_filter_var.get() else ""))
+        self.tree.heading("id", text="ID▾" +
+                          (" *" if self.msg_filter_var.get() else ""))
+        self.tree.heading("signal", text="信号▾" +
+                          (" *" if self.sig_filter_var.get() else ""))
 
     # ---------- 列表 ----------
+
+    def _direction_for(self, message):
+        for database in self.owner.databases.databases:
+            if message.name not in database._by_name:
+                continue
+            # DBC 也按被模拟节点判断方向；没选节点时全部按 TX（可发送）。
+            return "TX" if database.message_is_tx(message) else "RX"
+        return "-"
 
     def _sync_channel(self):
         network_dbs = [db for db in self.owner.databases.databases
@@ -122,11 +176,8 @@ class SignalPage(tb.Frame):
         messages = []
         for database in self.owner.databases.databases:
             for info in database.messages:
-                if not info.signals:
-                    continue
-                if database.network and database.message_is_tx(info):
-                    continue
-                messages.append(info)
+                if info.signals:
+                    messages.append(info)
         if not messages:
             if not quiet:
                 messagebox.showinfo("没有信号",
@@ -139,20 +190,58 @@ class SignalPage(tb.Frame):
     def _add_dialog(self):
         messages = self.owner.databases.all_messages()
         if not messages:
-            tk.messagebox.showinfo("没有数据库",
-                                   "请先通过「数据库 -> 加载 DBC/ARXML」载入数据库")
+            messagebox.showinfo("没有数据库",
+                                "请先通过「数据库 -> 加载 DBC/ARXML」载入数据库")
             return
         SignalPickDialog(self, messages, self._add_items)
+
+    def _schedule_filter(self):
+        if self._filter_job is not None:
+            try:
+                self.after_cancel(self._filter_job)
+            except tk.TclError:
+                pass
+        self._filter_job = self.after(150, self._apply_filter)
+
+    def _clear_filters(self):
+        self.msg_filter_var.set("")
+        self.sig_filter_var.set("")
+        self.dir_filter_var.set("ALL")
+        self._apply_filter()
+
+    def _apply_filter(self):
+        self._filter_job = None
+        self._update_filter_headings()
+        wanted_msg = self.msg_filter_var.get().strip().lower()
+        wanted_sig = self.sig_filter_var.get().strip().lower()
+        wanted_dir = self.dir_filter_var.get()
+        for iid in list(self.tree.get_children()):
+            self.tree.detach(iid)
+        for iid, item in self.items.items():
+            if not self.tree.exists(iid):
+                continue
+            message = item.message
+            if wanted_msg and (wanted_msg not in message.name.lower() and
+                               wanted_msg not in message.id_text().lower()):
+                continue
+            if wanted_sig and wanted_sig not in item.signal.name.lower():
+                continue
+            if wanted_dir != "ALL" and item.direction != wanted_dir:
+                continue
+            self.tree.reattach(iid, "", END)
 
     def _add_items(self, picks: List[Tuple[MessageInfo, SignalInfo]]):
         for message, signal in picks:
             item = WatchItem(message, signal)
             if any(existing.key == item.key for existing in self.items.values()):
                 continue
+            direction = self._direction_for(message)
             iid = self.tree.insert("", END, values=(
-                message.name, message.id_text(), signal.name,
+                message.name, message.id_text(), direction, signal.name,
                 "-", signal.unit, signal.range_text, "0", "-"))
+            item.direction = direction
             self.items[iid] = item
+        self._apply_filter()
 
     def _remove_selected(self):
         for iid in self.tree.selection():
@@ -162,6 +251,7 @@ class SignalPage(tb.Frame):
     def clear(self):
         self.tree.delete(*self.tree.get_children())
         self.items.clear()
+        self._apply_filter()
 
     # ---------- 工程序列化 ----------
 
@@ -194,6 +284,17 @@ class SignalPage(tb.Frame):
             self._load_channel_rx(quiet=True)
         if not self.items:
             return
+        # 模拟节点变化后，方向列要跟着更新（DBC 也支持按节点判断 TX/RX）
+        direction_changed = False
+        for iid, item in self.items.items():
+            direction = self._direction_for(item.message)
+            if direction != item.direction:
+                item.direction = direction
+                direction_changed = True
+                if self.tree.exists(iid):
+                    self.tree.set(iid, "dir", direction)
+        if direction_changed and self.dir_filter_var.get() != "ALL":
+            self._apply_filter()
         # 先按报文分组，一条报文只解码一次，供其所有被监视信号共享
         wanted: Dict[Tuple[int, bool], List[str]] = {}
         for iid, item in self.items.items():

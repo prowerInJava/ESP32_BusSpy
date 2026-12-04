@@ -13,7 +13,7 @@
 import threading
 from dataclasses import replace
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import filedialog
 from typing import Dict, Optional
 
 import ttkbootstrap as tb
@@ -22,6 +22,7 @@ from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, X, Y
 from BusSpyTool.core.bstp import Chn, Frame
 from BusSpyTool.core.e2e_config import load_e2e_class_file
 from BusSpyTool.ui import ui_px
+from BusSpyTool.ui.dialogs import messagebox, simpledialog
 from BusSpyTool.ui.signal_editor import SignalEditorDialog
 from BusSpyTool.ui.trace_page import CHN_NAMES
 
@@ -85,7 +86,6 @@ class SendEntry:
 class SendPage(tb.Frame):
     COLUMNS = (
         ("name", "名称", 150),
-        ("dir", "方向", 54),
         ("state", "状态", 58),
         ("chn", "通道", 70),
         ("id", "ID", 86),
@@ -100,6 +100,10 @@ class SendPage(tb.Frame):
         self.owner = owner
         self.entries: Dict[str, SendEntry] = {}
         self._current_message = None
+        self._filter_job = None
+        self.msg_filter_var = tk.StringVar()
+        self.chn_filter_var = tk.StringVar(value="ALL")
+        self.state_filter_var = tk.StringVar(value="ALL")
         self._build()
 
     def _build(self):
@@ -164,9 +168,6 @@ class SendPage(tb.Frame):
                   command=self._pick_from_db).pack(side=LEFT, padx=2)
         tb.Button(row2, text="信号编辑…", bootstyle="info-outline",
                   command=self._pick_for_signal).pack(side=LEFT, padx=2)
-        self.direction_label = tb.Label(row2, text="方向: -",
-                                        bootstyle="secondary")
-        self.direction_label.pack(side=LEFT, padx=8)
 
         row3 = tb.Frame(editor)
         row3.pack(fill=X, pady=(8, 0))
@@ -210,6 +211,43 @@ class SendPage(tb.Frame):
         self.tree.pack(side=LEFT, fill=BOTH, expand=True)
         self.tree.tag_configure("running", foreground="#2ecc71")
         self.tree.bind("<Double-1>", lambda _e: self._send_selected())
+        self.tree.bind("<Button-1>", self._on_header_click, add="+")
+
+    def _on_header_click(self, event):
+        if self.tree.identify_region(event.x, event.y) != "heading":
+            return
+        column = self.tree.identify_column(event.x)
+        if column == "#1":
+            value = simpledialog.askstring(
+                "过滤名称/ID", "输入名称或 ID 包含的文本（空=全部）",
+                initialvalue=self.msg_filter_var.get(), parent=self)
+            if value is not None:
+                self.msg_filter_var.set(value.strip())
+                self._apply_filter()
+        elif column == "#2":
+            menu = tk.Menu(self, tearoff=0)
+            for label in ("ALL", "RUNNING", "STOPPED"):
+                menu.add_radiobutton(label=label, value=label,
+                                     variable=self.state_filter_var,
+                                     command=self._apply_filter)
+            menu.tk_popup(event.x_root, event.y_root)
+        elif column == "#3":
+            menu = tk.Menu(self, tearoff=0)
+            for label in ["ALL"] + list(CHN_NAMES.values()):
+                menu.add_radiobutton(label=label, value=label,
+                                     variable=self.chn_filter_var,
+                                     command=self._apply_filter)
+            menu.tk_popup(event.x_root, event.y_root)
+
+    def _update_filter_headings(self):
+        self.tree.heading("name", text="名称▾" +
+                          (" *" if self.msg_filter_var.get() else ""))
+        self.tree.heading("state", text="状态▾" +
+                          (" [" + self.state_filter_var.get() + "]"
+                           if self.state_filter_var.get() != "ALL" else ""))
+        self.tree.heading("chn", text="通道▾" +
+                          (" [" + self.chn_filter_var.get() + "]"
+                           if self.chn_filter_var.get() != "ALL" else ""))
 
     # ---------- 编辑区 ----------
 
@@ -251,6 +289,40 @@ class SendPage(tb.Frame):
             can_id=can_id, data=data, chn=self._chn_value(),
             fd=self.fd_var.get(), brs=self.brs_var.get() and self.fd_var.get(),
             ide=self.ext_var.get(), tx=True)
+
+    def _schedule_filter(self):
+        if self._filter_job is not None:
+            try:
+                self.after_cancel(self._filter_job)
+            except tk.TclError:
+                pass
+        self._filter_job = self.after(150, self._apply_filter)
+
+    def _clear_filters(self):
+        self.msg_filter_var.set("")
+        self.chn_filter_var.set("ALL")
+        self.state_filter_var.set("ALL")
+        self._apply_filter()
+
+    def _apply_filter(self):
+        self._filter_job = None
+        self._update_filter_headings()
+        wanted = self.msg_filter_var.get().strip().lower()
+        channel = self.chn_filter_var.get()
+        state = self.state_filter_var.get()
+        for iid in list(self.tree.get_children()):
+            self.tree.detach(iid)
+        for iid, entry in self.entries.items():
+            frame = entry.frame
+            if wanted and wanted not in entry.name.lower() and                     wanted not in frame.id_text().lower():
+                continue
+            if channel != "ALL" and CHN_NAMES.get(frame.chn, str(frame.chn)) != channel:
+                continue
+            if state == "RUNNING" and not entry.running:
+                continue
+            if state == "STOPPED" and entry.running:
+                continue
+            self.tree.reattach(iid, "", END)
 
     def _pick_from_db(self):
         messages = self.owner.databases.all_messages(tx_only=True)
@@ -315,13 +387,6 @@ class SendPage(tb.Frame):
                 text=f"E2E: {config.message_name} ({len(config.groups)} 组)")
         else:
             self.e2e_label.configure(text="E2E: 未配置")
-        direction = self._direction_for(name)
-        if direction:
-            self.direction_label.configure(
-                text=f"方向: {direction}  "
-                     f"({'发往 ADCU' if direction == 'TX' else '来自 ADCU'})")
-        else:
-            self.direction_label.configure(text="方向: -")
         network_dbs = [db for db in self.owner.databases.databases
                        if db.network]
         if network_dbs:
@@ -330,17 +395,6 @@ class SendPage(tb.Frame):
                 text=f"模拟节点: {', '.join(nodes) if nodes else '-'}")
         else:
             self.sim_label.configure(text="模拟节点: raw / 无 ARXML")
-
-    def _direction_for(self, name: str) -> str:
-        if not name:
-            return ""
-        for db in self.owner.databases.databases:
-            info = db.message_by_name(name)
-            if info is not None:
-                if not db.network:
-                    return ""
-                return "TX" if db.message_is_tx(info) else "RX"
-        return ""
 
     def _load_e2e(self):
         paths = filedialog.askopenfilenames(
@@ -402,6 +456,7 @@ class SendPage(tb.Frame):
         iid = self.tree.insert("", END, values=self._values(entry))
         self.entries[iid] = entry
         self._update_e2e_label()
+        self._apply_filter()
         self.owner.mark_project_dirty()
 
     # ---------- 工程序列化 ----------
@@ -421,6 +476,7 @@ class SendPage(tb.Frame):
                 continue
             iid = self.tree.insert("", END, values=self._values(entry))
             self.entries[iid] = entry
+        self._apply_filter()
 
     def _values(self, entry: SendEntry):
         frame = entry.frame
@@ -429,7 +485,6 @@ class SendPage(tb.Frame):
             kind += "+BRS"
         return (
             entry.name,
-            self._direction_for(entry.message_name) or "-",
             "运行中" if entry.running else "停止",
             CHN_NAMES.get(frame.chn, str(frame.chn)),
             frame.id_text(),
@@ -494,6 +549,7 @@ class SendPage(tb.Frame):
                                          int(entry.period_ms * 1000))
         entry.slot_id = slot
         self._refresh_row(iid)
+        self._apply_filter()
 
     def _start_e2e(self, iid):
         entry = self.entries[iid]
@@ -516,6 +572,7 @@ class SendPage(tb.Frame):
             target=worker, name=f"e2e-{entry.name}", daemon=True)
         entry.host_thread.start()
         self._refresh_row(iid)
+        self._apply_filter()
 
     def _stop_selected(self):
         for iid in self._selected():
@@ -534,6 +591,7 @@ class SendPage(tb.Frame):
                 self.owner.device.remove_cyc(entry.slot_id)
             entry.slot_id = None
         self._refresh_row(iid)
+        self._apply_filter()
 
     def _bulk(self, start: bool):
         if start and not self.owner.require_device():
@@ -546,6 +604,7 @@ class SendPage(tb.Frame):
             self._stop(iid)
             self.tree.delete(iid)
             self.entries.pop(iid, None)
+        self._apply_filter()
         self.owner.mark_project_dirty()
 
     def on_disconnect(self):

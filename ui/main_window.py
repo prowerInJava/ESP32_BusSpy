@@ -19,7 +19,7 @@ import json
 import os
 import sys
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import filedialog
 from typing import Optional
 
 import ttkbootstrap as tb
@@ -41,6 +41,7 @@ from BusSpyTool.ui import (apply_titlebar_mode, apply_ui_scale,
 from BusSpyTool.ui.database_dialogs import (
     NetworkDialog, load_database_with_progress,
 )
+from BusSpyTool.ui.dialogs import messagebox
 from BusSpyTool.ui.eth_page import EthPage
 from BusSpyTool.ui.graph_page import GraphPage
 from BusSpyTool.ui.log_page import LogDock, LogPage
@@ -585,48 +586,62 @@ class MainWindow(tb.Window):
             short_name = database.name
             if len(short_name) > 30:
                 short_name = short_name[:27] + "..."
+            roles = ",".join(sorted(database.simulated_nodes)) or "-"
             if database.load_error:
                 label = f"[加载失败] {short_name}"
             elif database.network:
-                roles = ",".join(sorted(database.simulated_nodes)) or "-"
                 label = (f"{database.active_channel} | 模拟 {roles} | "
+                         f"{short_name} ({len(database.messages)})")
+            elif database.simulated_nodes:
+                label = (f"模拟 {roles} | "
                          f"{short_name} ({len(database.messages)})")
             else:
                 label = f"{short_name} ({len(database.messages)})"
             full_label = database.name
             if database.network:
-                roles = ",".join(sorted(database.simulated_nodes)) or "-"
                 full_label = (f"{database.active_channel} | 模拟 {roles}" +
                               chr(10) + database.name)
+            elif database.simulated_nodes:
+                full_label = f"模拟 {roles}" + chr(10) + database.name
             root = self.db_tree.insert("", END, iid=f"db::{database.path}",
                                        text=label, open=True)
             self._db_tooltips[root] = full_label
             if database.load_error:
                 continue
-            if database.network:
+            node_names = (list(database.network.nodes)
+                          if database.network else database.nodes)
+            if node_names:
                 nodes_root = self.db_tree.insert(
-                    root, END, text=f"节点 ({len(database.network.nodes)})",
-                    open=True)
-                for node in database.network.nodes:
+                    root, END, text=f"节点 ({len(node_names)})", open=True)
+                for node in node_names:
                     selected = node in database.simulated_nodes
-                    channel_infos = [info for info in
-                                     database.all_channel_messages
-                                     if info.channel == database.active_channel]
-                    tx = sum(1 for info in channel_infos
-                             if database.message_is_tx(info, [node]))
-                    rx = len(channel_infos) - tx
+                    if database.network:
+                        channel_infos = [info for info in
+                                         database.all_channel_messages
+                                         if info.channel ==
+                                         database.active_channel]
+                        tx = sum(1 for info in channel_infos
+                                 if database.message_is_tx(info, [node]))
+                        rx = len(channel_infos) - tx
+                    else:
+                        tx = sum(1 for info in database.messages
+                                 if node in info.senders)
+                        rx = sum(1 for info in database.messages
+                                 if node in info.receivers)
                     marker = "●" if selected else "○"
+                    node_iid = f"node::{database.path}::{node}"
+                    self._db_tooltips[node_iid] = (
+                        f"双击切换模拟节点：{node}\n"
+                        f"模拟后该节点发送的报文记为 TX，其余记为 RX")
                     self.db_tree.insert(
                         nodes_root, END,
-                        iid=f"node::{database.path}::{node}",
+                        iid=node_iid,
                         text=f"{marker} {node:<10}   TX {tx:3d}   RX {rx:3d}",
                         tags=("simulated",) if selected else ("node",))
             messages = self.db_tree.insert(root, END, text="报文", open=False)
             # 只挂前 500 条，几万条报文全挂进 Treeview 会卡住界面
             for info in database.messages[:500]:
-                direction = ""
-                if database.network:
-                    direction = "TX " if database.message_is_tx(info) else "RX "
+                direction = ("TX " if database.message_is_tx(info) else "RX ")
                 node = self.db_tree.insert(
                     messages, END,
                     text=f"{direction}{info.id_text()}  {info.name}")
@@ -680,10 +695,13 @@ class MainWindow(tb.Window):
             _prefix, path, node = iid.split("::", 2)
             database = next((db for db in self.databases.databases
                              if db.path == path), None)
-            if database is None or not database.network:
+            if database is None:
                 return
             selected = set(database.simulated_nodes)
-            if node in selected and len(selected) > 1:
+            if node in selected:
+                # ARXML 至少保留一个模拟节点；DBC 允许清空（只监视不模拟）
+                if database.network and len(selected) <= 1:
+                    return
                 selected.remove(node)
                 action = "取消模拟"
             else:
@@ -770,6 +788,7 @@ class MainWindow(tb.Window):
             item = {"path": db.path, "channel": db.chn}
             if db.network:
                 item["arxml_channel"] = db.active_channel
+            if db.simulated_nodes:
                 item["nodes"] = sorted(db.simulated_nodes)
             project.databases.append(item)
         project.device = {"mode": self.conn_mode.get(),

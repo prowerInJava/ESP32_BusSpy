@@ -212,7 +212,10 @@ class CanDatabase:
                 is_extended=bool(message["extended"]),
                 is_fd=bool(message["is_fd"]),
                 cycle_ms=message.get("cycle_ms"),
-                senders=[message.get("sender", "")],
+                senders=([message["sender"]]
+                         if message.get("sender") else []),
+                receivers=sorted(set(message.get("receivers", []))
+                                 - {"Vector__XXX"}),
                 signals=signals,
             )
             self._messages[(None, info.frame_id, info.is_extended)] = info
@@ -232,6 +235,8 @@ class CanDatabase:
                 is_fd=bool(getattr(msg, "is_fd", False)),
                 cycle_ms=getattr(msg, "cycle_time", None),
                 senders=list(getattr(msg, "senders", []) or []),
+                receivers=sorted(set(getattr(msg, "receivers", []) or [])
+                                 - {"Vector__XXX"}),
                 comment=getattr(msg, "comment", "") or "",
                 signals=[self._signal_info(s) for s in getattr(msg, "signals", [])],
             )
@@ -409,6 +414,8 @@ class CanDatabase:
         names = set()
         for info in self._messages.values():
             names.update(info.senders)
+            names.update(info.receivers)
+        names.discard("Vector__XXX")
         return sorted(names)
 
     def message_by_id(self, frame_id: int, is_extended: bool = False,
@@ -425,23 +432,36 @@ class CanDatabase:
 
     def set_selection(self, channel: Optional[str] = None,
                       nodes: Optional[Iterable[str]] = None):
-        """Select the active ARXML cluster and the ECUs to simulate."""
-        if not self.network:
+        """Select the active ARXML cluster and the ECUs to simulate.
+
+        DBC 没有 cluster 概念，channel 参数会被忽略；simulated_nodes 仍然可用来
+        决定一条报文相对被模拟节点是 TX 还是 RX。
+        """
+        if self.network:
+            if channel in self.network.channels:
+                self.active_channel = channel
+            if nodes is not None:
+                self.simulated_nodes = {node for node in nodes
+                                        if node in self.network.nodes}
+            if not self.simulated_nodes and self.network.ecu:
+                self.simulated_nodes = {self.network.ecu}
+            self._build_e2e_configs()
             return
-        if channel in self.network.channels:
-            self.active_channel = channel
         if nodes is not None:
+            known = set(self.nodes)
             self.simulated_nodes = {node for node in nodes
-                                    if node in self.network.nodes}
-        if not self.simulated_nodes and self.network.ecu:
-            self.simulated_nodes = {self.network.ecu}
-        self._build_e2e_configs()
+                                    if node in known}
 
     def message_is_tx(self, info: MessageInfo,
                       nodes: Optional[Iterable[str]] = None) -> bool:
         """Whether the selected simulated node(s) transmit this frame."""
         if not self.network:
-            return True
+            selected = (set(nodes) if nodes is not None
+                        else set(self.simulated_nodes))
+            # 没选节点时保持旧行为：DBC 里的报文都可以发。
+            if not selected:
+                return True
+            return bool(selected & set(info.senders))
         selected = set(nodes) if nodes is not None else set(self.simulated_nodes)
         if not selected:
             selected = {self.network.ecu}
@@ -534,6 +554,8 @@ class DatabaseManager:
         db.load(progress=progress)
         if db.network and channel is not None:
             db.set_selection(channel, nodes)
+        elif nodes is not None:
+            db.set_selection(None, nodes)
         self._dbs.append(db)
         return db
 
@@ -607,6 +629,6 @@ class DatabaseManager:
 
     def set_selection(self, channel: str,
                       nodes: Iterable[str]) -> None:
+        nodes = list(nodes)
         for db in self._dbs:
-            if db.network:
-                db.set_selection(channel, nodes)
+            db.set_selection(channel if db.network else None, nodes)
