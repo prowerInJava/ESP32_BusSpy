@@ -57,6 +57,17 @@ static void show_status(const char *line1, const char *line2,
     ESP_ERROR_CHECK(oled_flush());
 }
 
+static void boot_step(const char *item, const char *result)
+{
+    oled_clear_buffer();
+    oled_draw_text("BusSpy", 2, 2);
+    oled_draw_text("SELF TEST", 2, 18);
+    oled_draw_text(item, 2, 34);
+    oled_draw_text(result, 66, 34);
+    ESP_ERROR_CHECK(oled_flush());
+    vTaskDelay(pdMS_TO_TICKS(140));
+}
+
 /* Two-column status page: labels on the left, values right-aligned. */
 static void status_task(void *arg)
 {
@@ -197,19 +208,27 @@ void app_main(void)
             ESP_LOGI(TAG, "Entering deep sleep (MCP 5V absent)");
             esp_deep_sleep_start();
         }
-        show_status("BusSpy", "CAN-FD 1",
-                    initialized ? "BUS FAIL" : "INIT FAIL",
-                    initialized ? "CHECK 5V" : "RETRY");
+        boot_step("MCP2518", initialized ? "CHECK 5V" : "RETRY");
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 
+    boot_step("MCP2518", "OK");
+
     /* Establish the MCP/ESP mapping before cyclic slots are created. */
     clock_sync_reset();
-    (void)clock_sync_sample();
+    const bool clock_ok = clock_sync_sample();
+    boot_step("CLOCK", clock_ok ? "OK" : "WARN");
+
+    const uint32_t trec = mcp2518fd_debug_trec();
+    boot_step("BUS", (trec & ((1u << 21) | (1u << 20) | (1u << 19)))
+                          ? "WARN" : "OK");
     (void)clock_ref_start();
     ESP_ERROR_CHECK(bstp_link_start());
     if (usb_link_start() != ESP_OK) {
         ESP_LOGW(TAG, "Native USB CDC unavailable; UART0 BSTP remains active");
+        boot_step("USB", "WARN");
+    } else {
+        boot_step("USB", "OK");
     }
     if (xTaskCreate(can_rx_task, "can_rx", 4096, NULL, 7, NULL) != pdPASS) {
         ESP_LOGE(TAG, "Could not start CAN RX task");
