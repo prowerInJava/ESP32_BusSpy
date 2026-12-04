@@ -97,6 +97,10 @@ The GUI's **CAN-FD / TDC 配置** dialog defaults to `Off` and can run
   cannot be detected until a TX attempt raises TEC/REC or a bus error; there is
   no 5 V sense GPIO on the current prototype. Losing the controller/SPI supply
   is detected after three failed SPI transactions.
+- `clock_sync.c` samples MCP2518FD TBC against `esp_timer_get_time()` every
+  500 ms and exposes ESP↔MCP microsecond conversion plus offset/drift. Cyclic
+  TX still schedules on the ESP timer; the sync layer is for future
+  bus-time-based scheduling and unified TX/RX timestamps.
 - `CONFIG_FREERTOS_HZ` must stay >= 1000. At 100 Hz, `pdMS_TO_TICKS(1/2)`
   becomes zero and the CAN/cyclic tasks busy-spin, tripping the task watchdog.
   `tools/build_firmware.sh` now rejects a stale low tick; critical short sleeps
