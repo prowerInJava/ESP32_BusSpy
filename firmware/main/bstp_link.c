@@ -7,12 +7,14 @@
 #include "driver/uart.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
 
+#include "clock_ref.h"
 #include "usb_link.h"
 #define BSTP_MAGIC 0x50545342u
 #define BSTP_VERSION 1
@@ -829,6 +831,105 @@ static void handle_packet(uint8_t msg_type, uint16_t seq,
     }
 }
 
+static void text_command(const char *line)
+{
+    char reply[640];
+    int length = 0;
+    if (strcmp(line, "help") == 0) {
+        length = snprintf(reply, sizeof(reply),
+            "BusSpy serial console\r\n"
+            "  help  - this help\r\n"
+            "  stat  - device status\r\n"
+            "  reset - reboot the ESP32\r\n"
+            "BSTP binary protocol is active on this UART.\r\n"
+            "TDC is configured by the host (Off/Auto/Manual);\r\n"
+            "TDC = Transmitter Delay Compensation.\r\n");
+    } else if (strcmp(line, "stat") == 0) {
+        uint32_t rx = 0, tx = 0, fail = 0;
+        bstp_link_get_counters(&rx, &tx, &fail);
+        uint32_t slots = 0;
+        uint32_t miss = 0;
+        if (s_cyc_lock != NULL &&
+            xSemaphoreTake(s_cyc_lock, pdMS_TO_TICKS(20)) == pdTRUE) {
+            for (int i = 0; i < MAX_CYC_SLOTS; i++) {
+                if (s_cyc[i].used) {
+                    slots++;
+                    miss += s_cyc[i].miss;
+                }
+            }
+            xSemaphoreGive(s_cyc_lock);
+        }
+        const uint32_t trec = mcp2518fd_debug_trec();
+        clock_sync_status_t sync;
+        clock_sync_get_status(&sync);
+        const char *state = !mcp2518fd_is_ready() ? "BUS FAIL" :
+                            (mcp2518fd_is_offline() ? "OFFLINE" :
+                             (bstp_link_bus_fault() ? "BUS FAULT" : "READY"));
+        length = snprintf(reply, sizeof(reply),
+            "BusSpy %s\r\n"
+            "state=%s  host=%s\r\n"
+            "uptime=%lld us\r\n"
+            "rx=%lu tx=%lu fail=%lu\r\n"
+            "cyc_slots=%lu cyc_miss=%lu p99=%lu us\r\n"
+            "TEC=%lu REC=%lu\r\n"
+            "clock_valid=%d offset=%lld us drift=%ld ppm clko=%lu Hz\r\n",
+            esp_app_get_description()->version, state,
+            bstp_link_host_connected() ? "UP" : "DOWN",
+            (long long)esp_timer_get_time(),
+            (unsigned long)rx, (unsigned long)tx, (unsigned long)fail,
+            (unsigned long)slots, (unsigned long)miss,
+            (unsigned long)jitter_p99(),
+            (unsigned long)((trec >> 8) & 0xFF),
+            (unsigned long)(trec & 0xFF),
+            (int)sync.valid, (long long)sync.offset_us,
+            (long)sync.drift_ppm, (unsigned long)clock_ref_hz());
+    } else if (strcmp(line, "reset") == 0) {
+        length = snprintf(reply, sizeof(reply), "resetting...\r\n");
+        (void)uart_write_bytes(BSTP_UART, reply, (size_t)length);
+        vTaskDelay(pdMS_TO_TICKS(50));
+        esp_restart();
+        return;
+    } else {
+        length = snprintf(reply, sizeof(reply),
+                          "unknown command '%s'; type help\r\n", line);
+    }
+    if (length > 0) {
+        if (length > (int)sizeof(reply)) length = (int)sizeof(reply);
+        (void)uart_write_bytes(BSTP_UART, reply, (size_t)length);
+    }
+}
+
+static bool process_text_line(void)
+{
+    if (s_rx_len >= 4 && memcmp(s_rx_buf, "BSTP", 4) == 0) {
+        return false;
+    }
+    size_t end = 0;
+    while (end < s_rx_len && s_rx_buf[end] != '\r' &&
+           s_rx_buf[end] != '\n') {
+        end++;
+    }
+    if (end == s_rx_len) {
+        return false;
+    }
+    char line[48];
+    size_t copy = end < sizeof(line) - 1 ? end : sizeof(line) - 1;
+    memcpy(line, s_rx_buf, copy);
+    line[copy] = '\0';
+    while (copy > 0 && (line[copy - 1] == ' ' || line[copy - 1] == '\t')) {
+        line[--copy] = '\0';
+    }
+    size_t skip = end;
+    while (skip < s_rx_len &&
+           (s_rx_buf[skip] == '\r' || s_rx_buf[skip] == '\n')) {
+        skip++;
+    }
+    memmove(s_rx_buf, s_rx_buf + skip, s_rx_len - skip);
+    s_rx_len -= skip;
+    text_command(line);
+    return true;
+}
+
 static void bstp_task(void *arg)
 {
     (void)arg;
@@ -855,6 +956,10 @@ static void bstp_task(void *arg)
             }
             memcpy(&s_rx_buf[s_rx_len], usb_chunk, usb_got);
             s_rx_len += usb_got;
+        }
+
+        while (process_text_line()) {
+            /* Consume one UART/USB text command at a time. */
         }
 
         size_t consumed = 0;
