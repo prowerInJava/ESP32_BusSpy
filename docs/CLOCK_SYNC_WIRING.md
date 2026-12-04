@@ -37,9 +37,20 @@ CAN2.0B 2 INT
 
 ## 当前固件状态
 
-固件目前**不消费 CLKO**，仍使用 SPI TBC + `clock_sync` 软件同步。
-接线后不会自动改变同步算法；如果后续要使用 CLKO 做硬件参考，需要增加
-PCNT/定时器捕获和相应配置。
+固件目前会配置 MCP CLKO 为约 **4 MHz**，并在 GPIO14 上用 PCNT 监测
+频率；`clock_sync` 仍然用 SPI TBC 做 ESP↔MCP 映射。CLKO 是硬件参考/
+验证信号，不是 ESP32 的系统时钟输入；ESP32-S3 不能直接把 GPIO 时钟当作
+`esp_timer` 时钟源。
+
+实测日志示例：
+
+```text
+clock_sync: samples=20 mcp=9736343 esp=9919255 offset=-182912 us
+            drift=38 ppm clko=3994451 Hz
+```
+
+PCNT 频率受任务采样和计数窗口影响，不能直接当作 ppm 级绝对精度；
+它用于确认 CLKO 有输出和观察 MCP 时钟趋势。
 
 ## 双路规划
 

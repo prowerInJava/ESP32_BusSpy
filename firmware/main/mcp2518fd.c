@@ -27,6 +27,8 @@
 #define REG_C1DBTCFG 0x008
 #define REG_C1TDC 0x00C
 #define REG_C1TBC 0x010
+#define REG_OSC 0xE00
+#define REG_IOCON 0xE04
 #define REG_C1TSCON 0x014
 #define REG_C1TREC 0x034
 #define REG_C1TXQCON 0x050
@@ -274,6 +276,21 @@ static esp_err_t configure_controller(void)
 
     /* 1 us time base: 40 MHz / 40 = 1 MHz. Used for frame timestamps. */
     if ((err = mcp2518fd_write_reg(REG_C1TSCON, (1u << 16) | 39u)) != ESP_OK) return err;
+
+    /* Optional CLKO reference: 40 MHz / 10 = 4 MHz, clock (not SOF).
+     * SCLKDIV stays 0 so the MCP system clock/TBC are not divided.
+     * The PCNT monitor uses BOARD_CAN1_CLKO_GPIO if the board is wired. */
+    uint32_t osc = 0;
+    if (mcp2518fd_read_reg(REG_OSC, &osc) == ESP_OK) {
+        osc &= ~((3u << 5) | (1u << 4));
+        osc |= (3u << 5);
+        (void)mcp2518fd_write_reg(REG_OSC, osc);
+    }
+    uint32_t iocon = 0;
+    if (mcp2518fd_read_reg(REG_IOCON, &iocon) == ESP_OK) {
+        iocon &= ~(1u << 29);  /* IOCON.SOF = 0: CLKO outputs clock */
+        (void)mcp2518fd_write_reg(REG_IOCON, iocon);
+    }
 
     uint32_t con;
     /* TXQ: 64-byte payload, depth 1, TX enable, FIFO reset. */

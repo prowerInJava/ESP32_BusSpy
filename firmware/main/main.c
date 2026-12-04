@@ -14,6 +14,7 @@
 #include "board.h"
 #include "bstp_link.h"
 #include "clock_sync.h"
+#include "clock_ref.h"
 #include "mcp2518fd.h"
 #include "driver/gpio.h"
 #include "oled.h"
@@ -205,6 +206,7 @@ void app_main(void)
     /* Establish the MCP/ESP mapping before cyclic slots are created. */
     clock_sync_reset();
     (void)clock_sync_sample();
+    (void)clock_ref_start();
     ESP_ERROR_CHECK(bstp_link_start());
     if (usb_link_start() != ESP_OK) {
         ESP_LOGW(TAG, "Native USB CDC unavailable; UART0 BSTP remains active");

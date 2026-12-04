@@ -1,5 +1,7 @@
 #include "clock_sync.h"
 
+#include "clock_ref.h"
+
 #include <stddef.h>
 
 #include "esp_log.h"
@@ -85,10 +87,12 @@ bool clock_sync_sample(void)
     taskEXIT_CRITICAL(&s_lock);
     if ((samples % 20u) == 0u) {
         ESP_LOGI(TAG,
-                 "samples=%lu mcp=%llu esp=%lld offset=%lld us drift=%d ppm",
+                 "samples=%lu mcp=%llu esp=%lld offset=%lld us "
+                 "drift=%d ppm clko=%lu Hz",
                  (unsigned long)samples, (unsigned long long)mcp,
                  (long long)esp, (long long)offset,
-                 (int)((scale - 1.0) * 1000000.0));
+                 (int)((scale - 1.0) * 1000000.0),
+                 (unsigned long)clock_ref_hz());
     }
     return true;
 }
