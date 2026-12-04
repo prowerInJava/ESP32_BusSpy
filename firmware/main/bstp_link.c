@@ -1,5 +1,6 @@
 #include "bstp_link.h"
 #include "clock_sync.h"
+#include "esp_app_desc.h"
 
 #include <string.h>
 
@@ -777,7 +778,10 @@ static void handle_packet(uint8_t msg_type, uint16_t seq,
     s_last_host_tick = xTaskGetTickCount();
     switch (msg_type) {
     case MSG_HELLO: {
-        uint8_t info[4] = {1, HELLO_FLAG_RX_SEQ | HELLO_FLAG_TX_ECHO, 0, 0};
+        uint8_t info[4 + sizeof(((esp_app_desc_t *)0)->version)] = {
+            1, HELLO_FLAG_RX_SEQ | HELLO_FLAG_TX_ECHO, 0, 0};
+        const esp_app_desc_t *desc = esp_app_get_description();
+        memcpy(info + 4, desc->version, sizeof(desc->version));
         send_packet(MSG_HELLO_ACK, seq, info, sizeof(info));
         break;
     }
