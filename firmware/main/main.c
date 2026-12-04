@@ -4,6 +4,7 @@
 
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_app_desc.h"
 #include "esp_sleep.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -158,7 +159,8 @@ static void mcp_monitor_task(void *arg)
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "BusSpy product firmware starting (reset=%d wake=%d)",
+    ESP_LOGI(TAG, "BusSpy product firmware %s starting (reset=%d wake=%d)",
+             esp_app_get_description()->version,
              (int)esp_reset_reason(),
              (unsigned)esp_sleep_get_wakeup_causes());
 
