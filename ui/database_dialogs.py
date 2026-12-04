@@ -7,12 +7,12 @@ import queue
 import threading
 import tkinter as tk
 from tkinter import END, LEFT, RIGHT, BOTH, X, Y
-from tkinter import messagebox
 from typing import Iterable, Optional, Tuple
 
 import ttkbootstrap as tb
 
 from BusSpyTool.core.database import CanDatabase
+from BusSpyTool.ui.dialogs import messagebox
 
 
 def _center_on_parent(window, parent) -> None:
@@ -196,4 +196,7 @@ def load_database_with_progress(parent, path: str, chn: int = 0,
             if picker.result is None:
                 return None
             db.set_selection(*picker.result)
+    elif nodes is not None:
+        # DBC 没有通道概念，恢复工程时只还原模拟节点。
+        db.set_selection(None, nodes)
     return db

@@ -68,6 +68,7 @@ class Device:
         self._config_ack: Optional[bstp.ConfigAck] = None
         self._hello_event = threading.Event()
         self._rx_seq_capable = False
+        self._tx_echo_capable = False
         self.firmware_version: Optional[str] = None
         self.last_ctrl_ack: Optional[Tuple[int, int]] = None
         self._cyc_slots: Dict[int, bstp.CycSlot] = {}
@@ -98,6 +99,7 @@ class Device:
         self._stop.clear()
         self._last_rx_seq = None
         self._rx_seq_capable = False
+        self._tx_echo_capable = False
         self.last_ctrl_ack = None
         self._hello_event.clear()
         self.connected = True
@@ -185,7 +187,9 @@ class Device:
         ok = True
         for packet in bstp.pack_frames(frames, MsgType.TX_FRAME, self._take_seq()):
             ok = self._send(packet) and ok
-        if ok:
+        # New firmware echoes every successful TX with F_TX. Counting both
+        # the command and the echo would double the TX counter.
+        if ok and not self._tx_echo_capable:
             self.counters.tx_frames += len(frames)
         return ok
 
@@ -282,7 +286,11 @@ class Device:
             except bstp.BstpError:
                 self.counters.bad_packets += 1
                 return
-            self.counters.rx_frames += len(frames)
+            rx_count = sum(1 for frame in frames if not frame.tx)
+            tx_count = len(frames) - rx_count
+            self.counters.rx_frames += rx_count
+            if self._tx_echo_capable:
+                self.counters.tx_frames += tx_count
             for callback in self._listeners:
                 try:
                     callback(frames)
@@ -304,6 +312,9 @@ class Device:
             self._rx_seq_capable = (
                 len(payload) >= 2 and
                 bool(payload[1] & bstp.HelloFlags.RX_SEQ))
+            self._tx_echo_capable = (
+                len(payload) >= 2 and
+                bool(payload[1] & bstp.HelloFlags.TX_ECHO))
             if len(payload) > 4:
                 raw = bytes(payload[4:]).split(b"\x00", 1)[0]
                 if raw:
