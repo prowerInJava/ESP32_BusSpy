@@ -83,3 +83,45 @@ RESULT    PASS
 | 正常应用加载 | ESP-IDF bootloader |
 | OTA / 回滚 | ESP-IDF bootloader + OTA partition |
 | Secure Boot | bootloader/efuse |
+
+## 串口文本命令
+
+UART0 / CH343P 上除 BSTP 二进制协议外，还支持三个基础文本命令：
+
+```text
+help
+stat
+reset
+```
+
+示例：
+
+```text
+help
+BusSpy serial console
+  help  - this help
+  stat  - device status
+  reset - reboot the ESP32
+
+stat
+BusSpy 0.1.0
+state=READY  host=DOWN
+uptime=7978265 us
+rx=0 tx=0 fail=0
+cyc_slots=0 cyc_miss=0 p99=0 us
+TEC=0 REC=0
+clock_valid=1 offset=-186052 us drift=31 ppm clko=3994655 Hz
+
+reset
+resetting...
+```
+
+注意：
+
+- 这些命令走 UART0 文本行；
+- BSTP 二进制包仍使用同一个 UART，不会被文本命令替代；
+- `reset` 会重启 ESP32，monitor 可能断开再重连；
+- TDC 不在这三个基础命令里，`tdc off` 不是串口命令，TDC 通过上位机
+  `CFG_SET`/GUI 配置。
+- TDC 是 Transmitter Delay Compensation（发送延迟补偿），用于高数据
+  速率下补偿收发器环路延迟；Off 表示不补偿，Auto/Manual 由上位机配置。
