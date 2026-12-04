@@ -202,6 +202,9 @@ void app_main(void)
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 
+    /* Establish the MCP/ESP mapping before cyclic slots are created. */
+    clock_sync_reset();
+    (void)clock_sync_sample();
     ESP_ERROR_CHECK(bstp_link_start());
     if (usb_link_start() != ESP_OK) {
         ESP_LOGW(TAG, "Native USB CDC unavailable; UART0 BSTP remains active");

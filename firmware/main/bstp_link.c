@@ -1,4 +1,5 @@
 #include "bstp_link.h"
+#include "clock_sync.h"
 
 #include <string.h>
 
@@ -33,6 +34,7 @@
 
 /* HELLO_ACK feature flags. Bit 0: RX_FRAME.seq is a real packet counter. */
 #define HELLO_FLAG_RX_SEQ 0x01
+#define HELLO_FLAG_TX_ECHO 0x02
 
 #define CTRL_BUS_ON 4
 #define CTRL_BUS_OFF 5
@@ -116,10 +118,25 @@ typedef struct {
     bool used;
     uint16_t slot_id;
     uint32_t period_us;
-    int64_t next_due_us;
+    int64_t next_due_mcp_us;
     uint32_t miss;
     mcp2518fd_frame_t frame;
 } cyc_slot_t;
+
+static int64_t timebase_now_mcp(void)
+{
+    clock_sync_status_t sync;
+    clock_sync_get_status(&sync);
+    const int64_t esp = esp_timer_get_time();
+    return sync.valid ? clock_sync_esp_to_mcp(esp) : esp;
+}
+
+static int64_t timebase_mcp_to_esp(int64_t mcp_us)
+{
+    clock_sync_status_t sync;
+    clock_sync_get_status(&sync);
+    return sync.valid ? clock_sync_mcp_to_esp(mcp_us) : mcp_us;
+}
 
 static cyc_slot_t s_cyc[MAX_CYC_SLOTS];
 static SemaphoreHandle_t s_cyc_lock;
@@ -341,6 +358,27 @@ void bstp_link_send_rx(const mcp2518fd_frame_t *frame, uint8_t channel,
     bstp_link_send_rx_batch(&copy, 1, channel);
 }
 
+void bstp_link_send_tx(const mcp2518fd_frame_t *frame, uint8_t channel)
+{
+    if (frame == NULL || frame->dlc > 64 || !bstp_link_host_connected()) {
+        return;
+    }
+    uint8_t payload[16 + 64];
+    const uint16_t padded = (uint16_t)((frame->dlc + 3u) & ~3u);
+    bstp_frame_hdr_t *header = (bstp_frame_hdr_t *)payload;
+    header->ts_us = frame->timestamp_us;
+    header->raw_id = frame->id & 0x1FFFFFFF;
+    if (frame->extended) header->raw_id |= ID_IDE;
+    header->chn = channel;
+    header->len = frame->dlc;
+    header->flags = F_TX | (frame->fd ? F_FD : 0) |
+                    (frame->brs ? F_BRS : 0) | (frame->esi ? F_ESI : 0);
+    header->reserved = 0;
+    memcpy(payload + 16, frame->data, frame->dlc);
+    memset(payload + 16 + frame->dlc, 0, padded - frame->dlc);
+    send_packet(MSG_RX_FRAME, s_rx_seq++, payload, 16 + padded);
+}
+
 static void handle_tx_frames(const uint8_t *payload, uint16_t length)
 {
     uint16_t offset = 0;
@@ -367,8 +405,12 @@ static void handle_tx_frames(const uint8_t *payload, uint16_t length)
             .esi = (header.flags & F_ESI) != 0,
         };
         memcpy(frame.data, payload + offset, header.len);
+        frame.timestamp_us = mcp2518fd_timestamp_us64();
         const esp_err_t err = can_send_locked(&frame, pdMS_TO_TICKS(100));
         bstp_link_note_tx(err == ESP_OK, &frame);
+        if (err == ESP_OK) {
+            bstp_link_send_tx(&frame, (uint8_t)header.chn);
+        }
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "host TX failed: %s", esp_err_to_name(err));
         }
@@ -479,7 +521,7 @@ static void handle_cyc_set(const uint8_t *payload, uint16_t length)
                         memset(slot, 0, sizeof(*slot));
                         slot->used = true;
                         slot->slot_id = slot_id;
-                        slot->next_due_us = esp_timer_get_time() + period_us;
+                        slot->next_due_mcp_us = timebase_now_mcp() + period_us;
                         break;
                     }
                 }
@@ -557,8 +599,8 @@ static void cyc_task(void *arg)
             for (int i = 0; i < MAX_CYC_SLOTS; i++) {
                 const cyc_slot_t *slot = &s_cyc[i];
                 if (slot->used && slot->period_us != 0 &&
-                    slot->next_due_us < earliest) {
-                    earliest = slot->next_due_us;
+                    slot->next_due_mcp_us < earliest) {
+                    earliest = slot->next_due_mcp_us;
                 }
             }
             xSemaphoreGive(s_cyc_lock);
@@ -568,9 +610,10 @@ static void cyc_task(void *arg)
             continue;
         }
 
-        int64_t now = esp_timer_get_time();
-        if (now + pre_spin_us < earliest) {
-            int64_t sleep_us = earliest - now - pre_spin_us;
+        int64_t now_esp = esp_timer_get_time();
+        const int64_t earliest_esp = timebase_mcp_to_esp(earliest);
+        if (now_esp + pre_spin_us < earliest_esp) {
+            int64_t sleep_us = earliest_esp - now_esp - pre_spin_us;
             /* Cap the nap so a newly created slot is noticed quickly. */
             if (sleep_us > 2000) sleep_us = 2000;
             const uint32_t sleep_ms =
@@ -580,41 +623,45 @@ static void cyc_task(void *arg)
             continue;
         }
 
-        while (esp_timer_get_time() < earliest) {
+        while (esp_timer_get_time() < earliest_esp) {
             /* Short busy wait: the 1 ms tick cannot hit sub-500 us. */
         }
 
         if (s_cyc_lock != NULL &&
             xSemaphoreTake(s_cyc_lock, pdMS_TO_TICKS(5)) == pdTRUE) {
-            now = esp_timer_get_time();
+            const int64_t now_mcp = timebase_now_mcp();
             for (int i = 0; i < MAX_CYC_SLOTS; i++) {
                 cyc_slot_t *slot = &s_cyc[i];
                 if (!slot->used || slot->period_us == 0 ||
-                    now < slot->next_due_us) {
+                    now_mcp < slot->next_due_mcp_us) {
                     continue;
                 }
                 if (mcp2518fd_is_offline()) {
                     /* Intentional offline is not a scheduling miss. */
-                    slot->next_due_us += slot->period_us;
-                    if (slot->next_due_us < now) {
-                        slot->next_due_us = now + slot->period_us;
+                    slot->next_due_mcp_us += slot->period_us;
+                    if (slot->next_due_mcp_us < now_mcp) {
+                        slot->next_due_mcp_us = now_mcp + slot->period_us;
                     }
                     continue;
                 }
                 const int64_t start_us = esp_timer_get_time();
+                const int64_t due_esp = timebase_mcp_to_esp(
+                    slot->next_due_mcp_us);
+                slot->frame.timestamp_us = mcp2518fd_timestamp_us64();
                 const esp_err_t err =
                     can_send_locked(&slot->frame, pdMS_TO_TICKS(10));
                 if (err == ESP_OK) {
-                    note_jitter(start_us - slot->next_due_us);
+                    note_jitter(start_us - due_esp);
+                    bstp_link_send_tx(&slot->frame, 0);
                 }
                 bstp_link_note_tx(err == ESP_OK, &slot->frame);
                 if (err != ESP_OK) {
                     slot->miss++;
                 }
-                slot->next_due_us += slot->period_us;
-                if (slot->next_due_us < now) {
+                slot->next_due_mcp_us += slot->period_us;
+                if (slot->next_due_mcp_us < now_mcp) {
                     slot->miss++;
-                    slot->next_due_us = now + slot->period_us;
+                    slot->next_due_mcp_us = now_mcp + slot->period_us;
                 }
             }
             xSemaphoreGive(s_cyc_lock);
@@ -722,7 +769,7 @@ static void handle_packet(uint8_t msg_type, uint16_t seq,
     s_last_host_tick = xTaskGetTickCount();
     switch (msg_type) {
     case MSG_HELLO: {
-        uint8_t info[4] = {1, HELLO_FLAG_RX_SEQ, 0, 0};
+        uint8_t info[4] = {1, HELLO_FLAG_RX_SEQ | HELLO_FLAG_TX_ECHO, 0, 0};
         send_packet(MSG_HELLO_ACK, seq, info, sizeof(info));
         break;
     }

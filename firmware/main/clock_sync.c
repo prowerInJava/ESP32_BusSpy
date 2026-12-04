@@ -84,8 +84,10 @@ bool clock_sync_sample(void)
     const double scale = s_mcp_per_esp;
     taskEXIT_CRITICAL(&s_lock);
     if ((samples % 20u) == 0u) {
-        ESP_LOGI(TAG, "samples=%lu offset=%lld us drift=%d ppm",
-                 (unsigned long)samples, (long long)offset,
+        ESP_LOGI(TAG,
+                 "samples=%lu mcp=%llu esp=%lld offset=%lld us drift=%d ppm",
+                 (unsigned long)samples, (unsigned long long)mcp,
+                 (long long)esp, (long long)offset,
                  (int)((scale - 1.0) * 1000000.0));
     }
     return true;

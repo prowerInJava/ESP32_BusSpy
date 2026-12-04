@@ -20,7 +20,8 @@ Product firmware (P0/P1 bring-up, no automatic test traffic):
 - **TDC Off by default**; host can set Off/Auto/Manual or run a TDCO sweep;
 - runs **BSTP over UART0** at 115200 8N1 **and native USB CDC**
   (TinyUSB, `303a:4001`, `BusSpy CAN-FD`):
-  HELLO, TX_FRAME, RX_FRAME, STAT, CFG_SET, CFG_CALIBRATE, CFG_ACK,
+  HELLO, TX_FRAME, RX_FRAME (including F_TX echo), STAT, CFG_SET,
+  CFG_CALIBRATE, CFG_ACK,
   CTRL/CTRL_ACK;
 - receives CAN frames in a FreeRTOS task, with per-object hardware RX
   timestamps extended to 64-bit microseconds;
@@ -99,8 +100,9 @@ The GUI's **CAN-FD / TDC 配置** dialog defaults to `Off` and can run
   is detected after three failed SPI transactions.
 - `clock_sync.c` samples MCP2518FD TBC against `esp_timer_get_time()` every
   500 ms and exposes ESP↔MCP microsecond conversion plus offset/drift. Cyclic
-  TX still schedules on the ESP timer; the sync layer is for future
-  bus-time-based scheduling and unified TX/RX timestamps.
+  deadlines are stored in the MCP-synchronized timebase and converted to the
+  ESP timer only for the final sleep/busy-wait. TX and RX frame timestamps now
+  both use the MCP TBC; successful TX is echoed to the host with `F_TX`.
 - `CONFIG_FREERTOS_HZ` must stay >= 1000. At 100 Hz, `pdMS_TO_TICKS(1/2)`
   becomes zero and the CAN/cyclic tasks busy-spin, tripping the task watchdog.
   `tools/build_firmware.sh` now rejects a stale low tick; critical short sleeps

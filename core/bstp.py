@@ -63,6 +63,7 @@ class MsgType:
 class HelloFlags:
     # HELLO_ACK payload[1] bit 0: RX_FRAME.seq is a real packet counter.
     RX_SEQ = 0x01
+    TX_ECHO = 0x02
 
 
 class Ctrl:
