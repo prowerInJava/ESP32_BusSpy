@@ -18,6 +18,9 @@ void bstp_link_send_rx(const mcp2518fd_frame_t *frame, uint8_t channel,
 void bstp_link_send_rx_batch(const mcp2518fd_frame_t *frames, size_t count,
                              uint8_t channel);
 
+/* Echo a device-transmitted frame, with its MCP TBC timestamp and F_TX. */
+void bstp_link_send_tx(const mcp2518fd_frame_t *frame, uint8_t channel);
+
 /* Update the device-side TX counters used in STAT. */
 void bstp_link_note_tx(bool ok, const mcp2518fd_frame_t *frame);
 
