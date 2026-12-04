@@ -9,16 +9,19 @@
 不碰界面、不 import ui —— 无 X 的机器上也要能用。
 
 通道模型（见 bstp.Chn）：
-    0  CANFD   MCP2518FD，单通道 CAN-FD / CAN 2.0
-    1  TWAI    ESP32-S3 内置，CAN 2.0 预留通道
-    2  ETH     以太网侧信号（裸 UDP 帧 / SOME/IP），经 W5500 与被测 ECU 直接收发
+    0  CAN-FD 1       当前阶段通道（MCP2518FD）
+    1  CAN 2.0B 1     预留，计划由 ESP32-S3 TWAI 实现
+    2  ETH             以太网侧信号，经 W5500 与被测 ECU 直接收发
+    3  CAN-FD 2       预留
+    4  CAN 2.0B 2     预留
+    5  CAN 2.0B 3     预留
 
 时间戳一律用帧里的 ts_us（固件侧 MCP2518FD 硬件 TBC），**不用上位机收包时刻** ——
 所以即使链路走 Wi-Fi 有抖动，时序判定依然可信。
 """
 import threading
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from BusSpyTool.core import bstp
 from BusSpyTool.core.bstp import Chn, Ctrl, Frame, MsgType, Packet, Stat
@@ -52,6 +55,7 @@ class Device:
         self._stop = threading.Event()
         self._seq = 0
         self._seq_lock = threading.Lock()
+        self._send_lock = threading.Lock()
         self._last_rx_seq: Optional[int] = None
 
         self.connected = False
@@ -59,13 +63,19 @@ class Device:
         self.stat: Stat = Stat()
         self._listeners: List[Callable[[List[Frame]], None]] = []
         self._stat_listeners: List[Callable[[Stat], None]] = []
+        self._config_listeners: List[Callable[[bstp.ConfigAck], None]] = []
+        self._config_event = threading.Event()
+        self._config_ack: Optional[bstp.ConfigAck] = None
+        self._hello_event = threading.Event()
+        self._rx_seq_capable = False
+        self.last_ctrl_ack: Optional[Tuple[int, int]] = None
         self._cyc_slots: Dict[int, bstp.CycSlot] = {}
         self._next_slot = 0
 
     # ---------- 工厂 ----------
 
     @classmethod
-    def over_usb(cls, port: str, baudrate: int = 921600) -> "Device":
+    def over_usb(cls, port: str, baudrate: int = 115200) -> "Device":
         return cls(SerialTransport(port, baudrate))
 
     @classmethod
@@ -86,6 +96,9 @@ class Device:
 
         self._stop.clear()
         self._last_rx_seq = None
+        self._rx_seq_capable = False
+        self.last_ctrl_ack = None
+        self._hello_event.clear()
         self.connected = True
 
         self._rx_thread = threading.Thread(target=self._rx_loop, name="bstp-rx", daemon=True)
@@ -94,6 +107,15 @@ class Device:
         self._stat_thread.start()
 
         self._send(Packet(MsgType.HELLO, self._take_seq()))
+        if not self._hello_event.wait(1.5):
+            logger.error("设备未响应 HELLO：%s", self.transport.description)
+            self._stop.set()
+            self.connected = False
+            for thread in (self._rx_thread, self._stat_thread):
+                if thread and thread.is_alive():
+                    thread.join(timeout=0.5)
+            self.transport.close()
+            return False
         logger.info("已连接 %s", self.transport.description)
         return True
 
@@ -116,6 +138,34 @@ class Device:
     def add_stat_listener(self, callback: Callable[[Stat], None]):
         self._stat_listeners.append(callback)
 
+    def add_config_listener(self, callback: Callable[[bstp.ConfigAck], None]):
+        self._config_listeners.append(callback)
+
+    # ---------- CAN-FD / TDC 配置 ----------
+
+    def set_canfd_config(self, config: bstp.CanFdConfig,
+                         timeout: float = 2.0) -> Optional[bstp.ConfigAck]:
+        """下发 CFG_SET 并等待 CFG_ACK。超时返回 None。"""
+        self._config_event.clear()
+        self._config_ack = None
+        self._send(Packet(MsgType.CFG_SET, self._take_seq(),
+                          payload=config.encode()))
+        if self._config_event.wait(timeout):
+            return self._config_ack
+        return None
+
+    def calibrate_tdc(self, config: Optional[bstp.CanFdConfig] = None,
+                      timeout: float = 60.0) -> Optional[bstp.ConfigAck]:
+        """让固件扫 TDC 偏移并返回建议值。"""
+        config = config or bstp.CanFdConfig()
+        self._config_event.clear()
+        self._config_ack = None
+        self._send(Packet(MsgType.CFG_CALIBRATE, self._take_seq(),
+                          payload=config.encode()))
+        if self._config_event.wait(timeout):
+            return self._config_ack
+        return None
+
     # ---------- 发送 ----------
 
     def _take_seq(self) -> int:
@@ -124,7 +174,8 @@ class Device:
             return self._seq
 
     def _send(self, packet: Packet) -> bool:
-        return self.transport.send(packet)
+        with self._send_lock:
+            return self.transport.send(packet)
 
     def send_frames(self, frames: List[Frame]) -> bool:
         """批量发帧。按 MTU 自动切包。"""
@@ -247,10 +298,43 @@ class Device:
                     callback(self.stat)
                 except Exception as error:
                     logger.debug("状态监听回调异常: %s", error)
+        elif packet.msg_type == MsgType.HELLO_ACK:
+            payload = packet.payload
+            self._rx_seq_capable = (
+                len(payload) >= 2 and
+                bool(payload[1] & bstp.HelloFlags.RX_SEQ))
+            self._hello_event.set()
+        elif packet.msg_type == MsgType.CTRL_ACK:
+            if len(packet.payload) >= 2:
+                command, status = packet.payload[0], packet.payload[1]
+                self.last_ctrl_ack = (command, status)
+                if status != 0:
+                    logger.warning("设备控制命令 %u 失败: status=%u",
+                                   command, status)
+                elif command == Ctrl.RESET:
+                    # Firmware restarted its RX sequence and counters.
+                    self._last_rx_seq = None
+        elif packet.msg_type == MsgType.CFG_ACK:
+            try:
+                ack = bstp.ConfigAck.decode(packet.payload)
+            except bstp.BstpError:
+                self.counters.bad_packets += 1
+                return
+            self._config_ack = ack
+            self._config_event.set()
+            for callback in self._config_listeners:
+                try:
+                    callback(ack)
+                except Exception as error:
+                    logger.debug("配置监听回调异常: %s", error)
         elif packet.msg_type == MsgType.ERROR:
             logger.warning("设备报错: %s", packet.payload[:120])
 
     def _track_seq(self, seq: int):
+        # Old firmware hard-codes seq=0; only newer firmware advertises the
+        # RX_SEQ feature bit in HELLO_ACK.
+        if not self._rx_seq_capable:
+            return
         if self._last_rx_seq is not None:
             expected = (self._last_rx_seq + 1) & 0xFFFF
             if seq != expected:

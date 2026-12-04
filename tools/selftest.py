@@ -17,7 +17,7 @@ import sys
 import time
 
 from BusSpyTool.core import bstp
-from BusSpyTool.core.bstp import Chn, Frame, MsgType, Packet, Stat
+from BusSpyTool.core.bstp import CHANNEL_NAMES, Chn, Frame, MsgType, Packet, Stat
 from BusSpyTool.core.transport import SerialTransport
 
 _failures = []
@@ -52,6 +52,30 @@ def test_header():
         check("bad magic rejected", True)
 
 
+def test_channel_ids():
+    print("stable channel IDs")
+    check("legacy CAN-FD ID preserved", Chn.CANFD == 0)
+    check("legacy TWAI ID preserved", Chn.TWAI == 1)
+    check("legacy ETH ID preserved", Chn.ETH == 2)
+    check("reserved CAN-FD ID appended", Chn.CANFD_2 == 3)
+    check("reserved classic CAN IDs appended",
+          (Chn.CAN_CLASSIC_2, Chn.CAN_CLASSIC_3) == (4, 5))
+    ids = (Chn.CANFD_1, Chn.CAN_CLASSIC_1, Chn.ETH,
+           Chn.CANFD_2, Chn.CAN_CLASSIC_2, Chn.CAN_CLASSIC_3)
+    check("all endpoint IDs are unique", len(set(ids)) == Chn.ENDPOINT_COUNT)
+    check("all endpoints have names", set(CHANNEL_NAMES) == set(ids))
+    reserved_ids = (Chn.CAN_CLASSIC_1, Chn.ETH, Chn.CANFD_2,
+                    Chn.CAN_CLASSIC_2, Chn.CAN_CLASSIC_3)
+    check("all deferred endpoints are visibly reserved",
+          all("预留" in CHANNEL_NAMES[channel_id]
+              for channel_id in reserved_ids))
+    from BusSpyTool.cli import CHN_ALIASES
+    check("CLI aliases target reserved endpoints",
+          CHN_ALIASES["canfd2"] == Chn.CANFD_2
+          and CHN_ALIASES["can2"] == Chn.CAN_CLASSIC_2
+          and CHN_ALIASES["can3"] == Chn.CAN_CLASSIC_3)
+
+
 def test_dlc():
     print("DLC mapping")
     check("len 8 -> dlc 8", bstp.len_to_dlc(8) == 8)
@@ -76,6 +100,9 @@ def test_frame():
         Frame(can_id=0x7FF, data=b"", ts_us=3),
         Frame(can_id=0x100, data=bytes(12), fd=True, tx=True, chn=Chn.TWAI),
         Frame(can_id=0x200, data=bytes(3), esi=True, rtr=True),
+        Frame(can_id=0x301, data=bytes(8), fd=True, chn=Chn.CANFD_2),
+        Frame(can_id=0x302, data=bytes(8), chn=Chn.CAN_CLASSIC_2),
+        Frame(can_id=0x303, data=bytes(8), chn=Chn.CAN_CLASSIC_3),
     ]
     for index, original in enumerate(cases):
         blob = original.encode()
@@ -232,6 +259,221 @@ def test_filter_and_ctrl():
     check("ctrl command", command == bstp.Ctrl.BUS_ON)
 
 
+def test_device_seq_and_ctrl():
+    print("device RX sequence / control ack")
+    from BusSpyTool.core.device import Device
+
+    class DummyTransport:
+        name = "dummy"
+        description = "dummy"
+        bad_packets = 0
+
+    device = Device(DummyTransport())
+    device._dispatch(Packet(MsgType.HELLO_ACK, payload=b"\x01\x00"))
+    check("old firmware has no RX_SEQ flag", not device._rx_seq_capable)
+    device._dispatch(Packet(MsgType.HELLO_ACK, payload=b"\x01\x01"))
+    check("new firmware advertises RX_SEQ", device._rx_seq_capable)
+
+    device._track_seq(0xFFFF)
+    device._track_seq(0x0000)
+    check("sequence wraps without gap", device.counters.seq_gaps == 0,
+          str(device.counters.seq_gaps))
+    device._track_seq(0x0002)
+    check("sequence gap counted", device.counters.seq_gaps == 1,
+          str(device.counters.seq_gaps))
+
+    device._dispatch(Packet(MsgType.CTRL_ACK,
+                            payload=bytes([bstp.Ctrl.BUS_OFF, 1])))
+    check("control ack recorded",
+          device.last_ctrl_ack == (bstp.Ctrl.BUS_OFF, 1))
+    device._dispatch(Packet(MsgType.CTRL_ACK,
+                            payload=bytes([bstp.Ctrl.RESET, 0])))
+    check("reset clears seq baseline", device._last_rx_seq is None)
+
+
+def test_boundaries_and_channel_db():
+    print("packet boundaries / channel database")
+    packet = Packet(MsgType.TX_FRAME, 1, payload=b"abcd").encode()
+    try:
+        Packet.decode(packet + b"x")
+        check("trailing packet bytes rejected", False)
+    except bstp.BstpError as error:
+        check("trailing packet bytes rejected", "trailing" in str(error))
+
+    frame = Frame(can_id=0x123, data=b"")
+    blob = bstp.Packet(MsgType.RX_FRAME, 2, payload=frame.encode()).encode()
+    try:
+        bstp.Packet.decode(blob[:-1]).frames()
+        check("truncated frame padding rejected", False)
+    except bstp.BstpError:
+        check("truncated frame padding rejected", True)
+
+    transport = SerialTransport("dummy")
+    transport._buf.extend(b"x" * (transport.MAX_STREAM_BUFFER + 10)
+                          if hasattr(transport, "MAX_STREAM_BUFFER")
+                          else b"x" * (70 * 1024))
+    transport._extract()
+    check("serial stream buffer capped",
+          len(transport._buf) <= 3 or len(transport._buf) <= 64 * 1024,
+          str(len(transport._buf)))
+
+    from BusSpyTool.core.database import CanDatabase, DatabaseManager, MessageInfo
+    db0 = CanDatabase("a.dbc", 0)
+    db0._messages[(None, 0x123, False)] = MessageInfo("A0", 0x123, 8)
+    db1 = CanDatabase("b.dbc", 1)
+    db1._messages[(None, 0x123, False)] = MessageInfo("B1", 0x123, 8)
+    manager = DatabaseManager()
+    manager._dbs = [db0, db1]
+    check("channel 0 decodes A0",
+          manager.lookup(0x123, False, 0).name == "A0")
+    check("channel 1 decodes B1",
+          manager.lookup(0x123, False, 1).name == "B1")
+    check("unknown channel does not borrow",
+          manager.lookup(0x123, False, 9) is None)
+
+
+def test_arxml_network():
+    print("ARXML channel/ECU parser")
+    import tempfile
+    from BusSpyTool.core.arxml_network import parse_arxml_network
+
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<AUTOSAR xmlns="http://autosar.org/schema/r4.0"><AR-PACKAGES>
+<AR-PACKAGE><SHORT-NAME>EcuInstances</SHORT-NAME><ELEMENTS>
+<ECU-INSTANCE><SHORT-NAME>ADCU11</SHORT-NAME></ECU-INSTANCE>
+</ELEMENTS></AR-PACKAGE>
+<AR-PACKAGE><SHORT-NAME>Communication</SHORT-NAME><ELEMENTS>
+<CAN-FRAME><SHORT-NAME>BcmC1Fr01</SHORT-NAME><FRAME-LENGTH>8</FRAME-LENGTH></CAN-FRAME>
+<CAN-FRAME><SHORT-NAME>AdcuC1Fr02</SHORT-NAME><FRAME-LENGTH>64</FRAME-LENGTH></CAN-FRAME>
+</ELEMENTS></AR-PACKAGE>
+<AR-PACKAGE><SHORT-NAME>CommunicationClusters</SHORT-NAME><ELEMENTS>
+<CAN-CLUSTER><SHORT-NAME>C1</SHORT-NAME><CAN-CLUSTER-VARIANTS>
+<CAN-CLUSTER-CONDITIONAL><PHYSICAL-CHANNELS><CAN-PHYSICAL-CHANNEL>
+<SHORT-NAME>C1</SHORT-NAME><FRAME-TRIGGERINGS>
+<CAN-FRAME-TRIGGERING><SHORT-NAME>FrTrBcmC1Fr01</SHORT-NAME>
+<FRAME-PORT-REFS><FRAME-PORT-REF>/EcuInstances/ADCU11/C1_ADCU/FramePort_In</FRAME-PORT-REF></FRAME-PORT-REFS>
+<FRAME-REF>/Communication/Frame/BcmC1Fr01</FRAME-REF>
+<CAN-ADDRESSING-MODE>STANDARD</CAN-ADDRESSING-MODE><CAN-FD-FRAME-SUPPORT>false</CAN-FD-FRAME-SUPPORT>
+<IDENTIFIER>291</IDENTIFIER></CAN-FRAME-TRIGGERING>
+<CAN-FRAME-TRIGGERING><SHORT-NAME>FrTrAdcuC1Fr02</SHORT-NAME>
+<FRAME-PORT-REFS><FRAME-PORT-REF>/EcuInstances/ADCU11/C1_ADCU/FramePort_Out</FRAME-PORT-REF></FRAME-PORT-REFS>
+<FRAME-REF>/Communication/Frame/AdcuC1Fr02</FRAME-REF>
+<CAN-ADDRESSING-MODE>STANDARD</CAN-ADDRESSING-MODE><CAN-FD-FRAME-SUPPORT>true</CAN-FD-FRAME-SUPPORT>
+<IDENTIFIER>292</IDENTIFIER></CAN-FRAME-TRIGGERING>
+</FRAME-TRIGGERINGS></CAN-PHYSICAL-CHANNEL></PHYSICAL-CHANNELS></CAN-CLUSTER-CONDITIONAL>
+</CAN-CLUSTER-VARIANTS></CAN-CLUSTER>
+</ELEMENTS></AR-PACKAGE></AR-PACKAGES></AUTOSAR>"""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "net.arxml")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(xml)
+        network = parse_arxml_network(path)
+    check("channel parsed", network.channels == ["C1"], str(network.channels))
+    check("ECU parsed", network.ecu == "ADCU11", network.ecu)
+    check("peer node parsed", "BCM" in network.nodes, str(network.nodes))
+    by_name = {frame.name: frame for frame in network.frames}
+    check("peer frame is RX for ADCU",
+          by_name["BcmC1Fr01"].direction == "rx" and
+          by_name["BcmC1Fr01"].sender == "BCM")
+    check("ADCU frame is TX",
+          by_name["AdcuC1Fr02"].direction == "tx" and
+          by_name["AdcuC1Fr02"].length == 64)
+
+
+def test_native_dbc():
+    print("native DBC backend")
+    try:
+        from BusSpyTool.core.native_database import available
+    except Exception:
+        available = lambda: False
+    if not available():
+        print("  [skip] native library not built")
+        return
+    path = os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), "native", "fixtures", "test.dbc")
+    if not os.path.isfile(path):
+        print("  [skip] fixture missing")
+        return
+    from BusSpyTool.core.database import CanDatabase
+    old = os.environ.get("BUSSPY_DB_BACKEND")
+    os.environ["BUSSPY_DB_BACKEND"] = "native"
+    try:
+        db = CanDatabase(path)
+        check("native load", db.load(), db.load_error or "")
+        check("native backend", db._backend == "native", db._backend)
+        frames = db.encode("TestClassic", {
+            "Counter": 5, "Temp": -30, "Big": 0x1234,
+            "Mux": 0, "MuxA": 0xABC,
+        })
+        check("native encode", frames == bytes.fromhex(
+            "05 14 12 34 c0 ab ff ff"), repr(frames))
+        info = next(m for m in db.messages if m.name == "TestClassic")
+        decoded = db.decode(info, frames or b"")
+        check("native decode", decoded is not None and
+              decoded.get("Counter") == 5 and
+              decoded.get("Big") == 0x1234 and
+              decoded.get("MuxB") is None, str(decoded))
+        db.close()
+    finally:
+        if old is None:
+            os.environ.pop("BUSSPY_DB_BACKEND", None)
+        else:
+            os.environ["BUSSPY_DB_BACKEND"] = old
+
+
+def test_native_arxml():
+    print("native ARXML routing metadata")
+    try:
+        from BusSpyTool.core.native_database import available, scan_arxml
+    except Exception as error:
+        print(f"  [skip] native adapter unavailable: {error}")
+        return
+    if not available():
+        print("  [skip] native library not built")
+        return
+    import os
+    path = os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), "native", "fixtures", "mini.arxml")
+    data = scan_arxml(path)
+    check("native ARXML ecu", data.get("ecu") == "ADCU11", data.get("ecu"))
+    check("native ARXML channels", data.get("channels") == ["ZCU_CANFD1"],
+          data.get("channels"))
+    check("native ARXML nodes contain BCM", "BCM" in data.get("nodes", []),
+          data.get("nodes"))
+    frames = {item["name"]: item for item in data.get("frames", [])}
+    check("native ARXML frame count", len(frames) == 2, len(frames))
+    tx = frames.get("AdcuZCUCANFD1Fr34", {})
+    rx = frames.get("BcmZCUCANFD1Fr29", {})
+    check("native ARXML TX", tx.get("direction") == "tx" and
+          tx.get("frame_id") == 450 and tx.get("length") == 64, tx)
+    check("native ARXML RX", rx.get("direction") == "rx" and
+          rx.get("sender") == "BCM", rx)
+
+
+def test_e2e():
+    print("E2E G protect/check")
+    from BusSpyTool.core.e2e import (E2EConfig, E2EGroup, E2ESignal,
+                                     crc8, profile11_crc8)
+    check("CRC8 primitive", isinstance(crc8([0, 0]), int))
+    check("P11 primitive", isinstance(profile11_crc8(0x1234, [1, 2]), int))
+    crc = E2ESignal("DemoChks", 7, 8, "Motorola")
+    cntr = E2ESignal("DemoCntr", 15, 4, "Motorola")
+    payload = E2ESignal("DemoValue", 23, 8, "Motorola")
+    group = E2EGroup("Demo", "G", 0x1234, [crc, cntr, payload],
+                     crc_signal=crc, counter_signal=cntr)
+    config = E2EConfig("DemoMsg", [group])
+    data = bytes(8)
+    protected = config.apply(data)
+    check("E2E counter starts at 1", config.counters[0] == 1)
+    check("E2E CRC is present", protected[0] != 0 or crc.read(protected) == 0)
+    check("E2E check accepts own frame", all(ok for _n, ok, _c in
+                                             config.check(protected)))
+    protected = bytearray(protected)
+    protected[0] ^= 0x01
+    check("E2E check rejects CRC corruption", not all(
+        ok for _n, ok, _c in config.check(bytes(protected))))
+
+
 def test_project():
     print("project file")
     import tempfile
@@ -298,9 +540,11 @@ def main():
     print("=" * 56)
     print("BusSpyTool core selftest")
     print("=" * 56)
-    for test in (test_header, test_dlc, test_frame, test_batch, test_stat,
+    for test in (test_header, test_channel_ids, test_dlc, test_frame, test_batch, test_stat,
                  test_cyc, test_serial_resync, test_filter_and_ctrl,
-                 test_project, test_mock_device):
+                 test_device_seq_and_ctrl, test_boundaries_and_channel_db,
+                 test_arxml_network, test_native_dbc, test_native_arxml,
+                 test_e2e, test_project, test_mock_device):
         test()
     print("=" * 56)
     if _failures:

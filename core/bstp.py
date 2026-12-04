@@ -51,11 +51,18 @@ class MsgType:
     CYC_SET = 0x11
     FILTER_SET = 0x12
     CTRL = 0x13
+    CFG_CALIBRATE = 0x14
     HELLO_ACK = 0x81
     CFG_ACK = 0x82
+    CTRL_ACK = 0x83
     RX_FRAME = 0x90
     STAT = 0x91
     ERROR = 0x9F
+
+
+class HelloFlags:
+    # HELLO_ACK payload[1] bit 0: RX_FRAME.seq is a real packet counter.
+    RX_SEQ = 0x01
 
 
 class Ctrl:
@@ -72,9 +79,32 @@ class Ctrl:
 
 
 class Chn:
-    CANFD = 0        # MCP2518FD
-    TWAI = 1         # ESP32-S3 内置，CAN 2.0 预留通道
-    ETH = 2          # arxml 裸 UDP 帧
+    # Keep the original v1 IDs stable; append future physical channels.
+    CANFD_1 = 0
+    CANFD = CANFD_1   # Backward-compatible name for the first CAN-FD port
+    CAN_CLASSIC_1 = 1
+    CAN2_0B_1 = CAN_CLASSIC_1
+    TWAI = CAN_CLASSIC_1
+    ETH = 2
+    ETHERNET = ETH
+    CANFD_2 = 3
+    CAN_CLASSIC_2 = 4
+    CAN2_0B_2 = CAN_CLASSIC_2
+    CAN_CLASSIC_3 = 5
+    CAN2_0B_3 = CAN_CLASSIC_3
+
+    CAN_COUNT = 5
+    ENDPOINT_COUNT = 6
+
+
+CHANNEL_NAMES = {
+    Chn.CANFD_1: "CAN-FD 1",
+    Chn.CAN_CLASSIC_1: "CAN 2.0B 1 (预留)",
+    Chn.ETH: "ETH (预留)",
+    Chn.CANFD_2: "CAN-FD 2 (预留)",
+    Chn.CAN_CLASSIC_2: "CAN 2.0B 2 (预留)",
+    Chn.CAN_CLASSIC_3: "CAN 2.0B 3 (预留)",
+}
 
 
 class ErrState:
@@ -82,8 +112,11 @@ class ErrState:
     WARN = 1
     PASSIVE = 2
     BUSOFF = 3
+    DEVICE_MISSING = 4
+    BUS_FAULT = 5
 
-    NAMES = ("ACTIVE", "WARN", "PASSIVE", "BUSOFF")
+    NAMES = ("ACTIVE", "WARN", "PASSIVE", "BUSOFF", "DEVICE MISSING",
+             "BUS FAULT")
 
     @classmethod
     def name(cls, value):
@@ -200,10 +233,13 @@ class Frame:
         offset += FRAME_HDR_SIZE
         if length > 64:
             raise BstpError(f"frame length {length} > 64")
-        if len(buf) - offset < length:
-            raise BstpError("frame payload truncated")
+        padded = _pad4(length)
+        if len(buf) - offset < length + padded:
+            raise BstpError("frame payload/padding truncated")
+        if any(buf[offset + length:offset + length + padded]):
+            raise BstpError("non-zero frame padding")
         data = bytes(buf[offset:offset + length])
-        offset += length + _pad4(length)
+        offset += length + padded
         return cls(
             can_id=raw_id & ID_MASK, data=data, chn=chn, ts_us=ts,
             fd=bool(flags & F_FD), brs=bool(flags & F_BRS),
@@ -277,6 +313,70 @@ class Stat:
                    err, tec, rec, bool(link), bool(wifi))
 
 
+class TdcMode:
+    OFF = 0
+    AUTO = 1
+    MANUAL = 2
+
+    NAMES = ("Off", "Auto", "Manual")
+
+    @classmethod
+    def name(cls, value: int) -> str:
+        return cls.NAMES[value] if 0 <= value < len(cls.NAMES) else f"?{value}"
+
+
+CFG_FMT = "<BBbBIIB3x"
+CFG_ACK_FMT = "<BBbBIIb3x"
+
+
+@dataclass
+class CanFdConfig:
+    """CAN-FD channel timing/TDC configuration sent with CFG_SET.
+
+    The P0 firmware only accepts 500 kbit/s arbitration, 2 Mbit/s data and
+    80% sample point; other values are rejected with CFG_ACK status=1.
+    """
+    channel: int = 0
+    tdc_mode: int = TdcMode.OFF
+    tdc_offset: int = 0
+    sample_point: int = 80
+    arb_kbps: int = 500
+    data_kbps: int = 2000
+    flags: int = 0
+
+    def encode(self) -> bytes:
+        return struct.pack(CFG_FMT, self.channel, self.tdc_mode,
+                           self.tdc_offset, self.sample_point,
+                           self.arb_kbps, self.data_kbps, self.flags)
+
+
+@dataclass
+class ConfigAck:
+    status: int = 0
+    tdc_mode: int = TdcMode.OFF
+    tdc_offset: int = 0
+    sample_point: int = 80
+    arb_kbps: int = 500
+    data_kbps: int = 2000
+    recommended: int = -1
+
+    @property
+    def ok(self) -> bool:
+        return self.status == 0
+
+    @property
+    def tdc_name(self) -> str:
+        return TdcMode.name(self.tdc_mode)
+
+    @classmethod
+    def decode(cls, payload: bytes) -> "ConfigAck":
+        if len(payload) < 16:
+            raise BstpError("CFG_ACK payload truncated")
+        (status, mode, offset, sample, arb, data,
+         recommended) = struct.unpack_from(CFG_ACK_FMT, payload, 0)
+        return cls(status, mode, offset, sample, arb, data, recommended)
+
+
 @dataclass
 class Packet:
     """一个 BSTP UDP 包。"""
@@ -300,6 +400,9 @@ class Packet:
             raise BstpError(f"unsupported BSTP version {ver}")
         if len(raw) - HDR_SIZE < plen:
             raise BstpError("payload truncated")
+        if len(raw) != HDR_SIZE + plen:
+            raise BstpError(
+                f"trailing bytes: declared {plen}, got {len(raw) - HDR_SIZE}")
         return cls(mtype, seq, flags, raw[HDR_SIZE:HDR_SIZE + plen])
 
     def frames(self) -> List[Frame]:

@@ -109,6 +109,24 @@ class MockDevice:
     def add_stat_listener(self, callback):
         self._stat_listeners.append(callback)
 
+    def add_config_listener(self, callback):
+        pass
+
+    def set_canfd_config(self, config, timeout: float = 2.0):
+        return bstp.ConfigAck(status=0, tdc_mode=config.tdc_mode,
+                              tdc_offset=config.tdc_offset,
+                              sample_point=config.sample_point,
+                              arb_kbps=config.arb_kbps,
+                              data_kbps=config.data_kbps,
+                              recommended=-1)
+
+    def calibrate_tdc(self, config=None, timeout: float = 60.0):
+        config = config or bstp.CanFdConfig()
+        return bstp.ConfigAck(status=0, tdc_mode=bstp.TdcMode.MANUAL,
+                              tdc_offset=0, sample_point=config.sample_point,
+                              arb_kbps=config.arb_kbps,
+                              data_kbps=config.data_kbps, recommended=0)
+
     # ---------- 发送 ----------
 
     def send_frames(self, frames: List[Frame]) -> bool:

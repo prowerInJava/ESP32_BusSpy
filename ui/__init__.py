@@ -14,6 +14,225 @@ from BusSpyTool import paths
 from BusSpyTool.utils.logger import logger
 
 
+# Tk uses "pixels per point"; 96 dpi (100% Windows scaling) is 96/72.
+BASE_TK_SCALING = 96.0 / 72.0
+
+
+def _clamp_scale(value: float) -> float:
+    return max(0.75, min(3.0, float(value)))
+
+
+def virtual_screen():
+    """Windows virtual desktop rectangle (x, y, width, height), or None."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        # SM_XVIRTUALSCREEN=76, SM_YVIRTUALSCREEN=77
+        # SM_CXVIRTUALSCREEN=78, SM_CYVIRTUALSCREEN=79
+        x = int(user32.GetSystemMetrics(76))
+        y = int(user32.GetSystemMetrics(77))
+        width = int(user32.GetSystemMetrics(78))
+        height = int(user32.GetSystemMetrics(79))
+        if width > 0 and height > 0:
+            return x, y, width, height
+    except Exception as error:
+        logger.debug("读取虚拟桌面尺寸失败: %s", error)
+    return None
+
+
+def detect_ui_scale(x: int = None, y: int = None) -> float:
+    """Best-effort Windows per-monitor scale at a screen point.
+
+    Call this before creating the Tk root. If coordinates are omitted the
+    cursor position is used, which is where a new window will usually open.
+    On Linux, Xft.dpi / GDK_SCALE / QT_SCALE_FACTOR are used as a hint; Tk
+    itself still owns the final scaling.
+    """
+    if sys.platform != "win32":
+        # Linux desktops usually put the scale in X resources or a toolkit
+        # environment variable. Tk itself reads Xft.dpi when the root is
+        # created, so this is only needed to pick a matching window size and
+        # to make the manual zoom start from the right value.
+        if sys.platform.startswith("linux"):
+            for key in ("GDK_SCALE", "QT_SCALE_FACTOR"):
+                try:
+                    value = os.environ.get(key)
+                    if value:
+                        return _clamp_scale(float(value))
+                except (TypeError, ValueError):
+                    pass
+            try:
+                import subprocess
+                output = subprocess.check_output(
+                    ["xrdb", "-query"], text=True, timeout=1.0,
+                    stderr=subprocess.DEVNULL)
+                for line in output.splitlines():
+                    if line.lower().startswith("xft.dpi:"):
+                        dpi = float(line.split(":", 1)[1].strip())
+                        if dpi > 0:
+                            return _clamp_scale(dpi / 96.0)
+            except Exception:
+                pass
+        return 1.0
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        if x is None or y is None:
+            point = wintypes.POINT()
+            if not user32.GetCursorPos(ctypes.byref(point)):
+                return 1.0
+            x, y = point.x, point.y
+
+        user32.MonitorFromPoint.argtypes = (wintypes.POINT, wintypes.DWORD)
+        user32.MonitorFromPoint.restype = ctypes.c_void_p
+        monitor = user32.MonitorFromPoint(
+            wintypes.POINT(int(x), int(y)), 2)  # nearest monitor
+        if monitor:
+            try:
+                shcore = ctypes.windll.shcore
+                shcore.GetDpiForMonitor.argtypes = (
+                    ctypes.c_void_p, ctypes.c_int,
+                    ctypes.POINTER(ctypes.c_uint),
+                    ctypes.POINTER(ctypes.c_uint))
+                dpi_x = ctypes.c_uint()
+                dpi_y = ctypes.c_uint()
+                if shcore.GetDpiForMonitor(
+                        monitor, 0, ctypes.byref(dpi_x),
+                        ctypes.byref(dpi_y)) == 0 and dpi_x.value > 0:
+                    return _clamp_scale(dpi_x.value / 96.0)
+            except Exception:
+                pass
+        try:
+            dpi = int(user32.GetDpiForSystem())
+            if dpi > 0:
+                return _clamp_scale(dpi / 96.0)
+        except Exception:
+            pass
+    except Exception as error:
+        logger.debug("检测界面缩放失败: %s", error)
+    return 1.0
+
+
+def monitor_work_area(x: int, y: int):
+    """Windows work area (x, y, width, height) of the monitor at a point."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = (
+                ("cbSize", wintypes.DWORD),
+                ("rcMonitor", wintypes.RECT),
+                ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD),
+            )
+
+        user32 = ctypes.windll.user32
+        user32.MonitorFromPoint.argtypes = (wintypes.POINT, wintypes.DWORD)
+        user32.MonitorFromPoint.restype = ctypes.c_void_p
+        monitor = user32.MonitorFromPoint(
+            wintypes.POINT(int(x), int(y)), 2)
+        if not monitor:
+            return None
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(MONITORINFO)
+        user32.GetMonitorInfoW.argtypes = (
+            ctypes.c_void_p, ctypes.POINTER(MONITORINFO))
+        if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            return None
+        rect = info.rcWork
+        return (rect.left, rect.top,
+                rect.right - rect.left, rect.bottom - rect.top)
+    except Exception as error:
+        logger.debug("读取显示器工作区失败: %s", error)
+    return None
+
+
+def tk_scaling_for(scale: float) -> float:
+    """Tk's scaling value (pixels per point) for a Windows scale factor."""
+    return BASE_TK_SCALING * _clamp_scale(scale)
+
+
+def current_ui_scale(window=None) -> float:
+    """Return the scale currently applied to Tk, relative to 100%."""
+    root = window or tkinter._default_root
+    if root is None:
+        return 1.0
+    try:
+        return float(root.tk.call("tk", "scaling")) / BASE_TK_SCALING
+    except Exception:
+        return 1.0
+
+
+def ui_px(value: float, window=None) -> int:
+    """Scale a hard-coded pixel dimension (Canvas line width, Tree column)."""
+    return max(1, int(round(value * current_ui_scale(window))))
+
+
+def set_physical_geometry(window, x: int, y: int, width: int, height: int):
+    """Set the final Win32 window rectangle in physical pixels.
+
+    Tk's geometry string can be re-scaled during a per-monitor DPI change, so
+    the value we ask for is not always the rectangle that ends up on screen.
+    Calling SetWindowPos after Tk has laid out removes that ambiguity.
+    """
+    try:
+        window.geometry(f"{width}x{height}+{x}+{y}")
+        window.update_idletasks()
+    except Exception:
+        return
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        handle = int(window.wm_frame(), 16)
+        outer = wintypes.RECT()
+        client = wintypes.RECT()
+        user32.GetWindowRect(handle, ctypes.byref(outer))
+        user32.GetClientRect(handle, ctypes.byref(client))
+        dx = (outer.right - outer.left) - (client.right - client.left)
+        dy = (outer.bottom - outer.top) - (client.bottom - client.top)
+        user32.SetWindowPos(
+            handle, 0, int(x), int(y),
+            int(width) + dx, int(height) + dy, 0x0014)
+    except Exception as error:
+        logger.debug("设置窗口物理位置失败: %s", error)
+
+
+def apply_ui_scale(window, scale: float):
+    """Apply a new Tk scale at runtime.
+
+    Tk does not guarantee that every already-created widget re-lays-out when
+    ``tk scaling`` changes. We refresh the ttk style and named fonts; a
+    restart is still the only way to make every fixed-pixel column exact.
+    """
+    window.tk.call("tk", "scaling", tk_scaling_for(scale))
+    try:
+        import tkinter.font as tkfont
+        for name in tkfont.names(root=window):
+            font = tkfont.nametofont(name, root=window)
+            size = font.cget("size")
+            if size:
+                font.configure(size=size)
+    except Exception:
+        pass
+    try:
+        window.style.theme_use(window.style.theme.name)
+    except Exception:
+        pass
+    window.update_idletasks()
+
+
 def set_app_user_model_id(app_id="busspy.BusSpyTool"):
     """给进程设置显式 AppUserModelID，否则 Windows 任务栏图标是空白的。
 
@@ -72,13 +291,22 @@ def enable_per_monitor_dpi():
     try:
         import ctypes
 
-        # -4 = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
-        ctypes.windll.user32.SetProcessDpiAwarenessContext(-4)
-    except Exception:
+        # -4 = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2. It is a HANDLE,
+        # not an int: without c_void_p the call silently fails on some builds.
+        user32 = ctypes.windll.user32
+        try:
+            user32.SetProcessDpiAwarenessContext.argtypes = (ctypes.c_void_p,)
+            user32.SetProcessDpiAwarenessContext.restype = ctypes.c_bool
+            if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+                return
+        except Exception:
+            pass
         try:
             ctypes.windll.shcore.SetProcessDpiAwareness(2)
         except Exception as error:
             logger.debug("设置 DPI 感知失败（不影响使用）: %s", error)
+    except Exception as error:
+        logger.debug("设置 DPI 感知失败（不影响使用）: %s", error)
 
 
 def apply_titlebar_mode(window, dark: bool):

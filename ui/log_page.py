@@ -32,6 +32,63 @@ class _QueueHandler(logging.Handler):
             pass
 
 
+class LogDock(tb.Frame):
+    """Always-visible compact log at the bottom of the main window."""
+
+    def __init__(self, master, owner):
+        super().__init__(master, padding=(6, 2))
+        self.owner = owner
+        self._queue: queue.Queue = queue.Queue(maxsize=2000)
+        self._build()
+        self._attach()
+
+    def _build(self):
+        bar = tb.Frame(self)
+        bar.pack(fill=X)
+        tb.Label(bar, text="日志", bootstyle="secondary").pack(side=LEFT)
+        self.autoscroll = tk.BooleanVar(value=True)
+        tb.Checkbutton(bar, text="自动滚动", variable=self.autoscroll,
+                       bootstyle="round-toggle").pack(side=LEFT, padx=8)
+        self.text = tk.Text(self, wrap="none", height=5, undo=False,
+                            font=("Consolas", 9))
+        vsb = tb.Scrollbar(self, orient="vertical", command=self.text.yview,
+                           bootstyle="round")
+        self.text.configure(yscrollcommand=vsb.set, state="disabled")
+        vsb.pack(side=RIGHT, fill=Y)
+        self.text.pack(side=LEFT, fill=BOTH, expand=True)
+        self.text.tag_configure("WARNING", foreground="#e39b1c")
+        self.text.tag_configure("ERROR", foreground="#e74c3c")
+
+    def _attach(self):
+        handler = _QueueHandler(self._queue)
+        handler.setFormatter(logging.Formatter(
+            "%(asctime)s %(levelname)-7s %(message)s",
+            datefmt="%H:%M:%S"))
+        handler.setLevel(logging.INFO)
+        logger.addHandler(handler)
+
+    def refresh(self):
+        lines = []
+        while True:
+            try:
+                lines.append(self._queue.get_nowait())
+            except queue.Empty:
+                break
+        if not lines:
+            return
+        self.text.configure(state="normal")
+        for levelno, text in lines:
+            tag = ("ERROR" if levelno >= logging.ERROR
+                   else "WARNING" if levelno >= logging.WARNING else "")
+            self.text.insert(END, text + chr(10), tag)
+        total = int(self.text.index("end-1c").split(".")[0])
+        if total > 600:
+            self.text.delete("1.0", f"{total - 600}.0")
+        self.text.configure(state="disabled")
+        if self.autoscroll.get():
+            self.text.see(END)
+
+
 class LogPage(tb.Frame):
     def __init__(self, master, owner):
         super().__init__(master, padding=6)

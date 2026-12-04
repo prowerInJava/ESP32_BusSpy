@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>BusSpy P0 手工测试用例</title>
+<style>
+  body { font-family: "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+         margin: 24px; color: #172033; background: #f7f9fc; }
+  h1 { font-size: 24px; margin: 0 0 6px; }
+  .sub { color: #526078; margin-bottom: 16px; }
+  .current { background: #fff8e6; border: 1px solid #e6c66a;
+             padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; }
+  table { border-collapse: collapse; width: 100%; background: #fff;
+          box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+  thead th { position: sticky; top: 0; background: #1f618d; color: #fff;
+             text-align: left; padding: 10px; font-size: 14px; z-index: 2; }
+  td { border-bottom: 1px solid #e3e9f0; padding: 10px; vertical-align: top;
+       font-size: 14px; }
+  tr:nth-child(even) td { background: #fbfcfe; }
+  tr.done td { background: #eaf7ee; }
+  tr.now td { background: #fff3cd; }
+  .id { font-weight: 700; white-space: nowrap; }
+  .ok { color: #1e8449; font-weight: 700; }
+  .na { color: #b03a2e; font-weight: 700; }
+  input[type=checkbox] { transform: scale(1.3); }
+  code { background: #eef2f7; padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<h1>BusSpy P0 手工测试用例</h1>
+<div class="sub">逐条执行；勾选即表示该条通过。M-06 需要 USBCANFD CAN0 监听作为 ACK 对端。</div>
+<div class="current">
+  <b>当前建议：M-15 周期发送</b><br>
+  M-15：发送页周期=10ms，加入列表后点“启动周期”；USBCANFD 监听应看到稳定 10ms 帧。<br>
+  M-08/M-09 需要 <b>64 字节</b>：<code>A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5</code>
+</div>
+<table>
+<thead>
+<tr><th>通过</th><th>ID</th><th>测试项</th><th>操作</th><th>预期</th></tr>
+</thead>
+<tbody>
+<tr class="done"><td><input type="checkbox" checked></td><td class="id">M-01</td><td>GUI 连接</td><td>USB，选 <code>/dev/ttyACM1</code>，连接</td><td>状态栏“已连接”</td></tr>
+<tr class="done"><td><input type="checkbox" checked></td><td class="id">M-02</td><td>STAT</td><td>统计页等 2 s</td><td>uptime 增长，TEC/REC=0</td></tr>
+<tr class="done"><td><input type="checkbox" checked></td><td class="id">M-03</td><td>TDC Off</td><td>选 Off，应用并下发</td><td>ACK 成功，OLED TDC OFF</td></tr>
+<tr class="done"><td><input type="checkbox" checked></td><td class="id">M-04</td><td>TDC Auto</td><td>选 Auto，应用并下发</td><td>ACK 成功，OLED TDC AUTO</td></tr>
+<tr class="done"><td><input type="checkbox" checked></td><td class="id">M-05</td><td>TDC Manual</td><td>选 Manual，TDCO=0，应用并下发</td><td>ACK 成功，OLED TDC MAN</td></tr>
+<tr class="done"><td><input type="checkbox" checked></td><td class="id">M-06</td><td>TDC 校准</td><td>点“测建议值”，USBCANFD 保持监听</td><td>返回建议 TDCO，无 ACK 时失败</td></tr>
+<tr class="done"><td><input type="checkbox" checked></td><td class="id">M-07</td><td>经典发送</td><td>FD/BRS 取消，ID=123，8 字节，立即发送</td><td>USBCANFD 收到 123</td></tr>
+<tr class="done"><td><input type="checkbox" checked></td><td class="id">M-08</td><td>FD 不加速</td><td>FD 勾选、BRS 取消，ID=124，64B（A5 串）</td><td>USBCANFD 收到 124 FD dlc=64</td></tr>
+<tr class="done"><td><input type="checkbox" checked></td><td class="id">M-09</td><td>FD/BRS</td><td>FD+BRS，ID=125，64B（A5 串）</td><td>USBCANFD 收到 125 FB dlc=64</td></tr>
+<tr class="done"><td><input type="checkbox" checked></td><td class="id">M-10</td><td>经典接收</td><td>USBCANFD 发 0x321，8 字节</td><td>Trace 出现 321</td></tr>
+<tr class="done"><td><input type="checkbox" checked></td><td class="id">M-11</td><td>FD/BRS 接收</td><td>USBCANFD 发 0x322 FD/BRS/64B</td><td>Trace 出现 322 FD/BRS</td></tr>
+<tr class="done"><td><input type="checkbox" checked></td><td class="id">M-12</td><td>OLED 状态</td><td>有流量后看屏幕</td><td>RX/TX/ERR 更新，两列左对齐</td></tr>
+<tr class="done"><td><input type="checkbox" checked></td><td class="id">M-13</td><td>非法配置</td><td>脚本下发 250k 配置</td><td>CFG_ACK status=1，不改变总线</td></tr>
+<tr class="done"><td><input type="checkbox" checked></td><td class="id">M-14</td><td>断开/重连</td><td>断开，再连接</td><td>状态恢复，STAT 继续</td></tr>
+<tr class="done"><td><input type="checkbox" checked></td><td class="id">M-16</td><td>扩展帧发送</td><td>GUI 勾“扩展帧”，ID=18FF1234，经典 8 字节，立即发送</td><td>USBCANFD 收到 18FF1234x</td></tr>
+<tr class="done"><td><input type="checkbox" checked></td><td class="id">M-17</td><td>扩展帧接收</td><td>USBCANFD 发扩展帧 18FF5678，8 字节</td><td>Trace 显示扩展 ID 18FF5678x</td></tr>
+<tr class="now"><td><input type="checkbox"></td><td class="id">M-15</td><td>周期发送</td><td>周期=10 ms，启动周期</td><td>USBCANFD 收到稳定 10ms 周期帧，STAT cyc_slots_active=1</td></tr>
+</tbody>
+</table>
+<div class="sub" style="margin-top:16px">
+  详细步骤与记录模板见
+  <a href="MANUAL_TEST_CASES.md">MANUAL_TEST_CASES.md</a>。
+</div>
+</body>
+</html>
