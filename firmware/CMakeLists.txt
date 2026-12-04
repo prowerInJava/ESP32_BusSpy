@@ -1,4 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
 
+file(READ "${CMAKE_CURRENT_LIST_DIR}/VERSION" BUSSPY_FIRMWARE_VERSION)
+string(STRIP "${BUSSPY_FIRMWARE_VERSION}" BUSSPY_FIRMWARE_VERSION)
+set(PROJECT_VER "${BUSSPY_FIRMWARE_VERSION}")
+
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(busspy)
