@@ -98,6 +98,8 @@ The GUI's **CAN-FD / TDC 配置** dialog defaults to `Off` and can run
   cannot be detected until a TX attempt raises TEC/REC or a bus error; there is
   no 5 V sense GPIO on the current prototype. Losing the controller/SPI supply
   is detected after three failed SPI transactions.
+- `clock_ref.c` configures the MCP CLKO output to about 4 MHz and counts it
+  with PCNT on GPIO14 for a hardware reference/health signal.
 - `clock_sync.c` samples MCP2518FD TBC against `esp_timer_get_time()` every
   500 ms and exposes ESP↔MCP microsecond conversion plus offset/drift. Cyclic
   deadlines are stored in the MCP-synchronized timebase and converted to the
