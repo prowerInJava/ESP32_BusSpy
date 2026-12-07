@@ -1,3 +1,6 @@
+**/build-idf/
+**/managed_components/
+**/sdkconfig
 log/
 test.py
 __pycache__/
