@@ -9,6 +9,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
 
@@ -19,9 +20,16 @@
 #include "mcp2518fd.h"
 #include "driver/gpio.h"
 #include "oled.h"
+#include "rgb_status.h"
 #include "usb_link.h"
+#include "wifi_portal.h"
 
 static const char *TAG = "busspy";
+static bool s_oled_ready;
+static EventGroupHandle_t s_status_events;
+
+#define WIFI_SETUP_DISCOVERY_WINDOW_MS 120000
+#define WIFI_SETUP_CLIENT_IDLE_TIMEOUT_MS 30000
 
 static void init_nvs(void)
 {
@@ -37,35 +45,73 @@ static void init_nvs(void)
 
 static void show_boot_screen(void)
 {
+    ESP_LOGI(TAG, "OLED: BusSpy / CAN-FD / BOOTING...");
+    if (!s_oled_ready) {
+        return;
+    }
+
     /* Overwrite every GDDRAM page before drawing; the panel keeps RAM
      * across an ESP32 reset. */
-    ESP_ERROR_CHECK(oled_fill(0x00));
+    const esp_err_t err = oled_fill(0x00);
+    if (err != ESP_OK) {
+        s_oled_ready = false;
+        ESP_LOGW(TAG, "OLED unavailable; continuing headless: %s",
+                 esp_err_to_name(err));
+        return;
+    }
     oled_clear_buffer();
     oled_draw_text("BusSpy", 46, 16);
     oled_draw_text("CAN-FD", 46, 34);
     oled_draw_text("BOOTING...", 34, 52);
-    ESP_ERROR_CHECK(oled_flush());
+    const esp_err_t flush_err = oled_flush();
+    if (flush_err != ESP_OK) {
+        s_oled_ready = false;
+        ESP_LOGW(TAG, "OLED unavailable; continuing headless: %s",
+                 esp_err_to_name(flush_err));
+    }
 }
 
 static void show_status(const char *line1, const char *line2,
                         const char *line3, const char *line4)
 {
+    ESP_LOGI(TAG, "OLED status: %s | %s | %s | %s",
+             line1, line2, line3, line4);
+    if (!s_oled_ready) {
+        return;
+    }
+
     oled_clear_buffer();
     oled_draw_text(line1, 2, 2);
     oled_draw_text(line2, 2, 18);
     oled_draw_text(line3, 2, 34);
     oled_draw_text(line4, 2, 50);
-    ESP_ERROR_CHECK(oled_flush());
+    const esp_err_t err = oled_flush();
+    if (err != ESP_OK) {
+        s_oled_ready = false;
+        ESP_LOGW(TAG, "OLED unavailable; continuing headless: %s",
+                 esp_err_to_name(err));
+    }
 }
 
 static void boot_step(const char *item, const char *result)
 {
+    ESP_LOGI(TAG, "Self-test: %s %s", item, result);
+    if (!s_oled_ready) {
+        vTaskDelay(pdMS_TO_TICKS(140));
+        return;
+    }
+
     oled_clear_buffer();
     oled_draw_text("BusSpy", 2, 2);
     oled_draw_text("SELF TEST", 2, 18);
     oled_draw_text(item, 2, 34);
     oled_draw_text(result, 66, 34);
-    ESP_ERROR_CHECK(oled_flush());
+    const esp_err_t err = oled_flush();
+    if (err != ESP_OK) {
+        s_oled_ready = false;
+        ESP_LOGW(TAG, "OLED unavailable; continuing headless: %s",
+                 esp_err_to_name(err));
+    }
     vTaskDelay(pdMS_TO_TICKS(140));
 }
 
@@ -82,7 +128,11 @@ static void status_task(void *arg)
         mcp2518fd_poll_timestamp();
         (void)clock_sync_sample();
         const bool ready = mcp2518fd_is_ready();
-        const bool bus_fault = bstp_link_bus_fault();
+        const uint32_t trec = ready ? mcp2518fd_debug_trec() : 0;
+        const bool controller_fault =
+            (trec & ((1u << 21) | (1u << 20) | (1u << 19))) != 0;
+        const bool bus_fault = bstp_link_bus_fault() || controller_fault;
+        rgb_status_set_mcp_state(ready, bus_fault);
         const char *state = !ready ? "BUS FAIL" :
                             (mcp2518fd_is_offline() ? "OFFLINE" :
                              (bus_fault ? "BUS FAULT" : "READY"));
@@ -97,23 +147,35 @@ static void status_task(void *arg)
         snprintf(tx_text, sizeof(tx_text), "%lu", (unsigned long)tx);
         snprintf(err_text, sizeof(err_text), "%lu", (unsigned long)fail);
 
-        oled_clear_buffer();
-        oled_draw_text("BusSpy", 0, 1);
-        oled_draw_text(state, 66, 1);
-        oled_draw_text("CH0", 0, 10);
-        oled_draw_text(detail, 66, 10);
-        oled_draw_text("TDC", 0, 19);
-        oled_draw_text(tdc, 66, 19);
-        oled_draw_text("RX", 0, 28);
-        oled_draw_text(rx_text, 66, 28);
-        oled_draw_text("TX", 0, 37);
-        oled_draw_text(tx_text, 66, 37);
-        oled_draw_text("ERR", 0, 46);
-        oled_draw_text(err_text, 66, 46);
-        oled_draw_text("HOST", 0, 55);
-        oled_draw_text(bstp_link_host_connected() ? "UP" : "DOWN", 66, 55);
-        ESP_ERROR_CHECK(oled_flush());
-        vTaskDelay(pdMS_TO_TICKS(500));
+        const bool host_connected = bstp_link_host_connected();
+        ESP_LOGI(TAG,
+                 "OLED status: BusSpy=%s CH0=%s TDC=%s RX=%s TX=%s ERR=%s HOST=%s",
+                 state, detail, tdc, rx_text, tx_text, err_text,
+                 host_connected ? "UP" : "DOWN");
+        if (s_oled_ready) {
+            oled_clear_buffer();
+            oled_draw_text("BusSpy", 0, 1);
+            oled_draw_text(state, 66, 1);
+            oled_draw_text("CH0", 0, 10);
+            oled_draw_text(detail, 66, 10);
+            oled_draw_text("TDC", 0, 19);
+            oled_draw_text(tdc, 66, 19);
+            oled_draw_text("RX", 0, 28);
+            oled_draw_text(rx_text, 66, 28);
+            oled_draw_text("TX", 0, 37);
+            oled_draw_text(tx_text, 66, 37);
+            oled_draw_text("ERR", 0, 46);
+            oled_draw_text(err_text, 66, 46);
+            oled_draw_text("HOST", 0, 55);
+            oled_draw_text(host_connected ? "UP" : "DOWN", 66, 55);
+            const esp_err_t err = oled_flush();
+            if (err != ESP_OK) {
+                s_oled_ready = false;
+                ESP_LOGW(TAG, "OLED unavailable; continuing headless: %s",
+                         esp_err_to_name(err));
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
 
@@ -136,6 +198,7 @@ static void can_rx_task(void *arg)
             }
         }
         if (count > 0) {
+            rgb_status_note_rx();
             bstp_link_send_rx_batch(frames, count, 0);
         }
         vTaskDelay(1);  // at least one tick even if the tick rate is low
@@ -157,6 +220,68 @@ static void mcp_monitor_task(void *arg)
     }
 }
 
+static void boot_button_task(void *arg)
+{
+    (void)arg;
+    while (true) {
+        if (gpio_get_level(BOARD_BOOT_GPIO) != 0) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+
+        const int64_t pressed_at_us = esp_timer_get_time();
+        ESP_LOGI(TAG, "Hold BOOT for 3 seconds to reset Wi-Fi/RGB settings");
+        while (gpio_get_level(BOARD_BOOT_GPIO) == 0) {
+            if (esp_timer_get_time() - pressed_at_us >= 3000000) {
+                ESP_LOGW(TAG, "Resetting saved Wi-Fi and RGB settings");
+                const esp_err_t wifi_err =
+                    wifi_portal_reset_saved_settings();
+                const esp_err_t rgb_err = rgb_status_reset_config();
+                if (wifi_err != ESP_OK || rgb_err != ESP_OK) {
+                    ESP_LOGE(TAG,
+                             "Settings reset failed (wifi=%s rgb=%s)",
+                             esp_err_to_name(wifi_err),
+                             esp_err_to_name(rgb_err));
+                    break;
+                }
+                ESP_LOGI(TAG,
+                         "Settings reset to defaults; release BOOT to restart");
+                while (gpio_get_level(BOARD_BOOT_GPIO) == 0) {
+                    vTaskDelay(pdMS_TO_TICKS(50));
+                }
+                vTaskDelay(pdMS_TO_TICKS(100));
+                ESP_LOGI(TAG, "BOOT released; restarting");
+                esp_restart();
+            }
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+        if (gpio_get_level(BOARD_BOOT_GPIO) != 0) {
+            ESP_LOGI(TAG, "BOOT released; settings reset cancelled");
+        }
+    }
+}
+
+static void start_boot_button_task(void)
+{
+    const gpio_config_t boot_cfg = {
+        .pin_bit_mask = 1ULL << BOARD_BOOT_GPIO,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    const esp_err_t err = gpio_config(&boot_cfg);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Could not configure BOOT button: %s",
+                 esp_err_to_name(err));
+        return;
+    }
+    if (xTaskCreate(boot_button_task, "boot_button", 3072, NULL, 3,
+                    NULL) != pdPASS) {
+        ESP_LOGE(TAG, "Could not create BOOT button task");
+    }
+}
+
 void app_main(void)
 {
     ESP_LOGI(TAG, "BusSpy product firmware %s starting (reset=%d wake=%d)",
@@ -165,29 +290,86 @@ void app_main(void)
              (unsigned)esp_sleep_get_wakeup_causes());
 
     init_nvs();
-    ESP_ERROR_CHECK(oled_init());
+    start_boot_button_task();
+    const esp_err_t led_err = rgb_status_init();
+    if (led_err != ESP_OK) {
+        ESP_LOGE(TAG, "RGB status indicator unavailable: %s",
+                 esp_err_to_name(led_err));
+    }
+
+    const esp_err_t oled_err = oled_init();
+    s_oled_ready = oled_err == ESP_OK;
+    if (!s_oled_ready) {
+        ESP_LOGI(TAG, "OLED not detected; continuing without display (%s)",
+                 esp_err_to_name(oled_err));
+    }
     show_boot_screen();
     show_status("BusSpy", "CAN-FD 1", "INIT...", "");
+
+    s_status_events = xEventGroupCreate();
+    if (s_status_events == NULL) {
+        ESP_LOGE(TAG, "Could not create Wi-Fi status event group");
+    } else {
+        const esp_err_t wifi_err = wifi_portal_start(
+            s_status_events, rgb_status_set_config, rgb_status_get_config);
+        if (wifi_err != ESP_OK) {
+            ESP_LOGE(TAG, "Wi-Fi configuration page unavailable: %s",
+                     esp_err_to_name(wifi_err));
+        }
+    }
 
     /* Keep retrying both controller init and Normal mode. The MCP2518FD
      * controller can answer SPI before its 5 V transceiver rail is present;
      * set_normal() then fails. Poll quickly for a short window so a late 5 V
      * rail recovers without reset, then fall back to slow idle polling. */
     const int64_t power_wait_start = esp_timer_get_time();
+    int64_t last_ap_client_us = power_wait_start;
+    uint32_t mcp_attempt = 0;
     while (true) {
-        const bool initialized = mcp2518fd_init() == ESP_OK;
-        if (initialized &&
-            mcp2518fd_set_tdc(MCP_TDC_OFF, 0) == ESP_OK &&
-            mcp2518fd_set_normal() == ESP_OK) {
+        const esp_err_t init_err = mcp2518fd_init();
+        const esp_err_t tdc_err = init_err == ESP_OK
+                                      ? mcp2518fd_set_tdc(MCP_TDC_OFF, 0)
+                                      : init_err;
+        const esp_err_t normal_err = tdc_err == ESP_OK
+                                         ? mcp2518fd_set_normal()
+                                         : tdc_err;
+        if (normal_err == ESP_OK) {
+            rgb_status_set_mcp_state(true, false);
+            ESP_LOGI(TAG, "MCP2518FD initialized and CAN-FD is ready");
             break;
         }
-        const int64_t waited_ms =
-            (esp_timer_get_time() - power_wait_start) / 1000;
-        if (waited_ms >= 30000) {
+        rgb_status_set_mcp_state(false, true);
+        mcp_attempt++;
+        if (mcp_attempt == 1 || mcp_attempt % 5 == 0) {
+            ESP_LOGW(TAG,
+                     "MCP2518FD not ready (init=%s tdc=%s normal=%s); retrying",
+                     esp_err_to_name(init_err), esp_err_to_name(tdc_err),
+                     esp_err_to_name(normal_err));
+        }
+        const int64_t now_us = esp_timer_get_time();
+        const int64_t waited_ms = (now_us - power_wait_start) / 1000;
+        const bool ap_client_connected =
+            s_status_events != NULL &&
+            (xEventGroupGetBits(s_status_events) &
+             WIFI_PORTAL_AP_CLIENT_BIT) != 0;
+        if (ap_client_connected) {
+            last_ap_client_us = now_us;
+        }
+        const int64_t ap_idle_ms = (now_us - last_ap_client_us) / 1000;
+        if (waited_ms >= WIFI_SETUP_DISCOVERY_WINDOW_MS &&
+            ap_idle_ms >= WIFI_SETUP_CLIENT_IDLE_TIMEOUT_MS) {
             /* Give the user a dim, readable hint, then deep-sleep. Reset or
-             * BOOT (GPIO0 low) wakes the board and retries from scratch. */
+             * BOOT (GPIO0 low) wakes the board and retries from scratch. Keep
+             * the setup page available while a client is connected. */
             show_status("BusSpy", "CAN-FD 1", "SLEEP", "RESET/BOOT");
-            oled_set_contrast(0x0F);
+            if (s_oled_ready) {
+                const esp_err_t contrast_err = oled_set_contrast(0x0F);
+                if (contrast_err != ESP_OK) {
+                    s_oled_ready = false;
+                    ESP_LOGW(TAG, "OLED contrast update failed: %s",
+                             esp_err_to_name(contrast_err));
+                }
+            }
             /* BOOT (GPIO0) is an active-low strap. Enable its internal
              * pull-up and only arm it as a wake source when it is released;
              * otherwise a floating/low pin wakes deep sleep immediately and
@@ -207,10 +389,12 @@ void app_main(void)
             } else {
                 ESP_LOGW(TAG, "BOOT pin low at sleep; reset-only wake");
             }
-            ESP_LOGI(TAG, "Entering deep sleep (MCP 5V absent)");
+            ESP_LOGI(TAG,
+                     "Entering deep sleep (MCP 5V absent; setup AP idle)");
             esp_deep_sleep_start();
         }
-        boot_step("MCP2518", initialized ? "CHECK 5V" : "RETRY");
+        boot_step("MCP2518",
+                  init_err == ESP_OK ? "CHECK 5V" : "RETRY");
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 
@@ -222,8 +406,10 @@ void app_main(void)
     boot_step("CLOCK", clock_ok ? "OK" : "WARN");
 
     const uint32_t trec = mcp2518fd_debug_trec();
-    boot_step("BUS", (trec & ((1u << 21) | (1u << 20) | (1u << 19)))
-                          ? "WARN" : "OK");
+    const bool initial_bus_fault =
+        (trec & ((1u << 21) | (1u << 20) | (1u << 19))) != 0;
+    rgb_status_set_mcp_state(true, initial_bus_fault);
+    boot_step("BUS", initial_bus_fault ? "WARN" : "OK");
     (void)clock_ref_start();
     ESP_ERROR_CHECK(bstp_link_start());
     if (usb_link_start() != ESP_OK) {
