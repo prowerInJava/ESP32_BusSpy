@@ -1,53 +1,31 @@
 #!/usr/bin/env bash
-# Build the BusSpy firmware on the Linux workstation.
+# Build the BusSpy firmware.
 #
 # Usage:
 #   tools/build_firmware.sh [extra idf.py args]
 #
 # Environment:
-#   IDF_PATH      ESP-IDF checkout (default: ~/esp/esp-idf)
+#   IDF_PATH      ESP-IDF checkout (platform-specific default; see docs)
 #   IDF_TARGET    default: esp32s3
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FW="${BUSSPY_FIRMWARE_DIR:-$ROOT/firmware}"
+BUILD_DIR="${BUSSPY_BUILD_DIR:-$FW/build-idf}"
 
-: "${IDF_PATH:=$HOME/esp/esp-idf}"
-export IDF_PATH
+. "$ROOT/tools/idf_env.sh"
 
-if [ ! -f "$IDF_PATH/export.sh" ]; then
-    echo "ESP-IDF not found at $IDF_PATH (set IDF_PATH)" >&2
+if [[ -d "$BUILD_DIR" ]] &&
+   [[ ! -f "$BUILD_DIR/CMakeCache.txt" ]] &&
+   [[ -n "$(find "$BUILD_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+    echo "Build path $BUILD_DIR exists but is not an IDF CMake build directory." >&2
+    echo "Choose an empty directory or an existing IDF build directory." >&2
     exit 1
 fi
-# shellcheck disable=SC1091
-# ESP-IDF's export.sh selects the Python venv from the active python3. If
-# pyenv/conda provides a different Python than the one used by install.sh,
-# export fails looking for a missing idf*_py<ver>_env. Prefer the single
-# installed venv for this IDF version; if several exist, leave the choice to
-# the caller (IDF_PYTHON_ENV_PATH) and export.sh.
-if [ -z "${IDF_PYTHON_ENV_PATH:-}" ]; then
-    idf_ver=$(git -C "$IDF_PATH" describe --tags --always 2>/dev/null \
-        | sed -n 's/^v\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n1)
-    candidates=()
-    if [ -n "$idf_ver" ]; then
-        for env in "$HOME/.espressif/python_env"/idf${idf_ver}_py*_env; do
-            [ -x "$env/bin/python" ] && candidates+=("$env")
-        done
-    else
-        for env in "$HOME/.espressif/python_env"/idf*_py*_env; do
-            [ -x "$env/bin/python" ] && candidates+=("$env")
-        done
-    fi
-    if [ "${#candidates[@]}" -eq 1 ]; then
-        export IDF_PYTHON_ENV_PATH="${candidates[0]}"
-    fi
-fi
-
-. "$IDF_PATH/export.sh" >/dev/null
 
 cd "$FW"
 if [ ! -f sdkconfig ]; then
-    idf.py set-target "${IDF_TARGET:-esp32s3}"
+    idf.py -B "$BUILD_DIR" set-target "${IDF_TARGET:-esp32s3}"
 fi
 # A stale sdkconfig can keep the old 100 Hz tick even after
 # sdkconfig.defaults changes. At 100 Hz pdMS_TO_TICKS(1/2) becomes zero and
@@ -58,4 +36,4 @@ if [ -n "$hz" ] && [ "$hz" -lt 1000 ]; then
     echo "Run: rm firmware/sdkconfig && tools/build_firmware.sh" >&2
     exit 1
 fi
-idf.py build "$@"
+idf.py -B "$BUILD_DIR" build "$@"

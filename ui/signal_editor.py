@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import tkinter as tk
-from tkinter import messagebox, simpledialog
 from typing import Dict, Optional
 
 import ttkbootstrap as tb
@@ -13,6 +12,7 @@ from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, X, Y
 from BusSpyTool.core.database import MessageInfo, SignalInfo
 from BusSpyTool.core.e2e import E2EConfig
 from BusSpyTool.ui import ui_px
+from BusSpyTool.ui.dialogs import messagebox, simpledialog
 
 
 class SignalEditorDialog(tb.Toplevel):

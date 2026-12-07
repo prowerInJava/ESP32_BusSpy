@@ -24,6 +24,7 @@ import ttkbootstrap as tb
 from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, W, X, Y
 
 from BusSpyTool.ui import current_ui_scale, ui_px
+from BusSpyTool.ui.dialogs import messagebox
 
 # 区分度高的配色，依次分配给各条曲线
 PALETTE = ("#2e86de", "#ee5253", "#10ac84", "#f368e0", "#ff9f43",
@@ -169,7 +170,7 @@ class GraphPage(tb.Frame):
     def _add_dialog(self):
         messages = self.owner.databases.all_messages()
         if not messages:
-            tk.messagebox.showinfo(
+            messagebox.showinfo(
                 "没有数据库", "请先通过「数据库 -> 加载 DBC/ARXML」载入数据库")
             return
         from BusSpyTool.ui.signal_page import SignalPickDialog
