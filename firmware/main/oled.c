@@ -234,7 +234,7 @@ esp_err_t oled_init(void)
         address = OLED_I2C_ADDRESS_2;
     }
     if (address == 0) {
-        ESP_LOGE(TAG, "No OLED found at I2C address 0x3C or 0x3D");
+        ESP_LOGI(TAG, "OLED not found at I2C address 0x3C or 0x3D");
         i2c_del_master_bus(s_bus);
         s_bus = NULL;
         return ESP_ERR_NOT_FOUND;

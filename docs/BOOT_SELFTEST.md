@@ -40,7 +40,7 @@ nvs / phy_init / factory(app)
 
 ## 当前应用层自检
 
-上电后 OLED 依次显示：
+上电后 OLED（若已连接）依次显示；每个自检状态同时写入 UART0 串口日志：
 
 ```text
 BusSpy
@@ -72,7 +72,21 @@ RESULT    PASS
 - 30 秒仍无 5V：OLED 低亮度 `SLEEP / RESET/BOOT`，进入 deep sleep；
 - USB CDC 不可用：UART0 BSTP 仍工作，记录 WARN；
 - CLOCK/BUS WARN：继续启动，方便现场诊断；
-- OLED 本身失败：无法显示，只能看 UART0 日志。
+- OLED 未连接或初始化失败：继续运行 headless，状态仍输出到 UART0 日志。
+
+### 串口与 RGB 状态
+
+产品固件不依赖 OLED 启动。串口会输出启动、自检和周期状态（MCP/CAN、
+TDC、RX/TX/ERR、HOST）；UART0 与 BSTP 共用时会插入日志文本，主机端沿用
+BSTP magic 重同步。
+
+板载 GPIO48 WS2812 默认绿色表示 MCP2518FD 就绪、红色表示 MCP/CAN 故障；
+接收为蓝色，发送为琥珀色，同时收发交替显示。`http://192.168.4.1/`
+启动时先轮流显示上述四种颜色一次。配置页面可设置路由器 Wi-Fi、指示灯
+启用状态、亮度和活动灯间隔，设置保存于 NVS；关闭后重启仍保持关闭。
+页面由开放的 `BusSpy-S3-<STA MAC 后 6 位>` 热点提供（无需热点密码）。
+若 MCP/5V 未检测到，热点会保持可搜索两分钟；有客户端连接时设备保持运行，
+最后一个客户端断开 30 秒后才进入深睡。按 RESET 或 BOOT 可再次唤醒。
 
 ## 与 bootloader 的边界
 
