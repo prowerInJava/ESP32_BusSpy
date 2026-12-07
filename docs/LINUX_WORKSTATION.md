@@ -60,10 +60,13 @@ python tools/sync_linux.py --delete   # 镜像，删除远端已不存在的文�
 
 ```bash
 cd ~/projects/ESP32_BusSpy
-bash tools/build_firmware.sh              # 默认 firmware/ → build/
+bash tools/build_firmware.sh              # 默认 firmware/ → build-idf/
 bash tools/flash_firmware.sh              # 自动选原生 303a，其次 CH343P 1a86
 bash tools/flash_firmware.sh /dev/ttyACM1 # 显式指定 CH343P 端口
 ```
+
+构建和烧录默认共用 `firmware/build-idf/`，避免覆盖 `firmware/build/` 中的预置固件文件。
+可通过 `BUSSPY_BUILD_DIR` 显式指定其他 IDF 构建目录。
 
 构建 demo（而非产品固件）时显式指定目录：
 
