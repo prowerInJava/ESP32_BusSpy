@@ -13,8 +13,16 @@ separate from the bring-up demos in [`demo/`](../demo/):
 
 Product firmware (P0/P1 bring-up, no automatic test traffic):
 
-- initializes NVS and the 128x64 I2C OLED; the panel is fully overwritten
-  before the first frame and shows a 7-line status page;
+- initializes NVS; OLED is optional, and its boot/self-test/status text is
+  mirrored to the serial log when the panel is absent;
+- runs an open `BusSpy-S3-<MAC suffix>` setup AP and web page at
+  `http://192.168.4.1/` for
+  router credentials, RGB brightness (1-255), and activity interval
+  (100-10000 ms); settings persist in NVS;
+- uses the GPIO48 WS2812 as a status indicator: green for a ready MCP2518FD,
+  red for MCP/controller or CAN bus faults, blue for RX, and amber for TX;
+  concurrent RX/TX activity alternates blue and amber; startup cycles through
+  these colors once, and indicator enable/brightness/interval persist in NVS;
 - initializes SPI2 + MCP2518FD: 500 kbit/s arbitration, 2 Mbit/s data,
   80% data sample point;
 - **TDC Off by default**; host can set Off/Auto/Manual or run a TDCO sweep;
@@ -27,13 +35,22 @@ Product firmware (P0/P1 bring-up, no automatic test traffic):
   timestamps extended to 64-bit microseconds;
 - supports controller offline/online and a full reset from the host;
 - retries MCP init/Normal mode for 30 s when the 5 V rail is late, then dims
-  the OLED and deep-sleeps; reset or BOOT wakes it;
+  the OLED if present and deep-sleeps; reset or BOOT wakes it;
 - monitors SPI health at runtime and reinitializes the controller if it
   disappears, reporting `DEVICE MISSING` in STAT while unavailable;
 - sends a zero-length standard probe frame `0x7F0` every 2 s. Three
   consecutive unacknowledged probes raise `BUS FAULT` (STAT err_state 5),
   which also catches a missing ATA6560 5 V rail while SPI is still alive;
 - does **not** send periodic test frames; all traffic comes from the host.
+
+Join the open `BusSpy-S3-<last 6 station-MAC hex digits>` setup AP (no AP
+password) and open
+`http://192.168.4.1/` to configure router Wi-Fi, RGB enable, brightness, and
+activity interval.
+If the MCP/5V is not detected, the setup AP remains discoverable for two
+minutes. While a client is connected, the device stays awake; after the last
+client disconnects, it waits 30 seconds before deep sleep. Press RESET or BOOT
+to wake it again.
 
 The host can use either the CH343P UART (`/dev/ttyACM1`, 115200) or the
 native USB CDC port (`303a:4001`, `/dev/ttyACM*`). Native USB is preferred

@@ -435,13 +435,14 @@ esp_err_t mcp2518fd_init(void)
         .quadhd_io_num = -1,
         .max_transfer_sz = 128,
     };
-    esp_err_t err = spi_bus_initialize(MCP_SPI_HOST, &bus_config, SPI_DMA_CH_AUTO);
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        ESP_LOGE(TAG, "SPI bus init failed: %s", esp_err_to_name(err));
-        return err;
-    }
-
+    esp_err_t err = ESP_OK;
     if (s_spi == NULL) {
+        err = spi_bus_initialize(MCP_SPI_HOST, &bus_config, SPI_DMA_CH_AUTO);
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+            ESP_LOGE(TAG, "SPI bus init failed: %s", esp_err_to_name(err));
+            return err;
+        }
+
         const spi_device_interface_config_t device_config = {
             .clock_speed_hz = MCP_SPI_CLOCK_HZ,
             .mode = 0,
@@ -457,7 +458,7 @@ esp_err_t mcp2518fd_init(void)
 
     /* The controller may not be in Configuration mode after a warm reset. */
     if ((err = request_mode(REQOP_CONFIG)) != ESP_OK) {
-        ESP_LOGE(TAG, "Could not enter configuration mode: %s",
+        ESP_LOGW(TAG, "Could not enter configuration mode: %s",
                  esp_err_to_name(err));
         return err;
     }

@@ -15,6 +15,7 @@
 #include "freertos/task.h"
 
 #include "clock_ref.h"
+#include "rgb_status.h"
 #include "usb_link.h"
 #define BSTP_MAGIC 0x50545342u
 #define BSTP_VERSION 1
@@ -278,6 +279,7 @@ bool bstp_link_bus_fault(void)
 void bstp_link_note_tx(bool ok, const mcp2518fd_frame_t *frame)
 {
     if (ok) {
+        rgb_status_note_tx();
         s_tx_frames++;
         note_bus_time(frame);
     } else {
