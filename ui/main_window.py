@@ -15,6 +15,7 @@
 UI 刷新统一在一个 tick 里批量做（REFRESH_MS），**不在接收线程碰控件** ——
 Tk 不是线程安全的。core 层的 listener 只往 TraceBuffer 里塞数据。
 """
+import csv
 import json
 import os
 import sys
@@ -246,6 +247,7 @@ class MainWindow(tb.Window):
         file_menu.add_command(label="打开工程…", command=self._open_project)
         self._last_project_item = file_menu.add_command(
             label="打开上次工程", command=self._open_last_project)
+        file_menu.add_separator()
         file_menu.add_command(label="保存工程", command=self._save_project)
         file_menu.add_command(label="工程另存为…", command=self._save_project_as)
         file_menu.add_separator()
@@ -964,13 +966,16 @@ class MainWindow(tb.Window):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         try:
             with open(path, "w", encoding="utf-8-sig", newline="") as handle:
-                handle.write("time_s,chn,dir,id,name,dlc,data\n")
+                writer = csv.writer(handle)
+                writer.writerow(("time_s", "chn", "dir", "id", "name",
+                                 "dlc", "type", "data"))
                 for frame in frames:
                     info = self.lookup_message(frame)
-                    handle.write(
-                        f"{frame.ts_us / 1e6:.6f},{frame.chn},{frame.direction},"
-                        f"{frame.id_text()},{info.name if info else ''},"
-                        f"{len(frame.data)},{frame.data_text()}\n")
+                    writer.writerow((
+                        f"{frame.ts_us / 1e6:.6f}", frame.chn,
+                        frame.direction, frame.id_text(),
+                        info.name if info else "", len(frame.data),
+                        TracePage._frame_type(frame), frame.data_text()))
         except OSError as error:
             messagebox.showerror("导出失败", str(error))
             return
