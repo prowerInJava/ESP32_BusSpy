@@ -129,7 +129,8 @@ class MockDevice:
 
     # ---------- 发送 ----------
 
-    def send_frames(self, frames: List[Frame]) -> bool:
+    def send_frames(self, frames: List[Frame], sync: bool = False,
+                    timeout: float = 1.0) -> bool:
         """模拟发送：回显为 Tx 方向的帧，这样 Trace 里能看到自己发的东西。"""
         now = self._now_us()
         with self._extra_lock:
@@ -142,18 +143,50 @@ class MockDevice:
         self.counters.tx_frames += len(frames)
         return True
 
-    def send_frame(self, frame: Frame) -> bool:
-        return self.send_frames([frame])
+    def send_frame(self, frame: Frame, sync: bool = False,
+                   timeout: float = 1.0) -> bool:
+        return self.send_frames([frame], sync=sync, timeout=timeout)
+
+    def wait_for_frame(self, can_id: Optional[int] = None,
+                       extended: Optional[bool] = None,
+                       timeout: float = 2.0) -> Optional[Frame]:
+        time.sleep(min(max(timeout, 0.0), 0.05))
+        return Frame(can_id=0x123 if can_id is None else can_id,
+                     data=bytes(8), ts_us=self._now_us(),
+                     ide=bool(extended), tx=False)
 
     # ---------- 周期发送 ----------
 
     def add_cyc(self, frame: Frame, period_us: int, precise: bool = False,
-                e2e_cfg_idx: int = 0xFFFF) -> int:
+                e2e_cfg_idx: int = 0xFFFF,
+                no_compensation: bool = False) -> int:
         slot_id = self._next_slot
         self._next_slot += 1
-        self._cyc_slots[slot_id] = bstp.CycSlot(slot_id, frame, period_us,
-                                                e2e_cfg_idx, precise)
+        mode_flags = (bstp.CYC_FLAG_NO_COMPENSATION
+                      if no_compensation else 0)
+        self._cyc_slots[slot_id] = bstp.CycSlot(
+            slot_id, frame, period_us, e2e_cfg_idx, precise, mode_flags)
         return slot_id
+
+    def pause_cyc(self, slot_id: int) -> bool:
+        return slot_id in self._cyc_slots
+
+    def resume_cyc(self, slot_id: int) -> bool:
+        return slot_id in self._cyc_slots
+
+    def get_config(self, channel: int = 0, timeout: float = 1.5):
+        return bstp.CfgInfo(
+            capabilities=0x3FFF, ctrl_type=bstp.CtrlType.ISO_FD,
+            ctrl_mode=bstp.CtrlMode.NORMAL, sample_point=80,
+            arb_kbps=500, data_kbps=2000, arb_nbcfg=0x003E0F03,
+            data_nbcfg=0x000E0303, opt_flags=0x03)
+
+    def set_filters(self, entries, target=bstp.FilterTarget.HARDWARE,
+                    action=bstp.FilterAction.ADD) -> bool:
+        return True
+
+    def upload_e2e(self, entries) -> bool:
+        return True
 
     def update_cyc(self, slot_id: int, frame: Optional[Frame] = None,
                    period_us: Optional[int] = None) -> bool:

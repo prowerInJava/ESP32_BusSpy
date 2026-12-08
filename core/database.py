@@ -24,7 +24,8 @@ from BusSpyTool.core.arxml_network import (
     ArxmlFrame, ArxmlNetwork, frame_is_tx_for, parse_arxml_e2e,
     parse_arxml_network,
 )
-from BusSpyTool.core.e2e import E2EConfig, E2EGroup, E2ESignal
+from BusSpyTool.core.e2e import (E2EConfig, E2EGroup, E2ESignal,
+                                 normalise_profile)
 try:
     from BusSpyTool.core.native_database import (
         NativeDatabase, available as native_available, scan_arxml,
@@ -322,12 +323,15 @@ class CanDatabase:
             if not signals or crc is None or counter is None:
                 continue
             profile = protection.profile or "G"
+            standard = normalise_profile(profile) != "G"
             group = E2EGroup(
                 name=protection.name, profile=profile,
                 data_id=protection.data_id, signals=signals,
                 crc_signal=crc, counter_signal=counter,
-                byte_offset=protection.crc_offset_bits // 8,
-                data_length_bits=0,
+                # AUTOSAR profiles use byte/bit offsets relative to the start
+                # of the frame; legacy G uses the signal table instead.
+                byte_offset=0,
+                data_length_bits=(info.length * 8) if standard else 0,
                 crc_offset_bits=protection.crc_offset_bits,
                 counter_offset_bits=protection.counter_offset_bits,
                 data_id_mode=protection.data_id_mode,

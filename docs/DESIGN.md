@@ -329,11 +329,29 @@ typedef struct __attribute__((packed)) {
 PC → 设备                          设备 → PC
 0x01 HELLO          握手            0x81 HELLO_ACK   设备信息(serial/fw_ver/能力位)
 0x02 CFG_SET        配置下发        0x82 CFG_ACK
+0x03 CFG_GET        配置读回        0x84 CFG_INFO    类型/模式/时序/过滤/能力
 0x10 TX_FRAME       发帧(可批量)    0x90 RX_FRAME    收帧(批量)
 0x11 CYC_SET        周期表增删改    0x91 STAT        状态心跳 1Hz
-0x12 FILTER_SET     过滤表          0x9F ERROR       错误上报
+0x12 FILTER_SET     过滤表          0x92 TX_ACK      同步发送结果
 0x13 CTRL           控制命令
+0x14 CFG_CALIBRATE  TDC 扫参
+0x17 E2E_SET        固件 pre-TX E2E 组
 ```
+
+包头 `flags` bit0 = `ACK_REQ`：置位后固件对该 `TX_FRAME` 批次回
+`TX_ACK`（成功/失败帧数、首个失败索引、整体状态）。
+
+`FILTER_SET` 负载：`<action, target, count, reserved>` + `count` 条
+`<can_id, mask, flags>`（flags: bit0 扩展帧、bit1 RTR、bit2 FD）。
+`target=0` 写 MCP2518FD 硬件 filter，`target=1` 由上位机在分发前过滤。
+
+`CFG_SET` 在原有 16 字节后追加 16 字节扩展：控制器类型、模式、
+时序模式（速率/原始寄存器）、选项位（TX 回显、自动统计）、
+原始 NBTCFG/DBTCFG。旧固件按 `payload_len` 忽略扩展。
+
+`CYC_SET` 记录末尾的两个保留字节改为 `mode_flags` 与 `op`：
+`mode_flags` bit0 = 无补偿；`op` 0=SET / 1=DELETE / 2=PAUSE / 3=RESUME。
+暂停保留相位，恢复时按原相位网格推进到下一个未来时刻。
 
 `CTRL` 子命令：`START` / `STOP` / `RESET` / `BUS_ON` / `BUS_OFF` / `WIFI_ON` / `WIFI_OFF` /
 `CYC_START` / `CYC_STOP` / `E2E_FAULT`。
@@ -357,9 +375,11 @@ typedef struct __attribute__((packed)) {
 ```c
 typedef struct __attribute__((packed)) {
     uint16_t slot_id;      // 槽位号，上位机分配并持有
-    uint32_t period_us;    // 0 = 删除该槽
-    uint16_t e2e_cfg_idx;  // 0xFFFF = 无 E2E
-    uint8_t  precise;      // 精确周期模式，忙等保抖动
+    uint32_t period_us;    // 0 = 删除该槽（兼容旧语义）
+    uint16_t e2e_cfg_idx;  // 0xFFFF = 无 E2E；否则引用 E2E_SET 组
+    uint8_t  precise;      // 精确周期模式，提前进入忙等
+    uint8_t  mode_flags;   // bit0 = no_compensation
+    uint8_t  op;           // 0=SET 1=DELETE 2=PAUSE 3=RESUME
     uint8_t  reserved;
     bstp_frame_t frame;
 } bstp_cyc_t;
@@ -680,8 +700,12 @@ E2E 配置通过 `CFG_SET` 下发并由固件存入 NVS。能力目标与 TOSUN
 crc8_calc / profile11_crc8 / profile4_crc32
 ```
 
-固件侧 `e2e_apply()` 在**每次硬件发送前**回填 CRC 与 rolling counter，
-每次硬件发送前回填 CRC 与 rolling counter。故障注入能力通过 `CTRL/E2E_FAULT` 提供。
+固件侧 `e2e_apply()` 在**每次硬件发送前**回填 CRC 与 rolling counter：
+周期槽通过 `E2E_SET` 注册组配置，`CYC_SET.e2e_cfg_idx` 选择组号。
+固件实现 Profile 1/11 的字节布局；旧式 G 依赖 DBC 信号表，仍由上位机计算。
+故障注入通过 `E2EConfig.fault = crc|counter` 提供（旧式 G 写 CRC=0xFF /
+RC=0x0F 哨兵）。各 Profile 的位布局、CRC 参数与参考向量见
+[`E2E_PROFILES.md`](E2E_PROFILES.md)。
 
 ### 4.6 ASC 日志落点
 

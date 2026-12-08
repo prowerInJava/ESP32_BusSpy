@@ -142,10 +142,21 @@ static void status_task(void *arg)
         rgb_status_set_bus_state(ready, bus_fault, no_ack);
         const char *state = !ready ? "BUS FAIL" :
                             (mcp2518fd_is_offline() ? "OFFLINE" :
-                             (bus_fault ? "BUS FAULT" :
-                              (no_ack ? "NO ACK" : "READY")));
+                             (mcp2518fd_get_ctrl_mode() == MCP_MODE_LISTEN_ONLY
+                                  ? "LISTEN" :
+                              (bus_fault ? "BUS FAULT" :
+                               (no_ack ? "NO ACK" : "READY"))));
+        char detail_text[16];
+        if (mcp2518fd_get_ctrl_type() == MCP_CTRL_CLASSIC) {
+            snprintf(detail_text, sizeof(detail_text), "%luk",
+                     (unsigned long)mcp2518fd_arb_kbps());
+        } else {
+            snprintf(detail_text, sizeof(detail_text), "%luk-%luk",
+                     (unsigned long)mcp2518fd_arb_kbps(),
+                     (unsigned long)mcp2518fd_data_kbps());
+        }
         const char *detail = (!ready || bus_fault) ? "NOT READY"
-                                                   : "500K-2M";
+                                                   : detail_text;
         uint8_t mode = MCP_TDC_OFF;
         int8_t offset = 0;
         mcp2518fd_get_tdc(&mode, &offset);
@@ -432,7 +443,11 @@ void app_main(void)
         ESP_LOGE(TAG, "Could not start CAN RX task");
     }
 
-    ESP_LOGI(TAG, "Ready: 500 kbit/s arbitration, 2 Mbit/s data, TDC off");
+    ESP_LOGI(TAG, "Ready: %lu kbit/s arb, %lu kbit/s data, type=%u mode=%u",
+             (unsigned long)mcp2518fd_arb_kbps(),
+             (unsigned long)mcp2518fd_data_kbps(),
+             (unsigned)mcp2518fd_get_ctrl_type(),
+             (unsigned)mcp2518fd_get_ctrl_mode());
     show_status("BusSpy", "READY", "500K-2M", "TDC OFF");
     if (xTaskCreate(status_task, "status", 4096, NULL, 4, NULL) != pdPASS) {
         ESP_LOGE(TAG, "Could not start status task");

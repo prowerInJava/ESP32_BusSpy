@@ -101,6 +101,16 @@ def load_e2e_class_file(path: str) -> Dict[str, E2EConfig]:
                 group.counter_offset_bits = int(
                     raw.get("CounterOffsetBits", 8) or 8)
                 group.data_id_mode = int(raw.get("DataIDMode", 0) or 0)
+                dataid_list = raw.get("DataIDList")
+                values = []
+                if isinstance(dataid_list, (list, tuple)):
+                    values = [int(item) & 0xFF for item in dataid_list]
+                elif isinstance(dataid_list, str):
+                    parts = dataid_list.replace(";", ",").split(",")
+                    values = [int(item.strip(), 0) & 0xFF for item in parts
+                              if item.strip()]
+                if len(values) == 16:
+                    group.data_id_list = bytes(values)
             e2e_groups.append(group)
         if e2e_groups:
             out[msg_name] = E2EConfig(msg_name, e2e_groups)
