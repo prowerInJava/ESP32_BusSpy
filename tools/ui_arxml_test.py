@@ -103,8 +103,24 @@ def main(argv=None):
     pump(window, 1.5)
     signal_page = window._pages["signal"]
     signal_page.refresh()
-    check("信号页自动加载", len(signal_page.items) > 0,
+    check("信号页默认不自动铺开全部信号",
+          len(signal_page.items) == 0,
           f"{len(signal_page.items)} signals")
+    rx_messages = signal_page._current_rx_messages()
+    check("快速选择源仅包含当前通道 RX 报文",
+          bool(rx_messages) and all(
+              message.channel == args.channel
+              and db.message_is_rx(message)
+              for message in rx_messages),
+          f"{len(rx_messages)} messages")
+    if rx_messages:
+        message = rx_messages[0]
+        signal_page._add_items([(message, message.signals[0])])
+    loaded_items = list(signal_page.items.values())
+    check("监视列表只加入主动选择的信号",
+          len(loaded_items) == 1
+          and loaded_items[0].message in rx_messages,
+          f"{len(loaded_items)} selected signal")
     shot(window, outdir, "02_signals.png")
 
     # Select an E2E TX message; this exercises the ARXML E2E label/editor.

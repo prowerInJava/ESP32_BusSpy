@@ -117,9 +117,9 @@
 |---|---|---|---|---|
 | E1 | 硬件时间戳 µs | `FTimeUs`；TBC | ✅ 设计 TBC + 64 位扩展 | P0/P1 验收 |
 | E2 | 绝对时间对齐 | IniMap: `FTimeUs + StartTime*1e6` | 🟡 上位机侧可换算 | 文档化时钟基准 |
-| E3 | ASC 日志开始/停止 | IniMap `tslog_write_start/end`，`FLogFile` 命令 | 🟡 设计为上位机写 ASC | 上位机 `AsyncASCLogger` 已具备 |
-| E4 | ASC 记录 CAN-FD / FlexRay | `tslog_write_can`、`tslog_write_flexray` | 🟡 CAN-FD 可；FR 不做 | P6 |
-| E5 | BLF 读取 | `tslog_blf_read_object` | ❌ | P6（可选） |
+| E3 | ASC 日志开始/停止 | IniMap `tslog_write_start/end`，`FLogFile` 命令 | 🟡 已决策上位机写 ASC；实时录制尚未实现，当前仅可导出内存 Trace CSV | 工具层后续实现 |
+| E4 | ASC 记录 CAN-FD / FlexRay | `tslog_write_can`、`tslog_write_flexray` | ❌ ASC 录制未实现；FlexRay 不做 | CAN/CAN-FD ASC 实现并验证；FR 不做 |
+| E5 | BLF 读取 | `tslog_blf_read_object` | ❌ 尚未决策/实现 | 先明确 BLF 读写范围，再评估依赖 |
 
 ### F. 统计与诊断
 

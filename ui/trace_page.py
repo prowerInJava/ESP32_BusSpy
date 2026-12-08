@@ -43,6 +43,7 @@ class TracePage(tb.Frame):
         ("id", "ID", 86),
         ("name", "报文名", 180),
         ("dlc", "长度", 60),
+        ("type", "类型", 100),
         ("period", "周期ms", 74),
         ("count", "计数", 70),
         ("data", "数据", 440),
@@ -215,13 +216,15 @@ class TracePage(tb.Frame):
         text = f"缓冲 {len(self.buffer):,} 帧 / 共收 {self.buffer.total_received:,}"
         if self.buffer.dropped:
             text += f" / 丢弃 {self.buffer.dropped:,}"
+        if self.buffer.pending_dropped:
+            text += f" / UI队列丢弃 {self.buffer.pending_dropped:,}"
         if pending > 500:
             text += f" / 积压 {pending:,}"
         self.info.configure(text=text)
 
     # ---------- 固定模式 ----------
 
-    def _passes_filter(self, frame, info=None) -> bool:
+    def _passes_filter(self, frame, info=None, aggregate=None) -> bool:
         text = self.filter_var.get().strip()
         if text:
             try:
@@ -237,11 +240,28 @@ class TracePage(tb.Frame):
             if wanted_name not in haystack:
                 return False
         direction = self.dir_filter_var.get()
-        if direction == "TX" and not frame.tx:
+        tx_count = aggregate.tx_count if aggregate is not None else int(frame.tx)
+        rx_count = aggregate.rx_count if aggregate is not None else int(not frame.tx)
+        if direction == "TX" and not tx_count:
             return False
-        if direction == "RX" and frame.tx:
+        if direction == "RX" and not rx_count:
             return False
         return True
+
+    @staticmethod
+    def _frame_type(frame) -> str:
+        if frame.err:
+            return "ERR"
+        if frame.rtr:
+            return "RTR"
+        if not frame.fd:
+            return "CAN"
+        flags = ["CAN-FD"]
+        if frame.brs:
+            flags.append("BRS")
+        if frame.esi:
+            flags.append("ESI")
+        return "/".join(flags)
 
     def _upsert_fixed(self, agg: Aggregate):
         key = (agg.chn, agg.can_id, agg.ide)
@@ -249,15 +269,16 @@ class TracePage(tb.Frame):
         if frame is None:
             return
         info = self.owner.lookup_message(frame)
-        if not self._passes_filter(frame, info):
+        if not self._passes_filter(frame, info, agg):
             return
         values = (
             f"{agg.last_ts_us / 1e6:.4f}",
             CHN_NAMES.get(agg.chn, str(agg.chn)),
-            "Tx" if agg.tx_count else "Rx",
+            agg.direction,
             frame.id_text(),
             info.name if info else "",
             str(len(frame.data)),
+            self._frame_type(frame),
             f"{agg.period_ms:.2f}" if agg.period_us else "",
             str(agg.count),
             frame.data_text(),
@@ -269,7 +290,7 @@ class TracePage(tb.Frame):
             self._rows[key] = iid
             if info and info.signals:
                 # 占位子节点，让展开箭头出现；真正内容在展开时才填
-                self.tree.insert(iid, END, values=("", "", "", "", "…", "", "", "", ""))
+                self.tree.insert(iid, END, values=("", "", "", "", "…", "", "", "", "", ""))
         else:
             # 固定模式的关键：只改值，不删不插 —— 这是不卡的原因
             self.tree.item(iid, values=values, tags=self._tags(frame))
@@ -287,6 +308,7 @@ class TracePage(tb.Frame):
             frame.id_text(),
             info.name if info else "",
             str(len(frame.data)),
+            self._frame_type(frame),
             "", "",
             frame.data_text(),
         )
@@ -344,7 +366,8 @@ class TracePage(tb.Frame):
         self.tree.delete(*self.tree.get_children(iid))
         if not info or not decoded:
             self.tree.insert(iid, END,
-                             values=("", "", "", "", "（无数据库匹配）", "", "", "", ""),
+                             values=("", "", "", "", "（无数据库匹配）",
+                                     "", "", "", "", ""),
                              tags=("signal",))
             return
         units = {s.name: s.unit for s in info.signals}
@@ -356,7 +379,7 @@ class TracePage(tb.Frame):
             unit = units.get(name, "")
             self.tree.insert(
                 iid, END,
-                values=("", "", "", "", name, "", "", "",
+                values=("", "", "", "", name, "", "", "", "",
                         f"{shown} {unit}".strip()),
                 tags=("signal",))
 

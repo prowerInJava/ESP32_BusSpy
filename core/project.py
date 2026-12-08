@@ -94,8 +94,16 @@ class Project:
                 for item in self.databases
             ],
             "device": self.device,
-            "transmit": self.transmit,
-            "watch": self.watch,
+            "transmit": [
+                ({**item, "database": self.to_relative(item["database"])}
+                 if item.get("database") else item)
+                for item in self.transmit
+            ],
+            "watch": [
+                ({**item, "database": self.to_relative(item["database"])}
+                 if item.get("database") else item)
+                for item in self.watch
+            ],
             "graph": self.graph,
             "trace": self.trace,
             "layout": self.layout,
@@ -147,6 +155,12 @@ class Project:
         # 路径转回绝对，后续各层只跟绝对路径打交道
         for item in project.databases:
             item["path"] = project.to_absolute(item.get("path", ""))
+        for item in project.watch:
+            if item.get("database"):
+                item["database"] = project.to_absolute(item["database"])
+        for item in project.transmit:
+            if item.get("database"):
+                item["database"] = project.to_absolute(item["database"])
         project.dirty = False
         logger.info("已打开工程 %s（%d 个数据库 / %d 条发送项）",
                     project.path, len(project.databases), len(project.transmit))

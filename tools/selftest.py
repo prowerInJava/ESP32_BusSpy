@@ -335,6 +335,75 @@ def test_boundaries_and_channel_db():
           manager.lookup(0x123, False, 9) is None)
 
 
+def test_trace_and_database_ownership():
+    print("trace aggregation / database ownership")
+    from BusSpyTool.core.database import (
+        CanDatabase, DatabaseManager, MessageInfo,
+    )
+    from BusSpyTool.core.tracebuf import TraceBuffer
+
+    frames = [
+        Frame(0x100, b"\x01", ts_us=1, chn=0),
+        Frame(0x100, b"\x02", ts_us=2, chn=0, tx=True),
+        Frame(0x100, b"\x03", ts_us=3, chn=1),
+        Frame(0x101, b"\x04", ts_us=4, chn=0),
+    ]
+    buffer = TraceBuffer(capacity=2)
+    buffer.extend(frames)
+    aggregates = {(item.chn, item.can_id): item
+                  for item in buffer.aggregates()}
+    mixed = aggregates[(0, 0x100)]
+    check("same ID on separate endpoints has separate aggregates",
+          (0, 0x100) in aggregates and (1, 0x100) in aggregates)
+    check("mixed RX/TX direction retained",
+          mixed.direction == "Tx/Rx"
+          and mixed.rx_count == 1 and mixed.tx_count == 1)
+    check("pending UI queue is capacity bounded",
+          buffer.pending_count() == 2
+          and [frame.ts_us for frame in buffer.drain_pending()] == [3, 4])
+    check("pending overflow is counted",
+          buffer.pending_dropped == 2, str(buffer.pending_dropped))
+    check("ring buffer reports dropped history",
+          buffer.dropped == 2 and len(buffer) == 2)
+
+    db0 = CanDatabase("first.dbc", 0)
+    db1 = CanDatabase("second.dbc", 1)
+    db2 = CanDatabase("third.dbc", 1)
+    message0 = MessageInfo("Duplicate", 0x222, 8, chn=0)
+    message1 = MessageInfo("Duplicate", 0x222, 8, chn=1)
+    message2 = MessageInfo("Duplicate", 0x222, 8, chn=1)
+    db0._messages[(None, 0x222, False)] = message0
+    db1._messages[(None, 0x222, False)] = message1
+    db2._messages[(None, 0x222, False)] = message2
+    db0.decode = lambda _info, _data: {"owner": 0}
+    db1.decode = lambda _info, _data: {"owner": 1}
+    db0.encode = lambda _name, _values: b"\x00"
+    db1.encode = lambda _name, _values: b"\x01"
+    db2.decode = lambda _info, _data: {"owner": 2}
+    db2.encode = lambda _name, _values: b"\x02"
+    manager = DatabaseManager()
+    manager._dbs = [db0, db1, db2]
+    check("message carries its physical endpoint",
+          message0.chn == 0 and message1.chn == 1)
+    check("duplicate names decode through owning database",
+          manager.decode_message(message1, b"") == {"owner": 1})
+    check("duplicate names encode through owning database",
+          manager.encode_message(message1, {}) == b"\x01")
+    check("saved database identity disambiguates same endpoint definitions",
+          manager.messages_for_identity(
+              "Duplicate", 0x222, False, 1,
+              database_path=db1.path) == [message1])
+    check("identity without database path remains explicitly ambiguous",
+          len(manager.messages_for_identity(
+              "Duplicate", 0x222, False, 1)) == 2)
+    check("unowned message does not borrow a same-name definition",
+          manager.decode_message(
+              MessageInfo("Duplicate", 0x222, 8, chn=3), b"") is None)
+    check("unowned message cannot encode by name",
+          manager.encode_message(
+              MessageInfo("Duplicate", 0x222, 8, chn=3), {}) is None)
+
+
 def test_arxml_network():
     print("ARXML channel/ECU parser")
     import tempfile
@@ -494,13 +563,21 @@ def test_project():
         project.databases = [{"path": db_path, "channel": 0}]
         project.transmit = [{"name": "测试请求", "chn": 0, "id": "0x7E0",
                              "fd": True, "brs": True,
-                             "data": "02 10 03", "period_ms": 0}]
-        project.watch = [{"message": "M", "signal": "S"}]
+                             "data": "02 10 03", "period_ms": 0,
+                             "database": db_path, "channel": "ZCU_CANFD1"}]
+        project.watch = [{"message": "M", "signal": "S",
+                          "database": db_path, "chn": 0}]
         check("save", project.save() is True)
 
         raw = json.load(open(project.path, encoding="utf-8"))
         stored = raw["databases"][0]["path"]
         check("db path stored relative", stored == "db/x.dbc", stored)
+        check("watch database path stored relative",
+              raw["watch"][0]["database"] == "db/x.dbc",
+              raw["watch"][0]["database"])
+        check("transmit database path stored relative",
+              raw["transmit"][0]["database"] == "db/x.dbc",
+              raw["transmit"][0]["database"])
         check("version written", raw["version"] == 1, str(raw.get("version")))
 
         back = Project.load(project.path)
@@ -509,7 +586,9 @@ def test_project():
               os.path.normcase(back.databases[0]["path"]) ==
               os.path.normcase(db_path), back.databases[0]["path"])
         check("transmit round-trip",
-              back.transmit[0]["name"] == "测试请求", str(back.transmit[0]))
+              back.transmit[0]["name"] == "测试请求"
+              and os.path.normcase(back.transmit[0]["database"])
+              == os.path.normcase(db_path), str(back.transmit[0]))
         check("watch round-trip", back.watch == project.watch)
         check("loaded project is clean", back.dirty is False)
 
@@ -522,8 +601,14 @@ def test_project():
               os.path.isabs(raw["databases"][0]["path"]),
               raw["databases"][0]["path"])
 
-    # SendEntry 的配置往返（不依赖 tk，只测数据类）
-    from BusSpyTool.ui.send_page import SendEntry
+    # SendEntry is UI-only; keep this core suite runnable without ttkbootstrap.
+    try:
+        from BusSpyTool.ui.send_page import SendEntry
+    except ModuleNotFoundError as error:
+        if error.name != "ttkbootstrap":
+            raise
+        print("  [skip] SendEntry config round-trip (ttkbootstrap unavailable)")
+        return
     entry = SendEntry.from_config({"name": "唤醒", "chn": 0, "id": "0x123",
                                    "fd": True, "brs": True, "ext": False,
                                    "data": "00 11 22", "period_ms": 10})
@@ -641,7 +726,8 @@ def main():
     for test in (test_header, test_channel_ids, test_dlc, test_frame, test_batch, test_stat,
                  test_cyc, test_serial_resync, test_filter_and_ctrl,
                  test_device_seq_and_ctrl, test_boundaries_and_channel_db,
-                 test_arxml_network, test_native_dbc, test_native_arxml,
+                 test_trace_and_database_ownership, test_arxml_network,
+                 test_native_dbc, test_native_arxml,
                  test_e2e, test_e2e_standard, test_protocol_extensions,
                  test_project, test_mock_device):
         test()

@@ -15,6 +15,8 @@
 
 无数据库时整个工具仍可用 —— 纯 raw 收发，Trace 只显示 hex。
 """
+from __future__ import annotations
+
 import os
 import re
 from dataclasses import dataclass, field
@@ -92,6 +94,7 @@ class MessageInfo:
     direction: str = "both"          # tx/rx relative to the ECU extract
     sender: str = ""
     receivers: List[str] = field(default_factory=list)
+    chn: int = 0                      # physical endpoint, not ARXML channel
 
     def id_text(self) -> str:
         return f"{self.frame_id:08X}x" if self.is_extended else f"{self.frame_id:03X}"
@@ -210,6 +213,7 @@ class CanDatabase:
                 name=message["name"],
                 frame_id=int(message["frame_id"]),
                 length=int(message["length"]),
+                chn=self.chn,
                 is_extended=bool(message["extended"]),
                 is_fd=bool(message["is_fd"]),
                 cycle_ms=message.get("cycle_ms"),
@@ -232,6 +236,7 @@ class CanDatabase:
                 name=msg.name,
                 frame_id=msg.frame_id,
                 length=msg.length,
+                chn=self.chn,
                 is_extended=bool(msg.is_extended_frame),
                 is_fd=bool(getattr(msg, "is_fd", False)),
                 cycle_ms=getattr(msg, "cycle_time", None),
@@ -355,6 +360,7 @@ class CanDatabase:
                 name=frame.name,
                 frame_id=frame.frame_id,
                 length=length,
+                chn=self.chn,
                 is_extended=frame.is_extended,
                 is_fd=is_fd,
                 cycle_ms=getattr(message, "cycle_time", None),
@@ -608,22 +614,50 @@ class DatabaseManager:
         return None, None
 
     def decode_message(self, info: MessageInfo, data: bytes) -> Optional[dict]:
-        for db in self._dbs:
-            if info.name in db._by_name:
-                return db.decode(info, data)
+        database = self.database_for_message(info)
+        return database.decode(info, data) if database is not None else None
+
+    def database_for_message(self, info: MessageInfo) -> Optional[CanDatabase]:
+        """Return the database that owns this exact message definition."""
+        for database in self._dbs:
+            if any(candidate is info
+                   for candidate in database._messages.values()):
+                return database
         return None
+
+    def e2e_config_for_message(
+            self, info: MessageInfo) -> Optional[E2EConfig]:
+        database = self.database_for_message(info)
+        if database is None:
+            return None
+        return database.e2e_configs.get(info.name)
+
+    def messages_for_identity(
+            self, name: str, frame_id: int, is_extended: bool, chn: int,
+            channel: Optional[str] = None,
+            database_path: Optional[str] = None) -> List[MessageInfo]:
+        wanted_path = (os.path.normcase(os.path.abspath(database_path))
+                       if database_path else None)
+        matches = []
+        for database in self._dbs:
+            if database.chn != chn:
+                continue
+            if (wanted_path is not None
+                    and os.path.normcase(os.path.abspath(database.path))
+                    != wanted_path):
+                continue
+            for info in database._messages.values():
+                if (info.name == name and info.frame_id == frame_id
+                        and info.is_extended == is_extended
+                        and (channel is None or info.channel == channel)):
+                    matches.append(info)
+        return matches
 
     def encode_message(self, info: MessageInfo,
                        values: Dict[str, float]) -> Optional[bytes]:
         """Encode values using the database that owns this exact message."""
-        for db in self._dbs:
-            if db.message_by_id(info.frame_id, info.is_extended,
-                                db.chn) is info:
-                return db.encode(info.name, values)
-        for db in self._dbs:
-            if info.name in db._by_name:
-                return db.encode(info.name, values)
-        return None
+        database = self.database_for_message(info)
+        return database.encode(info.name, values) if database is not None else None
 
     def all_messages(self, tx_only: bool = False) -> List[MessageInfo]:
         out = []
