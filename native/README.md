@@ -10,6 +10,15 @@ Linux:
 tools/build_native.sh
 ```
 
+macOS (builds for the current host architecture, `x86_64` or `arm64`):
+
+```bash
+bash tools/build_native_macos.sh
+```
+
+The script runs CTest and copies the library to
+`data/native/macos-<architecture>/`.
+
 Windows (requires Visual Studio Build Tools with Desktop C++ and CMake):
 
 ```powershell
@@ -20,8 +29,9 @@ on PATH; it also runs CTest and copies the DLL to
 `data/native/win-x86_64/`.
 ```
 
-Artifacts are copied to `data/native/<platform>-x86_64/`. The Python host also
-looks in `native/build/linux` and `native/build/win/Release`.
+Artifacts are copied to `data/native/<platform>-<architecture>/`. The Python
+host loads the matching platform/architecture library and also checks the
+local native build directory.
 
 ## Backend selection
 
