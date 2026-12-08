@@ -20,9 +20,11 @@ Product firmware (P0/P1 bring-up, no automatic test traffic):
   router credentials, RGB brightness (1-255), and activity interval
   (100-10000 ms); settings persist in NVS;
 - uses the GPIO48 WS2812 as a status indicator: green for a ready MCP2518FD,
-  red for MCP/controller or CAN bus faults, blue for RX, and amber for TX;
+  red for MCP/controller or CAN bus faults, magenta when probe frames get no
+  ACK (single node or peer not started), blue for RX, and amber for TX;
   concurrent RX/TX activity alternates blue and amber; startup cycles through
-  these colors once, and indicator enable/brightness/interval persist in NVS;
+  red/green/blue/amber once, and indicator enable/brightness/interval persist
+  in NVS;
 - initializes SPI2 + MCP2518FD: 500 kbit/s arbitration, 2 Mbit/s data,
   80% data sample point;
 - **TDC Off by default**; host can set Off/Auto/Manual or run a TDCO sweep;
@@ -34,13 +36,15 @@ Product firmware (P0/P1 bring-up, no automatic test traffic):
 - receives CAN frames in a FreeRTOS task, with per-object hardware RX
   timestamps extended to 64-bit microseconds;
 - supports controller offline/online and a full reset from the host;
-- retries MCP init/Normal mode for 30 s when the 5 V rail is late, then dims
-  the OLED if present and deep-sleeps; reset or BOOT wakes it;
+- retries MCP init/Normal mode when the 5 V rail is late; if it is still
+  missing 2 minutes after boot and the setup AP has had no client for 30 s,
+  dims the OLED if present and deep-sleeps; reset or BOOT wakes it;
 - monitors SPI health at runtime and reinitializes the controller if it
   disappears, reporting `DEVICE MISSING` in STAT while unavailable;
 - sends a zero-length standard probe frame `0x7F0` every 2 s. Three
-  consecutive unacknowledged probes raise `BUS FAULT` (STAT err_state 5),
-  which also catches a missing ATA6560 5 V rail while SPI is still alive;
+  consecutive unacknowledged probes raise `NO ACK` (STAT err_state 5) - the
+  bus has no active peer to acknowledge (or the ATA6560 5 V rail is missing
+  while SPI is still alive);
 - does **not** send periodic test frames; all traffic comes from the host.
 
 Join the open `BusSpy-S3-<last 6 station-MAC hex digits>` setup AP (no AP
@@ -49,8 +53,9 @@ password) and open
 activity interval.
 If the MCP/5V is not detected, the setup AP remains discoverable for two
 minutes. While a client is connected, the device stays awake; after the last
-client disconnects, it waits 30 seconds before deep sleep. Press RESET or BOOT
-to wake it again.
+client disconnects, it waits 30 seconds before deep sleep. The RGB indicator is
+switched off before deep sleep (WS2812 latches its last color otherwise).
+Press RESET or BOOT to wake it again.
 
 The host can use either the CH343P UART (`/dev/ttyACM1`, 115200) or the
 native USB CDC port (`303a:4001`, `/dev/ttyACM*`). Native USB is preferred
@@ -94,7 +99,7 @@ The GUI's **CAN-FD / TDC 配置** dialog defaults to `Off` and can run
 - USBCANFD FD/BRS `0x322` 64B -> host RX: 20/20.
 - FD BRS 2 Mbit/s bus: PASS with TDC Off.
 - TDC sweep: recommendation TDCO=6 in 5.1 s on the bench.
-- USBCANFD CAN0 DB9 is **4=CAN_H, 8=CAN_L**, not 7/2.
+- USBCANFD CAN0 DB9 uses **7=CAN_H, 2=CAN_L**; MCP2518FD Pro uses **8=CAN_H, 4=CAN_L** (crossed cable 7↔8, 2↔4).
 
 ## Known limitations
 

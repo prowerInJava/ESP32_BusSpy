@@ -113,3 +113,9 @@ python3 -m BusSpyTool.cli cyc \
 
 `zcu_canfd1.dbc` 是 DBC 文件名，不是 ARXML 的逻辑通道；DBC 本身没有
 `ZCU_CANFD1` 通道概念。ARXML 测试会单独验证通道/节点绑定。
+
+## 5. 重测（2026-12-08）
+
+使用 0.2.4 固件和更新版 ZCU_CANFD1 DBC（190 报文 / 7,086 信号）重测：
+UI 9/9 passed，native/cantools 差分 0 mismatch，monitor/cyc 双向收发正常。
+详见 [`TEST_REPORT_2026-12-08.md`](TEST_REPORT_2026-12-08.md)。
