@@ -96,7 +96,8 @@ python -m BusSpyTool.tools.uitest --seconds 10 --tab 1 --autograph 6 \
 | **日志** | 程序日志 |
 
 DBC 解析/编解码已有可选 C++ 原生后端（`native/`，C ABI + ctypes）；Windows
-需要 VS Build Tools，Linux 用 `tools/build_native.sh`。没有原生库时自动回退
+需要 VS Build Tools，Linux 用 `tools/build_native.sh`，macOS 用
+`tools/build_native_macos.sh`（构建当前机器架构）。没有原生库时自动回退
 cantools。ARXML 的通道/节点/路由元数据已走原生 C++（Phase 2a），信号解析
 和编解码仍用 cantools；Phase 2b 再原生化信号树。
 
