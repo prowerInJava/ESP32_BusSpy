@@ -15,6 +15,7 @@ typedef struct {
     bool fd;
     bool brs;
     bool esi;
+    bool rtr;
     uint64_t timestamp_us;   /* RX only; 64-bit extended hardware TBC */
     uint8_t data[MCP2518FD_MAX_DATA];
 } mcp2518fd_frame_t;
@@ -24,6 +25,28 @@ typedef enum {
     MCP_TDC_AUTO = 1,
     MCP_TDC_MANUAL = 2,
 } mcp_tdc_mode_t;
+
+/* TOSUN TLIBCANFDControllerType equivalent. */
+typedef enum {
+    MCP_CTRL_CLASSIC = 0,
+    MCP_CTRL_ISO_FD = 1,
+    MCP_CTRL_NON_ISO_FD = 2,
+} mcp_ctrl_type_t;
+
+/* Normal / ACK-off (listen-only) / internal loopback. */
+typedef enum {
+    MCP_MODE_NORMAL = 0,
+    MCP_MODE_LISTEN_ONLY = 1,
+    MCP_MODE_INTERNAL_LOOPBACK = 2,
+} mcp_ctrl_mode_t;
+
+#define MCP_MAX_FILTERS 8
+
+typedef struct {
+    uint32_t id;        /* 29-bit identifier value */
+    uint32_t mask;      /* 0 = accept everything */
+    bool extended;
+} mcp_filter_t;
 
 /* Off/Auto/Manual. Manual offset is -64..63 system-clock counts (25 ns @ 40 MHz). */
 esp_err_t mcp2518fd_set_tdc(uint8_t mode, int8_t offset);
@@ -42,6 +65,36 @@ esp_err_t mcp2518fd_set_normal(void);
 esp_err_t mcp2518fd_set_bitrate(uint32_t arb_kbps, uint32_t data_kbps,
                                 uint8_t sample_point);
 esp_err_t mcp2518fd_set_internal_loopback(void);
+
+/* Controller type (Classic / ISO FD / non-ISO FD) and mode. Persisted. */
+esp_err_t mcp2518fd_set_ctrl_type(uint8_t type);
+esp_err_t mcp2518fd_set_ctrl_mode(uint8_t mode);
+uint8_t mcp2518fd_get_ctrl_type(void);
+uint8_t mcp2518fd_get_ctrl_mode(void);
+
+/* Raw MCP2518FD NBTCFG/DBTCFG registers (TOSUN raw-parameter mode). */
+esp_err_t mcp2518fd_set_raw_timing(uint32_t nbcfg, uint32_t dbcfg);
+bool mcp2518fd_get_raw_timing(uint32_t *nbcfg, uint32_t *dbcfg);
+bool mcp2518fd_is_raw_timing(void);
+
+/* Hardware acceptance filters mapped onto FIFO1. count=0 accepts all. */
+esp_err_t mcp2518fd_set_filters(const mcp_filter_t *filters, size_t count);
+size_t mcp2518fd_get_filter_count(void);
+
+/* Active timing as actually programmed, plus decoded kbit/s. */
+esp_err_t mcp2518fd_get_active_timing(uint32_t *arb_nbcfg,
+                                      uint32_t *data_nbcfg);
+uint32_t mcp2518fd_arb_kbps(void);
+uint32_t mcp2518fd_data_kbps(void);
+uint8_t mcp2518fd_sample_point(void);
+
+/* RX FIFO still holds at least one frame. */
+bool mcp2518fd_rx_pending(void);
+
+/* Per-type RX counters since init/reset. */
+void mcp2518fd_get_rx_stats(uint32_t *standard, uint32_t *extended,
+                            uint32_t *remote, uint32_t *fd,
+                            uint32_t *classic);
 
 /* Stop/restore CAN traffic without touching the saved TDC setting.
  * Offline enters Configuration mode and aborts the pending TXQ object. */

@@ -20,6 +20,7 @@
 所以即使链路走 Wi-Fi 有抖动，时序判定依然可信。
 """
 import threading
+import time
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -66,6 +67,24 @@ class Device:
         self._config_listeners: List[Callable[[bstp.ConfigAck], None]] = []
         self._config_event = threading.Event()
         self._config_ack: Optional[bstp.ConfigAck] = None
+        self._cfg_info_event = threading.Event()
+        self._cfg_info_listeners: List[Callable[[bstp.CfgInfo], None]] = []
+        self.cfg_info: Optional[bstp.CfgInfo] = None
+        self._tx_ack_event = threading.Event()
+        self._tx_ack_lock = threading.Lock()
+        self._tx_acks: Dict[int, bstp.TxAck] = {}
+        self._sw_filters: List[bstp.FilterEntry] = []
+        self.filtered_frames = 0
+        self._wait_lock = threading.Lock()
+        self._wait_event = threading.Event()
+        self._wait_frames: List[Frame] = []
+        self._wait_id: Optional[int] = None
+        self._wait_ext: Optional[bool] = None
+        self.rx_fps = 0.0
+        self.tx_fps = 0.0
+        self._last_stat_uptime: Optional[int] = None
+        self._last_stat_rx = 0
+        self._last_stat_tx = 0
         self._hello_event = threading.Event()
         self._rx_seq_capable = False
         self._tx_echo_capable = False
@@ -144,6 +163,9 @@ class Device:
     def add_config_listener(self, callback: Callable[[bstp.ConfigAck], None]):
         self._config_listeners.append(callback)
 
+    def add_cfg_info_listener(self, callback: Callable[[bstp.CfgInfo], None]):
+        self._cfg_info_listeners.append(callback)
+
     # ---------- CAN-FD / TDC 配置 ----------
 
     def set_canfd_config(self, config: bstp.CanFdConfig,
@@ -169,6 +191,16 @@ class Device:
             return self._config_ack
         return None
 
+    def get_config(self, channel: int = 0,
+                   timeout: float = 1.5) -> Optional[bstp.CfgInfo]:
+        """CFG_GET：读回控制器类型/模式/位时序/过滤器数量。"""
+        self.cfg_info = None
+        self._cfg_info_event.clear()
+        self._send(bstp.cfg_get_packet(channel, self._take_seq()))
+        if self._cfg_info_event.wait(timeout):
+            return self.cfg_info
+        return None
+
     # ---------- 发送 ----------
 
     def _take_seq(self) -> int:
@@ -180,30 +212,83 @@ class Device:
         with self._send_lock:
             return self.transport.send(packet)
 
-    def send_frames(self, frames: List[Frame]) -> bool:
-        """批量发帧。按 MTU 自动切包。"""
+    def send_frames(self, frames: List[Frame], sync: bool = False,
+                    timeout: float = 1.0) -> bool:
+        """批量发帧。按 MTU 自动切包。
+
+        ``sync=True`` 时置包头 ACK_REQ 位并等待固件 TX_ACK（TOSUN
+        ``transmit_canfd_sync`` 语义）。返回 True 表示所有帧都已进总线。
+        """
         if not frames:
             return True
+        seqs = []
         ok = True
-        for packet in bstp.pack_frames(frames, MsgType.TX_FRAME, self._take_seq()):
+        packets = bstp.pack_frames(
+            frames, MsgType.TX_FRAME, self._take_seq(),
+            flags=bstp.HDR_FLAG_ACK_REQ if sync else 0)
+        if sync:
+            self._tx_ack_event.clear()
+            with self._tx_ack_lock:
+                for packet in packets:
+                    self._tx_acks.pop(packet.seq, None)
+        for packet in packets:
+            if sync:
+                seqs.append(packet.seq)
             ok = self._send(packet) and ok
+        if not ok:
+            return False
+        if sync:
+            deadline = time.monotonic() + timeout
+            while True:
+                with self._tx_ack_lock:
+                    acks = [self._tx_acks.get(seq) for seq in seqs]
+                if all(ack is not None for ack in acks):
+                    return all(ack.ok for ack in acks)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._tx_ack_event.wait(min(remaining, 0.1))
+                self._tx_ack_event.clear()
         # New firmware echoes every successful TX with F_TX. Counting both
         # the command and the echo would double the TX counter.
         if ok and not self._tx_echo_capable:
             self.counters.tx_frames += len(frames)
         return ok
 
-    def send_frame(self, frame: Frame) -> bool:
-        return self.send_frames([frame])
+    def send_frame(self, frame: Frame, sync: bool = False,
+                   timeout: float = 1.0) -> bool:
+        return self.send_frames([frame], sync=sync, timeout=timeout)
+
+    def wait_for_frame(self, can_id: Optional[int] = None,
+                       extended: Optional[bool] = None,
+                       timeout: float = 2.0) -> Optional[Frame]:
+        """阻塞等待匹配报文（TOSUN wait-for-message 的主机侧实现）。"""
+        with self._wait_lock:
+            self._wait_frames.clear()
+            self._wait_id = can_id
+            self._wait_ext = extended
+        self._wait_event.clear()
+        if not self._wait_event.wait(timeout):
+            return None
+        with self._wait_lock:
+            return self._wait_frames[0] if self._wait_frames else None
 
     # ---------- 周期发送 ----------
 
     def add_cyc(self, frame: Frame, period_us: int, precise: bool = False,
-                e2e_cfg_idx: int = 0xFFFF) -> int:
-        """新增周期槽，返回 slot_id。周期调度在固件本地，不受链路抖动影响。"""
+                e2e_cfg_idx: int = 0xFFFF,
+                no_compensation: bool = False) -> int:
+        """新增周期槽，返回 slot_id。周期调度在固件本地，不受链路抖动影响。
+
+        ``no_compensation=True`` 对齐 TOSUN ``wo_compensation``：每帧从实际
+        发送时刻重新起算周期，误差会累积；默认使用绝对时间补偿。
+        """
         slot_id = self._next_slot
         self._next_slot += 1
-        slot = bstp.CycSlot(slot_id, frame, period_us, e2e_cfg_idx, precise)
+        mode_flags = (bstp.CYC_FLAG_NO_COMPENSATION
+                      if no_compensation else 0)
+        slot = bstp.CycSlot(slot_id, frame, period_us, e2e_cfg_idx, precise,
+                            mode_flags)
         self._cyc_slots[slot_id] = slot
         self._push_cyc([slot])
         return slot_id
@@ -220,11 +305,30 @@ class Device:
             slot.period_us = period_us
         return self._push_cyc([slot])
 
+    def pause_cyc(self, slot_id: int) -> bool:
+        """暂停周期槽，保留相位。"""
+        return self._cyc_op(slot_id, bstp.CycOp.PAUSE)
+
+    def resume_cyc(self, slot_id: int) -> bool:
+        """恢复周期槽，按原相位网格推进到下一个未来时刻。"""
+        return self._cyc_op(slot_id, bstp.CycOp.RESUME)
+
+    def _cyc_op(self, slot_id: int, op: int) -> bool:
+        slot = self._cyc_slots.get(slot_id)
+        if slot is None:
+            return False
+        old = slot.op
+        slot.op = op
+        ok = self._push_cyc([slot])
+        slot.op = old
+        return ok
+
     def remove_cyc(self, slot_id: int) -> bool:
         slot = self._cyc_slots.pop(slot_id, None)
         if slot is None:
             return False
-        slot.period_us = 0          # 0 = 删除该槽
+        slot.period_us = 0          # 0 = 删除该槽（旧固件也识别）
+        slot.op = bstp.CycOp.DELETE
         return self._push_cyc([slot])
 
     def clear_cyc(self):
@@ -250,6 +354,47 @@ class Device:
 
     def clear_filters(self, chn: int = Chn.CANFD) -> bool:
         return self.set_filter(0, chn, 2)
+
+    def set_filters(self, entries: List[bstp.FilterEntry],
+                    target: int = bstp.FilterTarget.HARDWARE,
+                    action: int = bstp.FilterAction.ADD) -> bool:
+        """下发过滤表。硬件路径写 MCP2518FD，软件路径由主机在分发前过滤。"""
+        if target == bstp.FilterTarget.SOFTWARE:
+            if action == bstp.FilterAction.CLEAR:
+                self._sw_filters.clear()
+            elif action == bstp.FilterAction.DELETE:
+                ids = {entry.can_id for entry in entries}
+                self._sw_filters = [entry for entry in self._sw_filters
+                                    if entry.can_id not in ids]
+            else:
+                self._sw_filters.extend(entries)
+        return self._send(bstp.filters_packet(entries, action, target,
+                                              self._take_seq()))
+
+    def clear_software_filters(self) -> bool:
+        self._sw_filters.clear()
+        return True
+
+    def upload_e2e(self, entries: List[bstp.E2EEntry]) -> bool:
+        """下发固件 pre-TX E2E 组（最多 16 组，Profile 1/11）。"""
+        return self._send(bstp.e2e_packet(entries, self._take_seq()))
+
+    def _passes_filter(self, frame: Frame) -> bool:
+        if not self._sw_filters:
+            return True
+        for entry in self._sw_filters:
+            if entry.pass_all:
+                return True
+            if (frame.can_id & entry.mask) != (entry.can_id & entry.mask):
+                continue
+            if entry.extended != frame.ide:
+                continue
+            if entry.rtr and not frame.rtr:
+                continue
+            if entry.fd and not frame.fd:
+                continue
+            return True
+        return False
 
     def control(self, command: int, arg: int = 0) -> bool:
         return self._send(bstp.ctrl_packet(command, arg, self._take_seq()))
@@ -291,9 +436,17 @@ class Device:
             self.counters.rx_frames += rx_count
             if self._tx_echo_capable:
                 self.counters.tx_frames += tx_count
+            delivered = []
+            for frame in frames:
+                if not frame.tx and not self._passes_filter(frame):
+                    self.filtered_frames += 1
+                    continue
+                delivered.append(frame)
+                if not frame.tx:
+                    self._buffer_wait_frame(frame)
             for callback in self._listeners:
                 try:
-                    callback(frames)
+                    callback(delivered)
                 except Exception as error:
                     logger.debug("帧监听回调异常: %s", error)
         elif packet.msg_type == MsgType.STAT:
@@ -302,6 +455,7 @@ class Device:
             except bstp.BstpError:
                 self.counters.bad_packets += 1
                 return
+            self._update_rates(self.stat)
             for callback in self._stat_listeners:
                 try:
                     callback(self.stat)
@@ -343,6 +497,28 @@ class Device:
                     callback(ack)
                 except Exception as error:
                     logger.debug("配置监听回调异常: %s", error)
+        elif packet.msg_type == MsgType.CFG_INFO:
+            try:
+                info = bstp.CfgInfo.decode(packet.payload)
+            except bstp.BstpError:
+                self.counters.bad_packets += 1
+                return
+            self.cfg_info = info
+            self._cfg_info_event.set()
+            for callback in self._cfg_info_listeners:
+                try:
+                    callback(info)
+                except Exception as error:
+                    logger.debug("配置读回回调异常: %s", error)
+        elif packet.msg_type == MsgType.TX_ACK:
+            try:
+                ack = bstp.TxAck.decode(packet.payload)
+            except bstp.BstpError:
+                self.counters.bad_packets += 1
+                return
+            with self._tx_ack_lock:
+                self._tx_acks[packet.seq] = ack
+            self._tx_ack_event.set()
         elif packet.msg_type == MsgType.ERROR:
             logger.warning("设备报错: %s", packet.payload[:120])
 
@@ -356,6 +532,35 @@ class Device:
             if seq != expected:
                 self.counters.seq_gaps += 1
         self._last_rx_seq = seq
+
+    def _wait_matches(self, frame: Frame) -> bool:
+        can_id = getattr(self, "_wait_id", None)
+        extended = getattr(self, "_wait_ext", None)
+        if can_id is not None and frame.can_id != can_id:
+            return False
+        if extended is not None and frame.ide != extended:
+            return False
+        return True
+
+    def _buffer_wait_frame(self, frame: Frame) -> None:
+        if not self._wait_event.is_set() and self._wait_matches(frame):
+            with self._wait_lock:
+                self._wait_frames.append(frame)
+            self._wait_event.set()
+
+    def _update_rates(self, stat: Stat) -> None:
+        if self._last_stat_uptime is None or stat.uptime_us <= self._last_stat_uptime:
+            self._last_stat_uptime = stat.uptime_us
+            self._last_stat_rx = stat.rx_frames
+            self._last_stat_tx = stat.tx_frames
+            return
+        elapsed = (stat.uptime_us - self._last_stat_uptime) / 1_000_000.0
+        if elapsed > 0:
+            self.rx_fps = max(0.0, (stat.rx_frames - self._last_stat_rx) / elapsed)
+            self.tx_fps = max(0.0, (stat.tx_frames - self._last_stat_tx) / elapsed)
+        self._last_stat_uptime = stat.uptime_us
+        self._last_stat_rx = stat.rx_frames
+        self._last_stat_tx = stat.tx_frames
 
     def _stat_loop(self):
         while not self._stop.is_set():

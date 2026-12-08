@@ -11,12 +11,12 @@ firmware/VERSION
 当前：
 
 ```text
-0.1.0
+0.3.0
 ```
 
 `firmware/CMakeLists.txt` 会把它写入 ESP-IDF 的 `PROJECT_VER`，因此：
 
-- 启动日志显示 `App version: 0.1.0`；
+- 启动日志显示 `App version: 0.3.0`；
 - `HELLO_ACK` 携带版本字符串；
 - 上位机显示的固件版本来自设备上报，不从上位机配置里猜。
 
@@ -36,8 +36,8 @@ firmware/build/bootloader/bootloader.bin
 firmware/build/partition_table/partition-table.bin
 firmware/build/ota_data_initial.bin
 
-firmware/build/release/busspy-0.1.0/
-firmware/build/busspy-0.1.0.zip
+firmware/build/release/busspy-0.3.0/
+firmware/build/busspy-0.3.0.zip
 ```
 
 `firmware/build/` 不提交到源码仓库；`tools/package_firmware.sh` 生成 zip 后，
@@ -52,11 +52,11 @@ firmware/build/busspy-0.1.0.zip
    tools/package_firmware.sh
    ```
 
-3. 在 GitHub 创建 tag，例如 `firmware-v0.1.0`；
+3. 在 GitHub 创建 tag，例如 `firmware-v0.3.0`；
 4. 新建 Release，上传：
 
    ```text
-   firmware/build/busspy-0.1.0.zip
+   firmware/build/busspy-0.3.0.zip
    ```
 
 5. Release notes 至少写明：

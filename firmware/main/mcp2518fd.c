@@ -28,7 +28,6 @@
 #define REG_C1DBTCFG 0x008
 #define REG_C1TDC 0x00C
 #define REG_C1TBC 0x010
-#define REG_OSC 0xE00
 #define MCP_CLOCK_HZ 40000000u
 #define REG_IOCON 0xE04
 #define REG_C1TSCON 0x014
@@ -45,9 +44,10 @@
 #define REG_OSC 0xE00
 #define REG_DEVID 0xE14
 
-#define REQOP_CONFIG 0x4
 #define REQOP_NORMAL_FD 0x0
 #define REQOP_INTERNAL_LOOPBACK 0x2
+#define REQOP_LISTEN_ONLY 0x3
+#define REQOP_CONFIG 0x4
 
 /* CiFIFOCONm bit 5 enables the per-object RX timestamp. */
 #define FIFOCON_RXTSEN (1u << 5)
@@ -62,8 +62,31 @@ static uint32_t s_tdc_value;
 static uint32_t s_arb_kbps = 500;
 static uint32_t s_data_kbps = 2000;
 static uint8_t s_sample_point = 80;
+static uint8_t s_ctrl_type = MCP_CTRL_ISO_FD;
+static uint8_t s_ctrl_mode = MCP_MODE_NORMAL;
+static bool s_raw_timing;
+static uint32_t s_arb_nbcfg;
+static uint32_t s_data_nbcfg;
+static mcp_filter_t s_filters[MCP_MAX_FILTERS];
+static uint8_t s_filter_count;
 static uint32_t s_rx_drop;
 static bool s_first_rx = true;
+static uint32_t s_rx_std;
+static uint32_t s_rx_ext;
+static uint32_t s_rx_remote;
+static uint32_t s_rx_fd;
+static uint32_t s_rx_classic;
+
+static uint8_t mode_to_reqop(uint8_t mode)
+{
+    if (mode == MCP_MODE_LISTEN_ONLY) {
+        return REQOP_LISTEN_ONLY;
+    }
+    if (mode == MCP_MODE_INTERNAL_LOOPBACK) {
+        return REQOP_INTERNAL_LOOPBACK;
+    }
+    return REQOP_NORMAL_FD;
+}
 
 /* 32-bit TBC is extended to 64 bit here. The status task polls it so an
  * idle bus does not hide a wrap for more than one period. */
@@ -306,6 +329,51 @@ static bool calc_bit_timing(uint32_t rate_kbps, uint8_t sample_point,
     return true;
 }
 
+static bool timing_reg_valid(uint32_t reg)
+{
+    const uint32_t brp = ((reg >> 24) & 0xFFu) + 1u;
+    const uint32_t t1 = ((reg >> 16) & 0xFFu) + 1u;
+    const uint32_t t2 = ((reg >> 8) & 0xFFu) + 1u;
+    const uint32_t sjw = (reg & 0xFFu) + 1u;
+    return brp >= 1 && t1 >= 2 && t1 <= 256 && t2 >= 1 && t2 <= 128 &&
+           sjw >= 1 && sjw <= 128;
+}
+
+static uint32_t timing_reg_kbps(uint32_t reg)
+{
+    const uint32_t brp = ((reg >> 24) & 0xFFu) + 1u;
+    const uint32_t t1 = ((reg >> 16) & 0xFFu) + 1u;
+    const uint32_t t2 = ((reg >> 8) & 0xFFu) + 1u;
+    const uint32_t total = 1u + t1 + t2;
+    return MCP_CLOCK_HZ / (brp * total) / 1000u;
+}
+
+static uint8_t timing_reg_sample_point(uint32_t reg)
+{
+    const uint32_t t1 = ((reg >> 16) & 0xFFu) + 1u;
+    const uint32_t t2 = ((reg >> 8) & 0xFFu) + 1u;
+    const uint32_t total = 1u + t1 + t2;
+    return (uint8_t)(((1u + t1) * 100u) / total);
+}
+
+static uint32_t filter_obj_word(const mcp_filter_t *filter)
+{
+    uint32_t word = filter->id & 0x1FFFFFFFu;
+    if (filter->extended) {
+        word |= (1u << 30);
+    }
+    return word;
+}
+
+static uint32_t filter_mask_word(const mcp_filter_t *filter)
+{
+    uint32_t word = filter->mask & 0x1FFFFFFFu;
+    if (filter->extended) {
+        word |= (1u << 30);
+    }
+    return word;
+}
+
 static esp_err_t configure_controller(void)
 {
     /*
@@ -315,8 +383,15 @@ static esp_err_t configure_controller(void)
      */
     uint32_t nbcfg = 0;
     uint32_t dbcfg = 0;
-    if (!calc_bit_timing(s_arb_kbps, s_sample_point, &nbcfg) ||
-        !calc_bit_timing(s_data_kbps, s_sample_point, &dbcfg)) {
+    if (s_raw_timing) {
+        if (!timing_reg_valid(s_arb_nbcfg) ||
+            !timing_reg_valid(s_data_nbcfg)) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        nbcfg = s_arb_nbcfg;
+        dbcfg = s_data_nbcfg;
+    } else if (!calc_bit_timing(s_arb_kbps, s_sample_point, &nbcfg) ||
+               !calc_bit_timing(s_data_kbps, s_sample_point, &dbcfg)) {
         return ESP_ERR_INVALID_ARG;
     }
     esp_err_t err = mcp2518fd_write_reg(REG_C1NBTCFG, nbcfg);
@@ -357,19 +432,62 @@ static esp_err_t configure_controller(void)
         return err;
     }
 
-    /* Filter 0: accept everything into FIFO1. Configure the object and mask
-     * while the filter is disabled, then enable it. */
-    if ((err = mcp2518fd_write_reg(REG_C1FLTOBJ0, 0x00000000)) != ESP_OK) return err;
-    if ((err = mcp2518fd_write_reg(REG_C1MASK0, 0x00000000)) != ESP_OK) return err;
-    if ((err = mcp2518fd_write_reg(REG_C1FLTCON0, 0x00000081)) != ESP_OK) return err;
+    /* Filters: clear all eight, then either program the host list or fall
+     * back to a single accept-all filter on FIFO1. */
+    for (uint8_t n = 0; n < MCP_MAX_FILTERS; n++) {
+        if ((err = mcp2518fd_write_reg(
+                 (uint16_t)(REG_C1FLTOBJ0 + 4u * n), 0)) != ESP_OK) return err;
+        if ((err = mcp2518fd_write_reg(
+                 (uint16_t)(REG_C1MASK0 + 4u * n), 0)) != ESP_OK) return err;
+    }
+    for (uint8_t n = 0; n < MCP_MAX_FILTERS / 4; n++) {
+        if ((err = mcp2518fd_write_reg(
+                 (uint16_t)(REG_C1FLTCON0 + 4u * n), 0)) != ESP_OK) return err;
+    }
+    if (s_filter_count == 0) {
+        if ((err = mcp2518fd_write_reg(REG_C1FLTOBJ0, 0)) != ESP_OK) return err;
+        if ((err = mcp2518fd_write_reg(REG_C1MASK0, 0)) != ESP_OK) return err;
+        if ((err = mcp2518fd_write_reg(REG_C1FLTCON0, 0x00000081)) != ESP_OK) {
+            return err;
+        }
+    } else {
+        uint32_t fltcon[MCP_MAX_FILTERS / 4] = {0};
+        for (uint8_t n = 0; n < s_filter_count && n < MCP_MAX_FILTERS; n++) {
+            const mcp_filter_t *filter = &s_filters[n];
+            if ((err = mcp2518fd_write_reg(
+                     (uint16_t)(REG_C1FLTOBJ0 + 4u * n),
+                     filter_obj_word(filter))) != ESP_OK) return err;
+            if ((err = mcp2518fd_write_reg(
+                     (uint16_t)(REG_C1MASK0 + 4u * n),
+                     filter->mask == 0 ? 0 : filter_mask_word(filter))) != ESP_OK) {
+                return err;
+            }
+            const uint8_t word_index = (uint8_t)(n / 4);
+            const uint8_t shift = (uint8_t)((n % 4) * 8);
+            fltcon[word_index] |= ((uint32_t)0x81u) << shift;
+        }
+        for (uint8_t n = 0; n < MCP_MAX_FILTERS / 4; n++) {
+            if ((err = mcp2518fd_write_reg(
+                     (uint16_t)(REG_C1FLTCON0 + 4u * n),
+                     fltcon[n])) != ESP_OK) return err;
+        }
+    }
 
     /* Reserve TXQ RAM and select one-shot TX after the FIFO sizes are set. */
     if ((err = mcp2518fd_read_reg(REG_C1CON, &con)) != ESP_OK) return err;
-    con &= ~(1u << 12);                 /* BRSDIS = 0 */
     con &= ~(1u << 19);                 /* STEF = 0: no TEF */
     con |= (1u << 20);                  /* TXQEN = 1 */
     con |= (1u << 16);                  /* RTXAT = 1: one-shot TX */
-    con |= (1u << 5);                   /* ISOCRCEN = 1 */
+    if (s_ctrl_type == MCP_CTRL_CLASSIC) {
+        con |= (1u << 12);              /* BRSDIS = 1: no bit-rate switch */
+    } else {
+        con &= ~(1u << 12);
+    }
+    if (s_ctrl_type == MCP_CTRL_NON_ISO_FD) {
+        con &= ~(1u << 5);              /* ISOCRCEN = 0 */
+    } else {
+        con |= (1u << 5);
+    }
     if ((err = mcp2518fd_write_reg(REG_C1CON, con)) != ESP_OK) return err;
 
     return ESP_OK;
@@ -394,6 +512,28 @@ static void load_saved_timing(void)
         value >= 50 && value <= 95) {
         s_sample_point = (uint8_t)value;
     }
+    uint8_t byte = 0;
+    if (nvs_get_u8(handle, "type", &byte) == ESP_OK &&
+        byte <= MCP_CTRL_NON_ISO_FD) {
+        s_ctrl_type = byte;
+    }
+    if (nvs_get_u8(handle, "mode", &byte) == ESP_OK &&
+        byte <= MCP_MODE_INTERNAL_LOOPBACK) {
+        s_ctrl_mode = byte;
+    }
+    if (nvs_get_u8(handle, "raw", &byte) == ESP_OK && byte == 1) {
+        uint32_t nbr = 0, dbr = 0;
+        if (nvs_get_u32(handle, "nbr", &nbr) == ESP_OK &&
+            nvs_get_u32(handle, "dbr", &dbr) == ESP_OK &&
+            timing_reg_valid(nbr) && timing_reg_valid(dbr)) {
+            s_raw_timing = true;
+            s_arb_nbcfg = nbr;
+            s_data_nbcfg = dbr;
+            s_arb_kbps = timing_reg_kbps(nbr);
+            s_data_kbps = timing_reg_kbps(dbr);
+            s_sample_point = timing_reg_sample_point(nbr);
+        }
+    }
     nvs_close(handle);
 }
 
@@ -406,6 +546,11 @@ static void save_timing(void)
     (void)nvs_set_u32(handle, "arb", s_arb_kbps);
     (void)nvs_set_u32(handle, "data", s_data_kbps);
     (void)nvs_set_u32(handle, "sample", s_sample_point);
+    (void)nvs_set_u8(handle, "type", s_ctrl_type);
+    (void)nvs_set_u8(handle, "mode", s_ctrl_mode);
+    (void)nvs_set_u8(handle, "raw", s_raw_timing ? 1 : 0);
+    (void)nvs_set_u32(handle, "nbr", s_arb_nbcfg);
+    (void)nvs_set_u32(handle, "dbr", s_data_nbcfg);
     (void)nvs_commit(handle);
     nvs_close(handle);
 }
@@ -498,14 +643,46 @@ esp_err_t mcp2518fd_set_bitrate(uint32_t arb_kbps, uint32_t data_kbps,
     const uint32_t old_arb = s_arb_kbps;
     const uint32_t old_data = s_data_kbps;
     const uint8_t old_sample = s_sample_point;
+    const bool old_raw = s_raw_timing;
     s_arb_kbps = arb_kbps;
     s_data_kbps = data_kbps;
     s_sample_point = sample_point;
+    s_raw_timing = false;
     const esp_err_t err = mcp2518fd_set_normal();
     if (err != ESP_OK) {
         s_arb_kbps = old_arb;
         s_data_kbps = old_data;
         s_sample_point = old_sample;
+        s_raw_timing = old_raw;
+        (void)mcp2518fd_set_normal();
+    } else {
+        save_timing();
+    }
+    return err;
+}
+
+esp_err_t mcp2518fd_set_raw_timing(uint32_t nbcfg, uint32_t dbcfg)
+{
+    if (!timing_reg_valid(nbcfg) || !timing_reg_valid(dbcfg)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const bool old_raw = s_raw_timing;
+    const uint32_t old_nb = s_arb_nbcfg;
+    const uint32_t old_db = s_data_nbcfg;
+    s_raw_timing = true;
+    s_arb_nbcfg = nbcfg;
+    s_data_nbcfg = dbcfg;
+    s_arb_kbps = timing_reg_kbps(nbcfg);
+    s_data_kbps = timing_reg_kbps(dbcfg);
+    s_sample_point = timing_reg_sample_point(nbcfg);
+    const esp_err_t err = mcp2518fd_set_normal();
+    if (err != ESP_OK) {
+        s_raw_timing = old_raw;
+        s_arb_nbcfg = old_nb;
+        s_data_nbcfg = old_db;
         (void)mcp2518fd_set_normal();
     } else {
         save_timing();
@@ -529,7 +706,7 @@ esp_err_t mcp2518fd_set_normal(void)
         s_ready = false;
         return err;
     }
-    err = request_mode(REQOP_NORMAL_FD);
+    err = request_mode(mode_to_reqop(s_ctrl_mode));
     if (err == ESP_OK) {
         s_offline = false;
         s_io_failures = 0;
@@ -594,12 +771,167 @@ esp_err_t mcp2518fd_reset(void)
     reset_timestamp_state();
     s_rx_drop = 0;
     s_first_rx = true;
-    err = request_mode(REQOP_NORMAL_FD);
+    s_rx_std = 0;
+    s_rx_ext = 0;
+    s_rx_remote = 0;
+    s_rx_fd = 0;
+    s_rx_classic = 0;
+    err = request_mode(mode_to_reqop(s_ctrl_mode));
     if (err == ESP_OK) {
         s_offline = false;
-        ESP_LOGI(TAG, "Controller reset and restored to Normal FD");
+        ESP_LOGI(TAG, "Controller reset and restored to mode %u",
+                 (unsigned)s_ctrl_mode);
     }
     return err;
+}
+
+esp_err_t mcp2518fd_set_ctrl_type(uint8_t type)
+{
+    if (type > MCP_CTRL_NON_ISO_FD) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const uint8_t old = s_ctrl_type;
+    s_ctrl_type = type;
+    esp_err_t err;
+    if (s_offline) {
+        /* Stay offline: enter Configuration, rebuild, do not go online. */
+        err = request_mode(REQOP_CONFIG);
+        if (err == ESP_OK) {
+            err = configure_controller();
+        }
+        if (err == ESP_OK) {
+            err = request_mode(REQOP_CONFIG);
+        }
+    } else {
+        err = mcp2518fd_set_normal();
+    }
+    if (err != ESP_OK) {
+        s_ctrl_type = old;
+        if (!s_offline) {
+            (void)mcp2518fd_set_normal();
+        }
+        return err;
+    }
+    save_timing();
+    return ESP_OK;
+}
+
+esp_err_t mcp2518fd_set_ctrl_mode(uint8_t mode)
+{
+    if (mode > MCP_MODE_INTERNAL_LOOPBACK) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const uint8_t old = s_ctrl_mode;
+    s_ctrl_mode = mode;
+    esp_err_t err;
+    if (s_offline) {
+        err = ESP_OK;            /* applied on the next BUS_ON */
+    } else {
+        /* Normal -> Listen Only must pass through Configuration on some
+         * silicon revisions; rebuilding also keeps filters deterministic. */
+        err = mcp2518fd_set_normal();
+    }
+    if (err != ESP_OK) {
+        s_ctrl_mode = old;
+        return err;
+    }
+    save_timing();
+    return ESP_OK;
+}
+
+uint8_t mcp2518fd_get_ctrl_type(void)
+{
+    return s_ctrl_type;
+}
+
+uint8_t mcp2518fd_get_ctrl_mode(void)
+{
+    return s_ctrl_mode;
+}
+
+esp_err_t mcp2518fd_set_filters(const mcp_filter_t *filters, size_t count)
+{
+    if (count > MCP_MAX_FILTERS || (count > 0 && filters == NULL)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    mcp_filter_t saved[MCP_MAX_FILTERS];
+    memcpy(saved, s_filters, sizeof(saved));
+    const uint8_t saved_count = s_filter_count;
+    memset(s_filters, 0, sizeof(s_filters));
+    if (count > 0) {
+        memcpy(s_filters, filters, count * sizeof(mcp_filter_t));
+    }
+    s_filter_count = (uint8_t)count;
+    esp_err_t err = s_offline ? ESP_OK : mcp2518fd_set_normal();
+    if (err != ESP_OK) {
+        memcpy(s_filters, saved, sizeof(s_filters));
+        s_filter_count = saved_count;
+        return err;
+    }
+    return ESP_OK;
+}
+
+size_t mcp2518fd_get_filter_count(void)
+{
+    return s_filter_count;
+}
+
+bool mcp2518fd_is_raw_timing(void)
+{
+    return s_raw_timing;
+}
+
+bool mcp2518fd_get_raw_timing(uint32_t *nbcfg, uint32_t *dbcfg)
+{
+    uint32_t nb = 0, db = 0;
+    if (mcp2518fd_read_reg(REG_C1NBTCFG, &nb) != ESP_OK) {
+        return false;
+    }
+    if (mcp2518fd_read_reg(REG_C1DBTCFG, &db) != ESP_OK) {
+        return false;
+    }
+    if (nbcfg) *nbcfg = nb;
+    if (dbcfg) *dbcfg = db;
+    return true;
+}
+
+esp_err_t mcp2518fd_get_active_timing(uint32_t *arb_nbcfg,
+                                      uint32_t *data_nbcfg)
+{
+    if (arb_nbcfg == NULL || data_nbcfg == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (mcp2518fd_read_reg(REG_C1NBTCFG, arb_nbcfg) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    if (mcp2518fd_read_reg(REG_C1DBTCFG, data_nbcfg) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+uint32_t mcp2518fd_arb_kbps(void)
+{
+    return s_arb_kbps;
+}
+
+uint32_t mcp2518fd_data_kbps(void)
+{
+    return s_data_kbps;
+}
+
+uint8_t mcp2518fd_sample_point(void)
+{
+    return s_sample_point;
 }
 
 esp_err_t mcp2518fd_set_internal_loopback(void)
@@ -725,6 +1057,12 @@ esp_err_t mcp2518fd_send(const mcp2518fd_frame_t *frame, TickType_t timeout)
     if (s_offline) {
         return ESP_ERR_INVALID_STATE;
     }
+    if (s_ctrl_type == MCP_CTRL_CLASSIC && frame->fd) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (frame->rtr && frame->fd) {
+        return ESP_ERR_INVALID_ARG;
+    }
     if (!frame->fd && frame->dlc > 8) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -748,6 +1086,7 @@ esp_err_t mcp2518fd_send(const mcp2518fd_frame_t *frame, TickType_t timeout)
     const uint8_t dlc_code = frame->fd ? len_to_dlc(frame->dlc) : frame->dlc;
     uint32_t t1 = dlc_code;
     if (frame->extended) t1 |= (1u << 4);
+    if (frame->rtr) t1 |= (1u << 5);
     if (frame->brs && frame->fd) t1 |= (1u << 6);
     if (frame->fd) t1 |= (1u << 7);
 
@@ -760,8 +1099,11 @@ esp_err_t mcp2518fd_send(const mcp2518fd_frame_t *frame, TickType_t timeout)
     object[5] = (uint8_t)(t1 >> 8);
     object[6] = (uint8_t)(t1 >> 16);
     object[7] = (uint8_t)(t1 >> 24);
-    memcpy(&object[8], frame->data, frame->dlc);
-    const size_t object_length = 8 + ((frame->dlc + 3) & ~3u);
+    size_t object_length = 8;
+    if (!frame->rtr) {
+        memcpy(&object[8], frame->data, frame->dlc);
+        object_length = 8 + ((frame->dlc + 3) & ~3u);
+    }
 
     if ((err = ram_write(address, object, object_length)) != ESP_OK) {
         return err;
@@ -869,6 +1211,7 @@ esp_err_t mcp2518fd_receive(mcp2518fd_frame_t *frame)
     frame->extended = (r1 & (1u << 4)) != 0;
     frame->fd = (r1 & (1u << 7)) != 0;
     frame->brs = (r1 & (1u << 6)) != 0;
+    frame->rtr = (r1 & (1u << 5)) != 0;
     if (frame->extended) {
         const uint32_t sid = r0 & 0x7FF;
         const uint32_t eid = (r0 >> 11) & 0x3FFFF;
@@ -878,9 +1221,25 @@ esp_err_t mcp2518fd_receive(mcp2518fd_frame_t *frame)
     }
 
     const uint8_t dlc_code = (uint8_t)(r1 & 0xF);
-    frame->dlc = s_dlc_to_len[dlc_code];
+    frame->dlc = frame->rtr ? 0 : s_dlc_to_len[dlc_code];
     frame->timestamp_us = extend_timestamp(ts_raw);
-    memcpy(frame->data, &object[12], frame->dlc);
+    if (!frame->rtr) {
+        memcpy(frame->data, &object[12], frame->dlc);
+    }
+
+    if (frame->extended) {
+        s_rx_ext++;
+    } else {
+        s_rx_std++;
+    }
+    if (frame->rtr) {
+        s_rx_remote++;
+    }
+    if (frame->fd) {
+        s_rx_fd++;
+    } else {
+        s_rx_classic++;
+    }
 
     uint32_t fifocon;
     if ((err = mcp2518fd_read_reg(REG_C1FIFOCON1, &fifocon)) != ESP_OK) {
@@ -936,4 +1295,24 @@ void mcp2518fd_poll_timestamp(void)
 uint32_t mcp2518fd_get_rx_drop(void)
 {
     return s_rx_drop;
+}
+
+bool mcp2518fd_rx_pending(void)
+{
+    uint32_t status = 0;
+    if (!s_ready || mcp2518fd_read_reg(REG_C1FIFOSTA1, &status) != ESP_OK) {
+        return false;
+    }
+    return (status & 1u) != 0;
+}
+
+void mcp2518fd_get_rx_stats(uint32_t *standard, uint32_t *extended,
+                            uint32_t *remote, uint32_t *fd,
+                            uint32_t *classic)
+{
+    if (standard) *standard = s_rx_std;
+    if (extended) *extended = s_rx_ext;
+    if (remote) *remote = s_rx_remote;
+    if (fd) *fd = s_rx_fd;
+    if (classic) *classic = s_rx_classic;
 }

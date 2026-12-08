@@ -29,12 +29,13 @@ HDR_SIZE = struct.calcsize(HDR_FMT)        # 12
 FRAME_FMT = "<QIBBBB"
 FRAME_HDR_SIZE = struct.calcsize(FRAME_FMT)  # 16
 
-CYC_FMT = "<IHHBBH"                         # period_us, slot_id, e2e_idx, precise, rsv8, rsv16
+CYC_FMT = "<IHHBBH"                         # period_us, slot_id, e2e_idx, precise, mode_flags, op
 CYC_HDR_SIZE = struct.calcsize(CYC_FMT)      # 12 —— 必须凑到 4 的倍数，
                                              # 否则紧跟其后的 frame record 里的
                                              # u64 ts_us 在 Xtensa 上不对齐
 
 STAT_FMT = "<QIIIIIIIHBBBBB"
+STAT_EXT_FMT = "<IIIIIIIBB2x"
 
 # UDP payload 上限：MTU 1500 - 20(IP) - 8(UDP)
 MTU_PAYLOAD = 1472
@@ -47,16 +48,20 @@ DLC_TO_LEN = (0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64)
 class MsgType:
     HELLO = 0x01
     CFG_SET = 0x02
+    CFG_GET = 0x03
     TX_FRAME = 0x10
     CYC_SET = 0x11
     FILTER_SET = 0x12
     CTRL = 0x13
     CFG_CALIBRATE = 0x14
+    E2E_SET = 0x17
     HELLO_ACK = 0x81
     CFG_ACK = 0x82
+    CFG_INFO = 0x84
     CTRL_ACK = 0x83
     RX_FRAME = 0x90
     STAT = 0x91
+    TX_ACK = 0x92
     ERROR = 0x9F
 
 
@@ -64,6 +69,62 @@ class HelloFlags:
     # HELLO_ACK payload[1] bit 0: RX_FRAME.seq is a real packet counter.
     RX_SEQ = 0x01
     TX_ECHO = 0x02
+
+
+class Capability:
+    """CFG_INFO capability bits (mirror of firmware bstp_link.c)."""
+    RAW_TIMING = 1 << 0
+    HW_FILTER = 1 << 1
+    CLASSIC = 1 << 2
+    ISO_FD = 1 << 3
+    NON_ISO_FD = 1 << 4
+    LISTEN_ONLY = 1 << 5
+    ECHO_TX = 1 << 6
+    AUTO_STATS = 1 << 7
+    CYC_PAUSE = 1 << 8
+    NO_COMPENSATION = 1 << 9
+    E2E_PRETX = 1 << 10
+    TYPED_STATS = 1 << 11
+    TX_ACK = 1 << 12
+    CFG_GET = 1 << 13
+
+
+class CtrlType:
+    CLASSIC = 0
+    ISO_FD = 1
+    NON_ISO_FD = 2
+
+    NAMES = ("Classic CAN", "ISO CAN-FD", "non-ISO CAN-FD")
+
+
+class CtrlMode:
+    NORMAL = 0
+    LISTEN_ONLY = 1
+    LOOPBACK = 2
+
+    NAMES = ("Normal", "Listen only (ACK off)", "Internal loopback")
+
+
+class FilterTarget:
+    HARDWARE = 0
+    SOFTWARE = 1
+
+
+class FilterAction:
+    DELETE = 0
+    ADD = 1
+    CLEAR = 2
+
+
+class CycOp:
+    SET = 0
+    DELETE = 1
+    PAUSE = 2
+    RESUME = 3
+
+
+CYC_FLAG_NO_COMPENSATION = 0x01
+HDR_FLAG_ACK_REQ = 0x01
 
 
 class Ctrl:
@@ -256,16 +317,23 @@ class CycSlot:
 
     槽位语义是**增量更新**：改一条报文的 data 只发这一条，固件原地改槽、
     不重置 next_due_us，保证「改值不扰乱相位」。period_us = 0 表示删除该槽。
+
+    ``mode_flags`` bit0 = no_compensation：不做事后补偿，周期从每帧实际发送
+    时刻重新起算（对齐 TOSUN ``wo_compensation``）。``op`` 用于暂停/恢复：
+    暂停保留相位，恢复时按原相位网格推进到下一个未来时刻。
     """
     slot_id: int
     frame: Frame
     period_us: int = 0
     e2e_cfg_idx: int = 0xFFFF
     precise: bool = False
+    mode_flags: int = 0
+    op: int = CycOp.SET
 
     def encode(self) -> bytes:
         return struct.pack(CYC_FMT, self.period_us, self.slot_id,
-                           self.e2e_cfg_idx, 1 if self.precise else 0, 0, 0) \
+                           self.e2e_cfg_idx, 1 if self.precise else 0,
+                           self.mode_flags & 0xFF, self.op & 0xFF) \
             + self.frame.encode()
 
 
@@ -286,22 +354,40 @@ class Stat:
     rec: int = 0
     link_up: bool = False
     wifi_up: bool = False
+    # Extension (firmware >= 0.3.0). Older firmware simply omits it.
+    peak_load_permille: int = 0
+    rx_standard: int = 0
+    rx_extended: int = 0
+    rx_remote: int = 0
+    rx_fd: int = 0
+    rx_classic: int = 0
+    tx_echo: int = 0
+    rx_pending: bool = False
+    txq_free: int = 0
 
     @property
     def bus_load_percent(self) -> float:
         return self.bus_load_permille / 10.0
 
     @property
+    def peak_load_percent(self) -> float:
+        return self.peak_load_permille / 10.0
+
+    @property
     def err_name(self) -> str:
         return ErrState.name(self.err_state)
 
     def encode(self) -> bytes:
-        return struct.pack(
+        base = struct.pack(
             STAT_FMT, self.uptime_us, self.rx_frames, self.tx_frames,
             self.rx_drop, self.tx_fail, self.cyc_slots_active, self.cyc_miss,
             self.jitter_p99_us, self.bus_load_permille, self.err_state,
             self.tec, self.rec, 1 if self.link_up else 0,
             1 if self.wifi_up else 0)
+        return base + struct.pack(
+            STAT_EXT_FMT, self.peak_load_permille, self.rx_standard,
+            self.rx_extended, self.rx_remote, self.rx_fd, self.rx_classic,
+            self.tx_echo, 1 if self.rx_pending else 0, self.txq_free)
 
     @classmethod
     def decode(cls, buf) -> "Stat":
@@ -310,8 +396,22 @@ class Stat:
             raise BstpError("STAT payload truncated")
         (uptime, rx, tx, drop, fail, slots, miss, jitter, load,
          err, tec, rec, link, wifi) = struct.unpack_from(STAT_FMT, buf, 0)
-        return cls(uptime, rx, tx, drop, fail, slots, miss, jitter, load,
+        stat = cls(uptime, rx, tx, drop, fail, slots, miss, jitter, load,
                    err, tec, rec, bool(link), bool(wifi))
+        ext_size = struct.calcsize(STAT_EXT_FMT)
+        if len(buf) >= size + ext_size:
+            (peak, std, ext, remote, fd, classic, echo, pending,
+             txq_free) = struct.unpack_from(STAT_EXT_FMT, buf, size)
+            stat.peak_load_permille = peak
+            stat.rx_standard = std
+            stat.rx_extended = ext
+            stat.rx_remote = remote
+            stat.rx_fd = fd
+            stat.rx_classic = classic
+            stat.tx_echo = echo
+            stat.rx_pending = bool(pending)
+            stat.txq_free = txq_free
+        return stat
 
 
 class TdcMode:
@@ -327,16 +427,23 @@ class TdcMode:
 
 
 CFG_FMT = "<BBbBIIB3x"
+CFG_EXT_FMT = "<BBBBIII"
 CFG_ACK_FMT = "<BBbBIIb3x"
+CFG_ACK_EXT_FMT = "<BBBBII4x"
+CFG_INFO_FMT = "<IBBBBBbBBIIIII"
 
 
 @dataclass
 class CanFdConfig:
     """CAN-FD channel timing/TDC configuration sent with CFG_SET.
 
-    The current firmware accepts arbitration 10–1000 kbit/s and data
-    50–8000 kbit/s with a configurable sample point. Invalid combinations
-    return CFG_ACK status=1. Timing is persisted in NVS.
+    The base 16-byte record keeps the v1 meaning. A 16-byte extension is
+    always appended by current hosts; old firmware ignores it:
+
+    * ``ctrl_type``  Classic / ISO CAN-FD / non-ISO CAN-FD
+    * ``ctrl_mode``  Normal / Listen-only (ACK off) / internal loopback
+    * ``timing_mode`` 0 = bitrate calculation, 1 = raw NBTCFG/DBTCFG
+    * ``opt_flags``  bit0 echo TX, bit1 auto bus statistics
     """
     channel: int = 0
     tdc_mode: int = TdcMode.OFF
@@ -345,11 +452,21 @@ class CanFdConfig:
     arb_kbps: int = 500
     data_kbps: int = 2000
     flags: int = 0
+    ctrl_type: int = CtrlType.ISO_FD
+    ctrl_mode: int = CtrlMode.NORMAL
+    timing_mode: int = 0
+    opt_flags: int = 0x03
+    arb_nbcfg: int = 0
+    data_nbcfg: int = 0
 
     def encode(self) -> bytes:
-        return struct.pack(CFG_FMT, self.channel, self.tdc_mode,
+        base = struct.pack(CFG_FMT, self.channel, self.tdc_mode,
                            self.tdc_offset, self.sample_point,
                            self.arb_kbps, self.data_kbps, self.flags)
+        ext = struct.pack(CFG_EXT_FMT, self.ctrl_type, self.ctrl_mode,
+                          self.timing_mode, self.opt_flags,
+                          self.arb_nbcfg, self.data_nbcfg, 0)
+        return base + ext
 
 
 @dataclass
@@ -361,6 +478,12 @@ class ConfigAck:
     arb_kbps: int = 500
     data_kbps: int = 2000
     recommended: int = -1
+    ctrl_type: int = CtrlType.ISO_FD
+    ctrl_mode: int = CtrlMode.NORMAL
+    filter_count: int = 0
+    opt_flags: int = 0x03
+    arb_nbcfg: int = 0
+    data_nbcfg: int = 0
 
     @property
     def ok(self) -> bool:
@@ -370,13 +493,136 @@ class ConfigAck:
     def tdc_name(self) -> str:
         return TdcMode.name(self.tdc_mode)
 
+    @property
+    def type_name(self) -> str:
+        if 0 <= self.ctrl_type < len(CtrlType.NAMES):
+            return CtrlType.NAMES[self.ctrl_type]
+        return f"?{self.ctrl_type}"
+
+    @property
+    def mode_name(self) -> str:
+        if 0 <= self.ctrl_mode < len(CtrlMode.NAMES):
+            return CtrlMode.NAMES[self.ctrl_mode]
+        return f"?{self.ctrl_mode}"
+
     @classmethod
     def decode(cls, payload: bytes) -> "ConfigAck":
         if len(payload) < 16:
             raise BstpError("CFG_ACK payload truncated")
         (status, mode, offset, sample, arb, data,
          recommended) = struct.unpack_from(CFG_ACK_FMT, payload, 0)
-        return cls(status, mode, offset, sample, arb, data, recommended)
+        ack = cls(status, mode, offset, sample, arb, data, recommended)
+        ext_size = struct.calcsize(CFG_ACK_EXT_FMT)
+        if len(payload) >= 16 + ext_size:
+            (ack.ctrl_type, ack.ctrl_mode, ack.filter_count, ack.opt_flags,
+             ack.arb_nbcfg, ack.data_nbcfg) = struct.unpack_from(
+                 CFG_ACK_EXT_FMT, payload, 16)
+        return ack
+
+
+@dataclass
+class CfgInfo:
+    """Full controller configuration read back with CFG_GET."""
+    capabilities: int = 0
+    ctrl_type: int = CtrlType.ISO_FD
+    ctrl_mode: int = CtrlMode.NORMAL
+    timing_mode: int = 0
+    sample_point: int = 80
+    tdc_mode: int = TdcMode.OFF
+    tdc_offset: int = 0
+    filter_count: int = 0
+    opt_flags: int = 0x03
+    arb_kbps: int = 500
+    data_kbps: int = 2000
+    arb_nbcfg: int = 0
+    data_nbcfg: int = 0
+    reserved: int = 0
+
+    def supports(self, bit: int) -> bool:
+        return bool(self.capabilities & bit)
+
+    @property
+    def type_name(self) -> str:
+        return (CtrlType.NAMES[self.ctrl_type]
+                if 0 <= self.ctrl_type < len(CtrlType.NAMES)
+                else f"?{self.ctrl_type}")
+
+    @property
+    def mode_name(self) -> str:
+        return (CtrlMode.NAMES[self.ctrl_mode]
+                if 0 <= self.ctrl_mode < len(CtrlMode.NAMES)
+                else f"?{self.ctrl_mode}")
+
+    def encode(self) -> bytes:
+        return struct.pack(
+            CFG_INFO_FMT, self.capabilities, self.ctrl_type, self.ctrl_mode,
+            self.timing_mode, self.sample_point, self.tdc_mode,
+            self.tdc_offset, self.filter_count, self.opt_flags,
+            self.arb_kbps, self.data_kbps, self.arb_nbcfg,
+            self.data_nbcfg, self.reserved)
+
+    @classmethod
+    def decode(cls, payload: bytes) -> "CfgInfo":
+        size = struct.calcsize(CFG_INFO_FMT)
+        if len(payload) < size:
+            raise BstpError("CFG_INFO payload truncated")
+        return cls(*struct.unpack_from(CFG_INFO_FMT, payload, 0))
+
+
+@dataclass
+class TxAck:
+    """Per-packet transmit result (TX_FRAME with HDR_FLAG_ACK_REQ)."""
+    count_ok: int = 0
+    count_fail: int = 0
+    first_error: int = 0xFFFFFFFF
+    status: int = 0
+
+    @property
+    def ok(self) -> bool:
+        return self.status == 0 and self.count_fail == 0
+
+    @classmethod
+    def decode(cls, payload: bytes) -> "TxAck":
+        if len(payload) < 12:
+            raise BstpError("TX_ACK payload truncated")
+        ok, fail, _reserved, first_error, status = struct.unpack_from(
+            "<BBHII", payload, 0)
+        return cls(ok, fail, first_error, status)
+
+
+@dataclass
+class FilterEntry:
+    can_id: int = 0            # 0 + mask 0 = pass the whole bus
+    mask: int = 0
+    extended: bool = False
+    rtr: bool = False
+    fd: bool = False
+
+    @property
+    def pass_all(self) -> bool:
+        return self.can_id == 0 and self.mask == 0
+
+
+@dataclass
+class E2EEntry:
+    """Firmware pre-TX E2E group (Profile 1/11)."""
+    profile: int = 11
+    counter_mod: int = 15
+    byte_offset: int = 0
+    data_length_bytes: int = 0
+    data_id: int = 0
+    counter_offset_bits: int = 8
+    crc_offset_bits: int = 0
+    data_id_mode: int = 0
+    counter_bits: int = 4
+    counter_init: int = 0
+
+    def encode(self) -> bytes:
+        return struct.pack(
+            "<BBBBHHBBBBI", self.profile, self.counter_mod,
+            self.byte_offset, self.data_length_bytes, self.data_id,
+            self.counter_offset_bits, self.crc_offset_bits,
+            self.data_id_mode, self.counter_bits, 0, self.counter_init)
 
 
 @dataclass
@@ -419,7 +665,7 @@ class Packet:
 
 
 def pack_frames(frames: List[Frame], msg_type: int = MsgType.TX_FRAME,
-                seq: int = 0) -> List[Packet]:
+                seq: int = 0, flags: int = 0) -> List[Packet]:
     """把帧列表按 MTU 切成多个批量包。
 
     批量可显著降低高负载下的包率：8 字节帧 @500k 满载约 4000 帧/s，
@@ -433,13 +679,13 @@ def pack_frames(frames: List[Frame], msg_type: int = MsgType.TX_FRAME,
     for frame in frames:
         blob = frame.encode()
         if chunk and used + len(blob) > MAX_BATCH_PAYLOAD:
-            packets.append(Packet(msg_type, seq, payload=b"".join(chunk)))
+            packets.append(Packet(msg_type, seq, flags, payload=b"".join(chunk)))
             seq = (seq + 1) & 0xFFFF
             chunk, used = [], 0
         chunk.append(blob)
         used += len(blob)
     if chunk:
-        packets.append(Packet(msg_type, seq, payload=b"".join(chunk)))
+        packets.append(Packet(msg_type, seq, flags, payload=b"".join(chunk)))
     return packets
 
 
@@ -448,6 +694,37 @@ def ctrl_packet(command: int, arg: int = 0, seq: int = 0) -> Packet:
 
 
 def filter_packet(can_id: int, chn: int, action: int, seq: int = 0) -> Packet:
-    """action: 0 删除指定 / 1 增加 / 2 清空全部。can_id = 0 表示整条总线。"""
-    return Packet(MsgType.FILTER_SET, seq,
-                  payload=struct.pack("<IBBBB", can_id, chn, action, 0, 0))
+    """Legacy single-ID filter (kept for compatibility)."""
+    entry = FilterEntry(can_id=can_id, mask=0x1FFFFFFF if can_id else 0)
+    return filters_packet([entry] if action == FilterAction.ADD else [],
+                          FilterAction.CLEAR if action == 2 else action,
+                          FilterTarget.HARDWARE, seq)
+
+
+def filters_packet(entries: List[FilterEntry], action: int,
+                   target: int = FilterTarget.HARDWARE,
+                   seq: int = 0) -> Packet:
+    payload = struct.pack("<BBBB", action & 0xFF, target & 0xFF,
+                          len(entries) & 0xFF, 0)
+    for entry in entries:
+        flags = (0x01 if entry.extended else 0) | \
+                (0x02 if entry.rtr else 0) | (0x04 if entry.fd else 0)
+        payload += struct.pack("<IIB3x", entry.can_id & 0x1FFFFFFF,
+                               entry.mask & 0x1FFFFFFF, flags)
+    return Packet(MsgType.FILTER_SET, seq, payload=payload)
+
+
+def e2e_packet(entries: List[E2EEntry], seq: int = 0) -> Packet:
+    payload = struct.pack("<B3x", min(len(entries), 16))
+    for entry in entries[:16]:
+        payload += entry.encode()
+    return Packet(MsgType.E2E_SET, seq, payload=payload)
+
+
+def cfg_get_packet(channel: int = 0, seq: int = 0) -> Packet:
+    return Packet(MsgType.CFG_GET, seq, payload=struct.pack("<B3x", channel))
+
+
+def tx_ack_packet(seq: int = 0) -> Packet:
+    """TX_FRAME request marker: ask firmware for a TX_ACK result."""
+    return Packet(MsgType.TX_FRAME, seq, flags=HDR_FLAG_ACK_REQ)
