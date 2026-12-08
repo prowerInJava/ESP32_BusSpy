@@ -102,6 +102,10 @@ static uint32_t s_bus_probe_fail;
 #define BUS_PROBE_ID 0x7F0u
 #define BUS_PROBE_PERIOD_MS 2000
 #define BUS_PROBE_FAIL_LIMIT 3
+/* After the controller has been error-passive/bus-off for too long it can
+ * stop transmitting probes; reset it so the bus is re-checked when a peer
+ * appears, instead of requiring a host-initiated RESET. */
+#define BUS_PROBE_RECOVER_LIMIT 8
 static uint8_t s_rx_buf[BSTP_BUF_SIZE];
 static size_t s_rx_len;
 static uint32_t s_rx_frames;
@@ -575,8 +579,19 @@ static void bus_health_task(void *arg)
             if (err == ESP_OK) {
                 s_bus_probe_fail = 0;
                 s_bus_fault = false;
-            } else if (++s_bus_probe_fail >= BUS_PROBE_FAIL_LIMIT) {
-                s_bus_fault = true;
+            } else {
+                s_bus_probe_fail++;
+                if (s_bus_probe_fail >= BUS_PROBE_FAIL_LIMIT) {
+                    s_bus_fault = true;
+                }
+                if (s_bus_probe_fail >= BUS_PROBE_RECOVER_LIMIT) {
+                    ESP_LOGW(TAG,
+                             "Bus probes failing; resetting CAN controller");
+                    if (mcp2518fd_reset() == ESP_OK) {
+                        s_bus_probe_fail = 0;
+                        s_bus_fault = false;
+                    }
+                }
             }
         }
         vTaskDelay(pdMS_TO_TICKS(BUS_PROBE_PERIOD_MS));
@@ -687,15 +702,25 @@ static void send_stat(uint16_t seq)
     uint32_t trec = mcp2518fd_debug_trec();
     const uint8_t tec = (uint8_t)((trec >> 8) & 0xFF);
     const uint8_t rec = (uint8_t)(trec & 0xFF);
+    const bool controller_fault =
+        (trec & ((1u << 21) | (1u << 20) | (1u << 19))) != 0;
     uint8_t err = 0;
-    if (trec & (1u << 21)) err = 3;       /* TXBO */
-    else if (trec & (1u << 20)) err = 2;  /* TXBP */
-    else if (trec & (1u << 19)) err = 2;  /* RXBP */
-    else if (tec > 96 || rec > 96) err = 2;
-    else if (tec > 0 || rec > 0) err = 1;
-    if (!mcp2518fd_is_ready()) err = 4;   /* SPI/controller lost */
-    else if (mcp2518fd_is_offline()) err = 3;  /* host-requested offline */
-    else if (s_bus_fault) err = 5;        /* probe saw no ACK */
+    if (!mcp2518fd_is_ready()) {
+        err = 4;                                  /* SPI/controller lost */
+    } else if (mcp2518fd_is_offline()) {
+        err = 3;                                  /* host-requested offline */
+    } else if (s_bus_fault ||
+               (controller_fault && s_rx_frames == 0)) {
+        err = 5;                                  /* NO ACK: no peer seen */
+    } else if (trec & (1u << 21)) {
+        err = 3;                                  /* TXBO */
+    } else if (trec & ((1u << 20) | (1u << 19))) {
+        err = 2;                                  /* TXBP/RXBP */
+    } else if (tec > 96 || rec > 96) {
+        err = 2;
+    } else if (tec > 0 || rec > 0) {
+        err = 1;
+    }
 
     uint8_t payload[43] = {0};
     uint32_t cyc_active = 0;
@@ -866,7 +891,7 @@ static void text_command(const char *line)
         clock_sync_get_status(&sync);
         const char *state = !mcp2518fd_is_ready() ? "BUS FAIL" :
                             (mcp2518fd_is_offline() ? "OFFLINE" :
-                             (bstp_link_bus_fault() ? "BUS FAULT" : "READY"));
+                             (bstp_link_bus_fault() ? "NO ACK" : "READY"));
         length = snprintf(reply, sizeof(reply),
             "BusSpy %s\r\n"
             "state=%s  host=%s\r\n"

@@ -131,12 +131,21 @@ static void status_task(void *arg)
         const uint32_t trec = ready ? mcp2518fd_debug_trec() : 0;
         const bool controller_fault =
             (trec & ((1u << 21) | (1u << 20) | (1u << 19))) != 0;
-        const bool bus_fault = bstp_link_bus_fault() || controller_fault;
-        rgb_status_set_mcp_state(ready, bus_fault);
+        /* 探测器结果比错误计数器更能说明对端是否存在：没对端 ACK 时，
+         * 自己的探测帧就会把 TEC 推成 error-passive/bus-off，看起来像
+         * 总线故障。从未收到过任何帧时统一报 NO ACK；只有确实见过对端
+         * 报文、控制器又报错时才报真正的 BUS FAULT。 */
+        const bool probe_fault = bstp_link_bus_fault();
+        const bool peer_seen = rx > 0;
+        const bool no_ack = probe_fault || (controller_fault && !peer_seen);
+        const bool bus_fault = controller_fault && !no_ack;
+        rgb_status_set_bus_state(ready, bus_fault, no_ack);
         const char *state = !ready ? "BUS FAIL" :
                             (mcp2518fd_is_offline() ? "OFFLINE" :
-                             (bus_fault ? "BUS FAULT" : "READY"));
-        const char *detail = (!ready || bus_fault) ? "CHECK 5V" : "500K-2M";
+                             (bus_fault ? "BUS FAULT" :
+                              (no_ack ? "NO ACK" : "READY")));
+        const char *detail = (!ready || bus_fault) ? "NOT READY"
+                                                   : "500K-2M";
         uint8_t mode = MCP_TDC_OFF;
         int8_t offset = 0;
         mcp2518fd_get_tdc(&mode, &offset);
@@ -391,10 +400,11 @@ void app_main(void)
             }
             ESP_LOGI(TAG,
                      "Entering deep sleep (MCP 5V absent; setup AP idle)");
+            rgb_status_sleep();
             esp_deep_sleep_start();
         }
         boot_step("MCP2518",
-                  init_err == ESP_OK ? "CHECK 5V" : "RETRY");
+                  init_err == ESP_OK ? "NOT READY" : "RETRY");
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 

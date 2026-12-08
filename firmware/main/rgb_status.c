@@ -30,6 +30,7 @@ typedef struct {
     uint32_t interval_ms;
     bool ready;
     bool fault;
+    bool no_ack;
     int64_t last_rx_us;
     int64_t last_tx_us;
 } rgb_state_t;
@@ -38,6 +39,7 @@ static const char *TAG = "rgb_status";
 static led_strip_handle_t s_led_strip;
 static TaskHandle_t s_led_task;
 static bool s_led_ready;
+static volatile bool s_sleeping;
 static portMUX_TYPE s_state_lock = portMUX_INITIALIZER_UNLOCKED;
 static rgb_state_t s_state = {
     .enabled = true,
@@ -114,9 +116,14 @@ static rgb_color_t current_color(const rgb_state_t *state, int64_t now_us)
         .green = (uint8_t)(level / 4),
         .blue = 0,
     };
+    /* 总线探针连续无 ACK（单节点/对端未启动）用洋红色区分于真正的故障红。 */
+    const rgb_color_t no_ack = {.red = level, .green = 0, .blue = level};
 
     if (state->fault || !state->ready) {
         return (rgb_color_t){.red = level, .green = 0, .blue = 0};
+    }
+    if (state->no_ack) {
+        return no_ack;
     }
 
     const int64_t interval_us = (int64_t)state->interval_ms * 1000;
@@ -184,6 +191,9 @@ static void rgb_status_task(void *arg)
     (void)arg;
     rgb_color_t last_color = {.red = 0xFF, .green = 0xFF, .blue = 0xFF};
     while (true) {
+        if (s_sleeping) {
+            vTaskSuspend(NULL);
+        }
         rgb_state_t state;
         snapshot_state(&state);
         const rgb_color_t color = current_color(&state, esp_timer_get_time());
@@ -311,11 +321,31 @@ void rgb_status_get_config(bool *enabled, uint8_t *brightness,
     }
 }
 
+void rgb_status_sleep(void)
+{
+    /* WS2812 latches its last color and keeps glowing in deep sleep.
+     * Stop the painter task, let an in-flight refresh finish, then zero it. */
+    s_sleeping = true;
+    if (s_led_task != NULL) {
+        xTaskNotifyGive(s_led_task);
+    }
+    vTaskDelay(pdMS_TO_TICKS(30));
+    if (s_led_ready) {
+        (void)apply_color((rgb_color_t){0});
+    }
+}
+
 void rgb_status_set_mcp_state(bool ready, bool fault)
+{
+    rgb_status_set_bus_state(ready, fault, false);
+}
+
+void rgb_status_set_bus_state(bool ready, bool fault, bool no_ack)
 {
     portENTER_CRITICAL(&s_state_lock);
     s_state.ready = ready;
     s_state.fault = fault || !ready;
+    s_state.no_ack = no_ack && !s_state.fault;
     portEXIT_CRITICAL(&s_state_lock);
     if (s_led_task != NULL) {
         xTaskNotifyGive(s_led_task);
