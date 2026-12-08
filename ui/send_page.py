@@ -150,6 +150,12 @@ class SendPage(tb.Frame):
         tb.Checkbutton(row, text="FD", variable=self.fd_var).pack(side=LEFT, padx=4)
         self.brs_var = tk.BooleanVar(value=True)
         tb.Checkbutton(row, text="BRS", variable=self.brs_var).pack(side=LEFT, padx=4)
+        self.sync_var = tk.BooleanVar(value=False)
+        tb.Checkbutton(row, text="同步", variable=self.sync_var,
+                       bootstyle="round-toggle").pack(side=LEFT, padx=4)
+        self.nocomp_var = tk.BooleanVar(value=False)
+        tb.Checkbutton(row, text="无补偿", variable=self.nocomp_var,
+                       bootstyle="round-toggle").pack(side=LEFT, padx=4)
 
         tb.Label(row, text="周期ms").pack(side=LEFT, padx=(12, 0))
         self.period_var = tk.StringVar(value="0")
@@ -513,7 +519,7 @@ class SendPage(tb.Frame):
         if config:
             frame = replace(frame, data=config.apply(frame.data))
             self.data_var.set(" ".join(f"{byte:02X}" for byte in frame.data))
-        self.owner.device.send_frame(frame)
+        self.owner.device.send_frame(frame, sync=bool(self.sync_var.get()))
 
     def _send_selected(self):
         if not self.owner.require_device():
@@ -545,8 +551,9 @@ class SendPage(tb.Frame):
         if self.owner.e2e_configs.get(entry.message_name):
             self._start_e2e(iid)
             return
-        slot = self.owner.device.add_cyc(entry.frame,
-                                         int(entry.period_ms * 1000))
+        slot = self.owner.device.add_cyc(
+            entry.frame, int(entry.period_ms * 1000),
+            no_compensation=bool(self.nocomp_var.get()))
         entry.slot_id = slot
         self._refresh_row(iid)
         self._apply_filter()

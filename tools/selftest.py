@@ -248,10 +248,13 @@ def test_filter_and_ctrl():
     print("filter / ctrl packets")
     packet = bstp.filter_packet(0x123, Chn.CANFD, 1)
     check("filter msg_type", packet.msg_type == MsgType.FILTER_SET)
-    check("filter payload is 8 bytes", len(packet.payload) == 8,
+    check("filter payload is 16 bytes", len(packet.payload) == 16,
           str(len(packet.payload)))
-    can_id, chn, action, _, _ = struct.unpack("<IBBBB", packet.payload)
-    check("filter fields", can_id == 0x123 and chn == Chn.CANFD and action == 1)
+    action, target, count, _ = struct.unpack_from("<BBBB", packet.payload, 0)
+    can_id, mask, _flags = struct.unpack_from("<IIB3x", packet.payload, 4)
+    check("filter fields", can_id == 0x123 and action == 1 and count == 1 and
+          target == bstp.FilterTarget.HARDWARE, (can_id, action, count))
+    check("filter exact mask", mask == 0x1FFFFFFF, hex(mask))
 
     packet = bstp.ctrl_packet(bstp.Ctrl.BUS_ON)
     check("ctrl msg_type", packet.msg_type == MsgType.CTRL)
@@ -536,6 +539,101 @@ def test_project():
           and again.name == entry.name)
 
 
+def test_protocol_extensions():
+    print("v0.3 protocol extensions")
+    info = bstp.CfgInfo(
+        capabilities=0x3FFF, ctrl_type=bstp.CtrlType.NON_ISO_FD,
+        ctrl_mode=bstp.CtrlMode.LISTEN_ONLY, timing_mode=1,
+        sample_point=75, tdc_mode=bstp.TdcMode.MANUAL, tdc_offset=-3,
+        filter_count=4, opt_flags=0x01, arb_kbps=500, data_kbps=2000,
+        arb_nbcfg=0x003E0F0E, data_nbcfg=0x000E0404)
+    back = bstp.CfgInfo.decode(info.encode())
+    check("CFG_INFO size", len(info.encode()) == 32, len(info.encode()))
+    check("CFG_INFO type", back.ctrl_type == bstp.CtrlType.NON_ISO_FD)
+    check("CFG_INFO mode", back.ctrl_mode == bstp.CtrlMode.LISTEN_ONLY)
+    check("CFG_INFO tdc", back.tdc_offset == -3 and
+          back.tdc_mode == bstp.TdcMode.MANUAL)
+    check("CFG_INFO raw", back.arb_nbcfg == 0x003E0F0E and
+          back.timing_mode == 1)
+
+    config = bstp.CanFdConfig(
+        ctrl_type=bstp.CtrlType.CLASSIC, ctrl_mode=bstp.CtrlMode.LOOPBACK,
+        timing_mode=1, opt_flags=0, arb_nbcfg=1, data_nbcfg=2)
+    check("CFG_SET extended size", len(config.encode()) == 32,
+          len(config.encode()))
+
+    ack_payload = struct.pack(bstp.CFG_ACK_FMT, 0, 2, 4, 80, 500, 2000, -1)
+    ack_payload += struct.pack(bstp.CFG_ACK_EXT_FMT, 2, 1, 4, 0x01,
+                               0x003E0F0E, 0x000E0404)
+    ack = bstp.ConfigAck.decode(ack_payload)
+    check("CFG_ACK ext type", ack.ctrl_type == 2 and ack.ctrl_mode == 1)
+    check("CFG_ACK ext timing", ack.arb_nbcfg == 0x003E0F0E)
+
+    tx_ack = bstp.TxAck.decode(struct.pack("<BBHII", 3, 1, 0, 2, 1))
+    check("TX_ACK decode", tx_ack.count_ok == 3 and tx_ack.count_fail == 1)
+    check("TX_ACK partial", not tx_ack.ok and tx_ack.first_error == 2)
+
+    packet = bstp.filters_packet(
+        [bstp.FilterEntry(can_id=0x123, mask=0x7FF, extended=False)],
+        bstp.FilterAction.ADD, bstp.FilterTarget.HARDWARE, seq=9)
+    check("FILTER packet type", packet.msg_type == MsgType.FILTER_SET)
+    check("FILTER packet length", len(packet.payload) == 16,
+          len(packet.payload))
+
+    e2e_packet = bstp.e2e_packet([bstp.E2EEntry(
+        profile=11, data_id=0x123, counter_offset_bits=8,
+        crc_offset_bits=0, data_id_mode=3)], seq=10)
+    check("E2E packet length", len(e2e_packet.payload) == 20,
+          len(e2e_packet.payload))
+    check("E2E packet type", e2e_packet.msg_type == MsgType.E2E_SET)
+
+    stat = Stat(uptime_us=1, rx_frames=2, tx_frames=3, rx_drop=0, tx_fail=0,
+                cyc_slots_active=0, cyc_miss=0, jitter_p99_us=0,
+                bus_load_permille=10, err_state=0, tec=0, rec=0)
+    stat.peak_load_permille = 250
+    stat.rx_extended = 7
+    stat.rx_pending = True
+    stat_back = Stat.decode(stat.encode())
+    check("STAT ext size", len(stat.encode()) == 43 + 32,
+          len(stat.encode()))
+    check("STAT peak load", stat_back.peak_load_permille == 250)
+    check("STAT extended count", stat_back.rx_extended == 7)
+    check("STAT pending", stat_back.rx_pending is True)
+    check("STAT legacy decode", Stat.decode(stat.encode()[:43]).rx_frames == 2)
+
+    cyc = bstp.CycSlot(1, Frame(can_id=0x10, data=b"\x00"),
+                       period_us=1000,
+                       mode_flags=bstp.CYC_FLAG_NO_COMPENSATION,
+                       op=bstp.CycOp.PAUSE)
+    period, _slot, _e2e, _precise, mode, op = struct.unpack_from(
+        bstp.CYC_FMT, cyc.encode(), 0)
+    check("CYC no-comp", mode == bstp.CYC_FLAG_NO_COMPENSATION)
+    check("CYC pause op", op == bstp.CycOp.PAUSE)
+
+
+def test_e2e_standard():
+    print("E2E standard profiles")
+    from BusSpyTool.core.e2e import E2EConfig, E2EGroup
+
+    group = E2EGroup("Guard", "11", data_id=0x0123, data_id_mode=3)
+    data = bytearray(8)
+    counter = group.apply(data, 0)
+    check("P11 first counter 0", bytes(data).hex() == "2a10000000000000",
+          bytes(data).hex())
+    check("P11 next counter 1", counter == 1)
+    ok, rx_counter = group.check(bytes(data))
+    check("P11 check", ok and rx_counter == 0)
+    group.apply(data, 1)
+    check("P11 second", bytes(data).hex() == "7711000000000000",
+          bytes(data).hex())
+
+    config = E2EConfig("Msg", [E2EGroup("Guard", "11", data_id=0x0123,
+                                        data_id_mode=3)])
+    protected = config.apply(bytes(8))
+    results = config.check_continuity(protected)
+    check("E2E continuity", results[0][1] and results[0][3], results)
+
+
 def main():
     print("=" * 56)
     print("BusSpyTool core selftest")
@@ -544,7 +642,8 @@ def main():
                  test_cyc, test_serial_resync, test_filter_and_ctrl,
                  test_device_seq_and_ctrl, test_boundaries_and_channel_db,
                  test_arxml_network, test_native_dbc, test_native_arxml,
-                 test_e2e, test_project, test_mock_device):
+                 test_e2e, test_e2e_standard, test_protocol_extensions,
+                 test_project, test_mock_device):
         test()
     print("=" * 56)
     if _failures:

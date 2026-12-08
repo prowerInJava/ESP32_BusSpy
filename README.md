@@ -27,8 +27,9 @@ ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / 
 | 上位机（GUI + CLI） | ✅ 可用，Windows / Linux 双平台实测通过 |
 | BSTP 协议 / 传输层 / 数据库 | ✅ 可用，自测全绿 |
 | 模拟设备 | ✅ 可用，**无硬件也能完整演示** |
-| 信号收发 / E2E | ✅ 发送页支持按 DBC/ARXML 报文编辑信号、编码为原始帧；E2E 从 ARXML `END-TO-END-PROTECTION-SET` 自动解析，G 组可直接生效，G/P1/P4/P11 CRC、TX Protect/RX Check 已接入；RX Check 目前只校验 CRC，counter 连续性未实现；旧 `.py` 生成类仅作兼容导入 |
-| ESP32 固件 | 🧪 产品固件 `firmware/`：MCP2518FD 500k/2M FD、BSTP over UART0/原生 USB CDC、TDC 配置与扫参、固件本地周期发送、64 位硬件 RX 时间戳、BUS OFF/复位、p99 抖动、估算总线负载、MCP 掉电检测/Host Down 停止周期发送已实现；RX 批量打包、通道数据库和协议边界校验已实现。`demo/` 保留 OLED / Wi-Fi / BLE 验证固件 |
+| 信号收发 / E2E | ✅ 发送页支持按 DBC/ARXML 报文编辑信号、编码为原始帧；E2E 从 ARXML `END-TO-END-PROTECTION-SET` 自动解析，旧式 G 与标准 Profile 1/2/4/5/6/7/11/22 的 TX Protect/RX Check 已接入，含 `Fault=crc/counter` 注入、counter 连续性检查与参考向量；固件周期槽支持 P01/P11 pre-TX。详见 [`docs/E2E_PROFILES.md`](docs/E2E_PROFILES.md) |
+| ESP32 固件 | 🧪 产品固件 `firmware/`：MCP2518FD 500k/2M FD、BSTP over UART0/原生 USB CDC、控制器类型（Classic/ISO/non-ISO）、模式（Normal/Listen-only/Loopback）、原始位时序、硬件/软件过滤、同步发送 TX_ACK、周期暂停/恢复/无补偿、分类型统计与配置读回已实现；TDC、64 位 RX 时间戳、BUS OFF/复位、Wi-Fi 配网、OLED headless 运行保持。`demo/` 保留 OLED / Wi-Fi / BLE 验证固件 |
+| P1–P4 对齐同星 | ✅ 单通道能力、配置读回、周期语义、E2E 已收尾；剩余为第二路 CAN-FD/经典 CAN 通道与无线 UDP/TCP 数据通道，见 [`docs/TOSUN_PARITY.md`](docs/TOSUN_PARITY.md) |
 | 构建/烧录环境 | Linux 工作站见 [`docs/LINUX_WORKSTATION.md`](docs/LINUX_WORKSTATION.md)；macOS 使用 [`docs/MACOS_BUILD_FLASH.md`](docs/MACOS_BUILD_FLASH.md)，支持 ESP-IDF v6.1.1 |
 | 能力基线（对齐同星 CAN-FD） | 📋 [`docs/TOSUN_PARITY.md`](docs/TOSUN_PARITY.md)，含 IniMap 反编译结论与分阶段验收 |
 | P0 测试计划（单路 CAN-FD） | 📋 [`docs/P0_TEST_PLAN.md`](docs/P0_TEST_PLAN.md)，内部回环 / ZQWL 对端 / 5–8 Mbps 分级；对端工具 `tools/zqwl_peer.py` |

@@ -384,3 +384,71 @@ I (2686) busspy: OLED status: BusSpy | READY | 500K-2M | TDC OFF
 - Wi-Fi 与 CAN 共存问题已定位为 AP beacon/发射功率耦合，2 dBm + 1 s beacon 下连续 300 帧零误码；
 - DB9 接线已按实测纠正为 USBCANFD 7/2 ↔ MCP 8/4（交叉）；
 - 剩余待办：实现 BSTP over UDP/TCP 的无线数据通道，并在目标 CAN 负载下复测 Wi-Fi 共存；USBCANFD 偶发心跳洪流/不 ACK，需要物理拔插恢复，建议固件增加 SPI/控制器自动恢复策略。
+
+---
+
+## 8. 固件 0.3.0（P1–P4 收尾）验证
+
+固件版本升级到 **0.3.0**，新增：控制器类型/模式、原始位时序、硬件过滤、
+CFG_GET 读回、TX_ACK 同步发送、周期暂停/恢复/无补偿、分类型统计、
+固件 pre-TX E2E（P01/P11）。本节为当天硬件实测结果。
+
+### 8.1 配置与读回
+
+| 用例 | 结果 |
+|---|---|
+| 版本 | PASS，`firmware: 0.3.0` |
+| CFG_GET 能力位 | PASS，`0x3FFF` |
+| Classic / ISO FD / non-ISO FD | PASS，写入后 `CFG_INFO` 读回一致 |
+| Normal / Listen-only / Loopback | PASS，`CFG_INFO` 读回一致 |
+| 原始 NBTCFG/DBTCFG | PASS，`0x003E0F0E / 0x000E0404` 写入并读回，恢复速率模式正常 |
+| 硬件过滤 | PASS，设置 `0x123/0x7FF` 后对端发 `0x124` 收到 0 帧、发 `0x123` 收到 20 帧 |
+| 软件过滤 | PASS，`0x124` 全部计入 filtered，监听回调 0 帧 |
+| 配置持久化 | PASS，NVS 保存类型/模式/速率/原始寄存器 |
+
+### 8.2 发送与周期
+
+| 用例 | 结果 |
+|---|---|
+| 同步发送 TX_ACK | PASS，`TX_FRAME(ACK_REQ)` 返回成功；`BUS_OFF` 时返回失败 |
+| Classic 拒绝 FD 帧 | PASS，FD 发送失败，经典帧成功 |
+| 周期暂停/恢复 | PASS，STAT `cyc_slots_active` 1→0→1，恢复后继续发送 |
+| 无补偿周期 | PASS，`mode_flags=no_compensation` 槽正常运行，`cyc_miss=0` |
+| 10 ms 精确周期（经典帧，12 s） | PASS，p99 **32–100 µs**，`cyc_miss=0` |
+| 10 ms 精确周期（FD 帧） | p99 在 33–668 µs 波动；同期 `tx_fail` 25/1600 ≈ 1.6%，TEC 出现尖峰，失败来自 USBCANFD 对端 ACK 不稳定，不是调度误差 |
+| 抖动修复 | 修复 `pdMS_TO_TICKS` 误把微秒当毫秒导致的 2 s 级睡眠；修复后 10 ms 槽稳定 100 fps |
+
+### 8.3 E2E
+
+```bash
+python3 -m BusSpyTool.tools.e2e_vectors
+# RESULT all E2E profile vectors passed
+```
+
+- CRC8/SAE-J1850、CRC8/H2F、CRC16/CCITT、CRC32/AUTOSAR、CRC64/XZ
+  参考值全部匹配；
+- P01 BOTH/ALT/LOW/NIBBLE、P11 BOTH/NIBBLE、P02/P22、P04/P05/P06/P07
+  逐字节向量全部匹配；
+- `Fault=crc` / `Fault=counter`、counter 连续性（重复/递增/跳变）用例通过；
+- ARXML 当前通道 33 组 E2E（全部为旧式 G）protect/check 无失败；
+- 固件 pre-TX（P11 NIBBLE）实测回显：
+  `2a10000000000000`、`7711000000000000`、`9012000000000000`、`cd13000000000000`，
+  与上位机参考实现逐字节一致，counter 连续。
+
+### 8.4 剩余问题
+
+- USBCANFD 对端仍偶发不 ACK（约 1–2%），导致 `tx_fail` 与 FD 抖动尖峰；
+  第二块 BusSpy 对端上线后需复测 P3 的 p99 判据；
+- 固件 pre-TX 仅覆盖 P01/P11；G/P02/P22 仍由上位机计算；
+- 第二路 CAN-FD / 经典 CAN 通道与 BSTP over UDP/TCP 无线数据通道尚未实现。
+
+### 8.5 新 SDB 资产实测（D:\SDB）
+
+| 资产 | 规模 | 结果 |
+|---|---|---|
+| `ZSDB126101_Superset_BodyCAN_260603_V1.dbc` | 539 报文 / 8,331 信号 | native/cantools decode+encode 各 14,340 次，0 mismatch |
+| `SDB326300_ADCU11_AR-4.2.2_260812_...arxml`（E40 26R3） | 88 报文 / 34 条 E2E（113 组） | 30 条报文 protect/check 全部通过（旧式 G） |
+| `SDB2243904_ADCU11_AR-4.2.2_260916_UnFlattened.arxml`（Lotus） | 828 报文 / 11 通道 / 80 节点；当前通道 49 报文 / 26 条 E2E（34 组） | 26 条报文 protect/check 全部通过（旧式 G） |
+
+结论：新批次 SDB 的 DBC/ARXML 解析规模、重复掩码告警、E2E 映射和
+编码/解码差分均正常，没有发现回归。

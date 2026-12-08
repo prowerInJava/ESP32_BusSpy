@@ -1,7 +1,9 @@
-"""CAN-FD timing / TDC configuration dialog.
+"""CAN-FD timing / controller configuration dialog.
 
-Default is TDC Off. The dialog can set arbitration/data bitrate and sample
-point; the firmware computes MCP2518FD timing and stores it in NVS.
+Sets arbitration/data bitrate (or raw NBTCFG/DBTCFG registers), sample point,
+controller type (Classic / ISO FD / non-ISO FD), operating mode, TDC and the
+TX-echo / auto-statistics options. The firmware stores timing in NVS and
+returns the applied values in CFG_ACK; CFG_GET reads everything back.
 """
 from __future__ import annotations
 
@@ -22,9 +24,9 @@ class CanFdConfigDialog(tb.Toplevel):
         super().__init__(master)
         self.owner = owner
         self.device = owner.device
-        self.title("CAN-FD / TDC 配置")
-        self.geometry(f"{ui_px(520, self)}x{ui_px(460, self)}")
-        self.minsize(ui_px(520, self), ui_px(440, self))
+        self.title("CAN-FD / 控制器配置")
+        self.geometry(f"{ui_px(600, self)}x{ui_px(700, self)}")
+        self.minsize(ui_px(600, self), ui_px(680, self))
         self.resizable(False, False)
         self.transient(master)
         apply_window_icon(self)
@@ -33,95 +35,174 @@ class CanFdConfigDialog(tb.Toplevel):
         body = tb.Frame(self, padding=16)
         body.pack(fill=BOTH, expand=YES)
 
-        tb.Label(body, text="CAN-FD 1  ·  Timing / TDC",
+        tb.Label(body, text="CAN-FD 1  ·  Timing / Controller",
                  font=("", 15, "bold")).pack(anchor=W)
-        tb.Label(body, text="设置仲裁/数据波特率和采样点；TDC 默认 Off",
-                 bootstyle="secondary").pack(anchor=W, pady=(2, 14))
+        tb.Label(body, text="P1–P4 对齐：类型 / 模式 / 位时序 / 原始寄存器 / 回读",
+                 bootstyle="secondary").pack(anchor=W, pady=(2, 12))
 
         timing = tb.Labelframe(body, text="波特率 / 采样点", padding=12)
-        timing.pack(fill="x", pady=(0, 10))
+        timing.pack(fill="x", pady=(0, 8))
         timing.columnconfigure(1, weight=1)
 
-        tb.Label(timing, text="仲裁 kbit/s").grid(row=0, column=0, sticky=W, pady=4)
+        tb.Label(timing, text="仲裁 kbit/s").grid(row=0, column=0, sticky=W, pady=3)
         self.arb_var = tk.StringVar(value="500")
         tb.Combobox(timing, textvariable=self.arb_var, width=16,
                     values=["125", "250", "500", "1000"]).grid(
-            row=0, column=1, sticky="ew", padx=(16, 0), pady=4)
+            row=0, column=1, sticky="ew", padx=(16, 0), pady=3)
 
-        tb.Label(timing, text="数据 kbit/s").grid(row=1, column=0, sticky=W, pady=4)
+        tb.Label(timing, text="数据 kbit/s").grid(row=1, column=0, sticky=W, pady=3)
         self.data_var = tk.StringVar(value="2000")
         tb.Combobox(timing, textvariable=self.data_var, width=16,
                     values=["500", "1000", "2000", "5000", "8000"]).grid(
-            row=1, column=1, sticky="ew", padx=(16, 0), pady=4)
+            row=1, column=1, sticky="ew", padx=(16, 0), pady=3)
 
-        tb.Label(timing, text="采样点 %").grid(row=2, column=0, sticky=W, pady=4)
+        tb.Label(timing, text="采样点 %").grid(row=2, column=0, sticky=W, pady=3)
         self.sample_var = tk.StringVar(value="80")
         tb.Spinbox(timing, from_=50, to=95, textvariable=self.sample_var,
                    width=16).grid(row=2, column=1, sticky="ew",
-                                 padx=(16, 0), pady=4)
+                                 padx=(16, 0), pady=3)
+
+        controller = tb.Labelframe(body, text="控制器", padding=12)
+        controller.pack(fill="x", pady=(0, 8))
+        controller.columnconfigure(1, weight=1)
+
+        tb.Label(controller, text="类型").grid(row=0, column=0, sticky=W, pady=3)
+        self.type_var = tk.StringVar(
+            value=bstp.CtrlType.NAMES[bstp.CtrlType.ISO_FD])
+        tb.Combobox(controller, textvariable=self.type_var, state="readonly",
+                    values=list(bstp.CtrlType.NAMES), width=24).grid(
+            row=0, column=1, sticky="ew", padx=(16, 0), pady=3)
+
+        tb.Label(controller, text="模式").grid(row=1, column=0, sticky=W, pady=3)
+        self.mode_var = tk.StringVar(
+            value=bstp.CtrlMode.NAMES[bstp.CtrlMode.NORMAL])
+        tb.Combobox(controller, textvariable=self.mode_var, state="readonly",
+                    values=list(bstp.CtrlMode.NAMES), width=24).grid(
+            row=1, column=1, sticky="ew", padx=(16, 0), pady=3)
+
+        self.echo_var = tk.BooleanVar(value=True)
+        tb.Checkbutton(controller, text="TX 回显（主机看到自己发出的帧）",
+                       variable=self.echo_var, bootstyle="round-toggle").grid(
+            row=2, column=0, columnspan=2, sticky=W, pady=(6, 0))
+        self.stats_var = tk.BooleanVar(value=True)
+        tb.Checkbutton(controller, text="自动总线统计（峰值负载 / 分类型计数）",
+                       variable=self.stats_var, bootstyle="round-toggle").grid(
+            row=3, column=0, columnspan=2, sticky=W, pady=(2, 0))
+
+        raw = tb.Labelframe(body, text="原始位时序（可选）", padding=12)
+        raw.pack(fill="x", pady=(0, 8))
+        raw.columnconfigure(1, weight=1)
+
+        self.raw_var = tk.BooleanVar(value=False)
+        tb.Checkbutton(raw, text="使用原始 NBTCFG / DBTCFG 寄存器",
+                       variable=self.raw_var, bootstyle="round-toggle",
+                       command=self._sync_state).grid(
+            row=0, column=0, columnspan=2, sticky=W, pady=(0, 4))
+
+        tb.Label(raw, text="NBTCFG").grid(row=1, column=0, sticky=W, pady=3)
+        self.nbcfg_var = tk.StringVar(value="0x003E0F0E")
+        self.nbcfg_entry = tb.Entry(raw, textvariable=self.nbcfg_var, width=18)
+        self.nbcfg_entry.grid(row=1, column=1, sticky="w", padx=(16, 0), pady=3)
+
+        tb.Label(raw, text="DBTCFG").grid(row=2, column=0, sticky=W, pady=3)
+        self.dbcfg_var = tk.StringVar(value="0x000E0404")
+        self.dbcfg_entry = tb.Entry(raw, textvariable=self.dbcfg_var, width=18)
+        self.dbcfg_entry.grid(row=2, column=1, sticky="w", padx=(16, 0), pady=3)
 
         form = tb.Labelframe(body, text="TDC", padding=12)
         form.pack(fill="x")
         form.columnconfigure(1, weight=1)
 
-        tb.Label(form, text="TDC 模式").grid(row=0, column=0, sticky=W, pady=5)
-        self.mode_var = tk.StringVar(value=bstp.TdcMode.name(bstp.TdcMode.OFF))
+        tb.Label(form, text="TDC 模式").grid(row=0, column=0, sticky=W, pady=4)
+        self.tdc_var = tk.StringVar(value=bstp.TdcMode.name(bstp.TdcMode.OFF))
         self.mode_combo = tb.Combobox(
-            form, textvariable=self.mode_var, state="readonly",
+            form, textvariable=self.tdc_var, state="readonly",
             values=[bstp.TdcMode.name(i) for i in range(3)], width=16)
-        self.mode_combo.grid(row=0, column=1, sticky="ew", padx=(16, 0), pady=5)
+        self.mode_combo.grid(row=0, column=1, sticky="ew", padx=(16, 0), pady=4)
         self.mode_combo.bind("<<ComboboxSelected>>", lambda _e: self._sync_state())
 
-        tb.Label(form, text="TDCO 偏移").grid(row=1, column=0, sticky=W, pady=5)
+        tb.Label(form, text="TDCO 偏移").grid(row=1, column=0, sticky=W, pady=4)
         self.offset_var = tk.IntVar(value=0)
         self.offset_spin = tb.Spinbox(
             form, from_=-64, to=63, textvariable=self.offset_var, width=16)
-        self.offset_spin.grid(row=1, column=1, sticky="ew", padx=(16, 0), pady=5)
+        self.offset_spin.grid(row=1, column=1, sticky="ew", padx=(16, 0), pady=4)
 
         self.hint = tb.Label(
-            body, text="默认 Off。选择模式不会立即生效，必须点「应用并下发」。",
-            bootstyle="secondary", wraplength=440, justify=LEFT)
-        self.hint.pack(anchor=W, pady=(10, 6))
+            body, text="波特率模式由固件计算寄存器；勾选原始时序后直接写 NBTCFG/DBTCFG。",
+            bootstyle="secondary", wraplength=540, justify=LEFT)
+        self.hint.pack(anchor=W, pady=(10, 4))
 
-        self.status = tb.Label(body, text="", bootstyle="info", wraplength=440,
+        self.status = tb.Label(body, text="", bootstyle="info", wraplength=540,
                                justify=LEFT, anchor=W)
-        self.status.pack(fill="x", pady=(0, 12))
+        self.status.pack(fill="x", pady=(0, 10))
 
         buttons = tb.Frame(body)
-        buttons.pack(anchor=W, pady=(10, 0))
+        buttons.pack(anchor=W, pady=(6, 0))
         self.apply_btn = tb.Button(buttons, text="应用并下发", bootstyle="success",
-                                   width=14, command=self._apply)
+                                   width=13, command=self._apply)
         self.apply_btn.pack(side=LEFT, padx=(0, 8))
-        self.cal_btn = tb.Button(buttons, text="测建议值", bootstyle="info-outline",
-                                 width=12, command=self._calibrate)
+        self.read_btn = tb.Button(buttons, text="从设备读回", bootstyle="info-outline",
+                                  width=13, command=self._read)
+        self.read_btn.pack(side=LEFT, padx=(0, 8))
+        self.cal_btn = tb.Button(buttons, text="测建议值", bootstyle="secondary-outline",
+                                 width=11, command=self._calibrate)
         self.cal_btn.pack(side=LEFT)
         self.bind("<Control-Return>", lambda _e: self._apply())
         self.lift()
         self._sync_state()
 
     def _sync_state(self) -> None:
-        manual = self.mode_var.get() == bstp.TdcMode.name(bstp.TdcMode.MANUAL)
+        manual = self.tdc_var.get() == bstp.TdcMode.name(bstp.TdcMode.MANUAL)
         self.offset_spin.configure(state="normal" if manual else "disabled")
+        raw = bool(self.raw_var.get())
+        state = "normal" if raw else "disabled"
+        self.nbcfg_entry.configure(state=state)
+        self.dbcfg_entry.configure(state=state)
 
-    def _config(self) -> bstp.CanFdConfig:
-        mode = [bstp.TdcMode.OFF, bstp.TdcMode.AUTO,
-                bstp.TdcMode.MANUAL][self.mode_combo.current()]
+    @staticmethod
+    def _hex_value(text: str) -> int:
+        value = int(text.strip(), 0)
+        if not 0 <= value <= 0xFFFFFFFF:
+            raise ValueError(value)
+        return value
+
+    def _config(self) -> Optional[bstp.CanFdConfig]:
+        type_index = list(bstp.CtrlType.NAMES).index(self.type_var.get())
+        mode_index = list(bstp.CtrlMode.NAMES).index(self.mode_var.get())
+        tdc_mode = [bstp.TdcMode.OFF, bstp.TdcMode.AUTO,
+                    bstp.TdcMode.MANUAL][self.mode_combo.current()]
         try:
             arb = int(self.arb_var.get())
             data = int(self.data_var.get())
             sample = int(self.sample_var.get())
         except ValueError:
             arb, data, sample = 500, 2000, 80
-        return bstp.CanFdConfig(tdc_mode=mode,
-                                tdc_offset=int(self.offset_var.get()),
-                                arb_kbps=arb, data_kbps=data,
-                                sample_point=sample)
+        raw = bool(self.raw_var.get())
+        nbcfg = dbcfg = 0
+        if raw:
+            try:
+                nbcfg = self._hex_value(self.nbcfg_var.get())
+                dbcfg = self._hex_value(self.dbcfg_var.get())
+            except ValueError:
+                Messagebox.show_warning("原始寄存器必须是 0..0xFFFFFFFF 的整数",
+                                        "参数错误", parent=self)
+                return None
+        return bstp.CanFdConfig(
+            tdc_mode=tdc_mode, tdc_offset=int(self.offset_var.get()),
+            arb_kbps=arb, data_kbps=data, sample_point=sample,
+            ctrl_type=type_index, ctrl_mode=mode_index,
+            timing_mode=1 if raw else 0,
+            opt_flags=(0x01 if self.echo_var.get() else 0) |
+                      (0x02 if self.stats_var.get() else 0),
+            arb_nbcfg=nbcfg, data_nbcfg=dbcfg)
 
     def _apply(self) -> None:
         if self.device is None:
             Messagebox.show_warning("请先连接设备", "未连接", parent=self)
             return
         config = self._config()
+        if config is None:
+            return
         ack = self.device.set_canfd_config(config, timeout=3.0)
         if ack is None:
             self.status.configure(text="下发超时：设备未响应 CFG_ACK",
@@ -132,15 +213,59 @@ class CanFdConfigDialog(tb.Toplevel):
                 text=f"设备拒绝配置 status={ack.status}；检查波特率/采样点组合",
                 bootstyle="danger")
             return
+        self._show_ack(ack)
+
+    def _show_ack(self, ack: bstp.ConfigAck) -> None:
         self.offset_var.set(ack.tdc_offset)
         self.arb_var.set(str(ack.arb_kbps))
         self.data_var.set(str(ack.data_kbps))
         self.sample_var.set(str(ack.sample_point))
+        self.type_var.set(bstp.CtrlType.NAMES[ack.ctrl_type]
+                          if 0 <= ack.ctrl_type < len(bstp.CtrlType.NAMES)
+                          else bstp.CtrlType.NAMES[bstp.CtrlType.ISO_FD])
+        self.mode_var.set(bstp.CtrlMode.NAMES[ack.ctrl_mode]
+                          if 0 <= ack.ctrl_mode < len(bstp.CtrlMode.NAMES)
+                          else bstp.CtrlMode.NAMES[bstp.CtrlMode.NORMAL])
+        self.echo_var.set(bool(ack.opt_flags & 0x01))
+        self.stats_var.set(bool(ack.opt_flags & 0x02))
+        self.tdc_var.set(ack.tdc_name)
+        self._sync_state()
         self.status.configure(
             text=f"已应用：{ack.arb_kbps}k/{ack.data_kbps}k，"
-                 f"SP={ack.sample_point}%，TDC={ack.tdc_name}，"
-                 f"TDCO={ack.tdc_offset}",
+                 f"SP={ack.sample_point}%，{ack.type_name} / {ack.mode_name}，"
+                 f"TDC={ack.tdc_name}，TDCO={ack.tdc_offset}，"
+                 f"过滤器 {ack.filter_count} 个",
             bootstyle="success")
+
+    def _read(self) -> None:
+        if self.device is None:
+            Messagebox.show_warning("请先连接设备", "未连接", parent=self)
+            return
+        info = self.device.get_config(timeout=2.0)
+        if info is None:
+            self.status.configure(text="读回超时：设备不支持 CFG_GET 或链路丢失",
+                                  bootstyle="danger")
+            return
+        self.arb_var.set(str(info.arb_kbps))
+        self.data_var.set(str(info.data_kbps))
+        self.sample_var.set(str(info.sample_point))
+        self.type_var.set(info.type_name if info.type_name in bstp.CtrlType.NAMES
+                          else bstp.CtrlType.NAMES[bstp.CtrlType.ISO_FD])
+        self.mode_var.set(info.mode_name if info.mode_name in bstp.CtrlMode.NAMES
+                          else bstp.CtrlMode.NAMES[bstp.CtrlMode.NORMAL])
+        self.tdc_var.set(bstp.TdcMode.name(info.tdc_mode))
+        self.offset_var.set(info.tdc_offset)
+        self.echo_var.set(bool(info.opt_flags & 0x01))
+        self.stats_var.set(bool(info.opt_flags & 0x02))
+        self.raw_var.set(bool(info.timing_mode))
+        self.nbcfg_var.set(f"0x{info.arb_nbcfg:08X}")
+        self.dbcfg_var.set(f"0x{info.data_nbcfg:08X}")
+        self._sync_state()
+        self.status.configure(
+            text=f"已读回：{info.type_name} / {info.mode_name}，"
+                 f"TDC={bstp.TdcMode.name(info.tdc_mode)}，"
+                 f"过滤器 {info.filter_count} 个，能力 0x{info.capabilities:04X}",
+            bootstyle="info")
 
     def _calibrate(self) -> None:
         if self.device is None:
@@ -148,11 +273,13 @@ class CanFdConfigDialog(tb.Toplevel):
             return
         if self._calibrating:
             return
+        config = self._config()
+        if config is None:
+            return
         self._calibrating = True
         self.cal_btn.configure(state="disabled", text="校准中…")
         self.status.configure(text="正在扫 TDCO，需要总线对端 ACK，约几秒…",
                               bootstyle="warning")
-        config = self._config()
         device = self.device
 
         def worker():
@@ -173,7 +300,7 @@ class CanFdConfigDialog(tb.Toplevel):
                 text="校准失败：没有找到零错误的 TDCO；检查对端 ACK/终端/线束",
                 bootstyle="danger")
             return
-        self.mode_var.set(bstp.TdcMode.name(bstp.TdcMode.MANUAL))
+        self.tdc_var.set(bstp.TdcMode.name(bstp.TdcMode.MANUAL))
         self.offset_var.set(ack.recommended)
         self._sync_state()
         self.status.configure(

@@ -76,39 +76,39 @@
 | # | TOSUN 能力 | 证据 | ESP32/BSTP 现状 | 目标 |
 |---|---|---|---|---|
 | B1 | 按波特率配置 CAN | `tscan_config_can_by_baudrate` | 🟡 `CFG_SET` 已接受 10–1000k 仲裁/50–8000k 数据并写入 NVS；经典 CAN 通道仍待接 | P2 |
-| B2 | **按原始寄存器配置 CAN** | `tscan_config_can_by_raw_parameters` | ❌ | `CFG_SET` 增加 raw timing |
+| B2 | **按原始寄存器配置 CAN** | `tscan_config_can_by_raw_parameters` | ✅ `CFG_SET timing_mode=1` 直接写 NBTCFG/DBTCFG | P2 |
 | B3 | 按波特率配置 CAN-FD | `tscan_config_canfd_by_baudrate` | ✅ 已支持仲裁/数据速率、采样点和 NVS 持久化；8 Mbps 组合已做 ACK 验证 | P2 |
-| B4 | **CAN-FD 原始寄存器配置** | `tscan_configure_canfd_regs` | ❌ | BRP/TSEG1/TSEG2/SJW + 数据段 + TDC |
-| B5 | 控制器类型：Classic / ISO FD / non-ISO FD | `TLIBCANFDControllerType` | ❌ | MCP2518FD `CiCON.ISOCRCEN` 等 |
-| B6 | 控制器模式：Normal / ACK-off / Restricted | `TLIBCANFDControllerMode` | ❌ | `CiCON.REQOP` Listen-Only/Restricted |
-| B7 | 120 Ω 终端使能/禁用 | `A120` 枚举；IniMap 调用固定传 1 | ❌ | 产品预留 I2C 扩展器/继电器；先做能力位 |
-| B8 | 位时序表运行时可切换并持久化 | 无（IniMap 写死） | 🟡 `CFG_SET` + NVS 已实现；raw timing 寄存器尚未开放 | NVS + `CFG_SET` |
-| B9 | 总线统计自动计算开关 | `tscan_set_auto_calc_bus_statistics` | 🟡 固件固定统计 | `CFG_SET` 开关 |
+| B4 | **CAN-FD 原始寄存器配置** | `tscan_configure_canfd_regs` | ✅ `CFG_SET` 原始 NBTCFG/DBTCFG，TDC 独立 | P2 |
+| B5 | 控制器类型：Classic / ISO FD / non-ISO FD | `TLIBCANFDControllerType` | ✅ `CFG_SET.ctrl_type`，读写回 `CFG_INFO` | P2 |
+| B6 | 控制器模式：Normal / ACK-off / Restricted | `TLIBCANFDControllerMode` | ✅ Normal / Listen-Only(ACK off) / Loopback | P2 |
+| B7 | 120 Ω 终端使能/禁用 | `A120` 枚举；IniMap 调用固定传 1 | 🟡 无硬件控制，`CFG_INFO` 不宣称该能力 | 产品端预留继电器 |
+| B8 | 位时序表运行时可切换并持久化 | 无（IniMap 写死） | ✅ 速率/采样点/raw 寄存器 + NVS | P2 |
+| B9 | 总线统计自动计算开关 | `tscan_set_auto_calc_bus_statistics` | ✅ `CFG_SET.opt_flags` bit1 | P2 |
 
 ### C. 发送
 
 | # | TOSUN 能力 | 证据 | ESP32/BSTP 现状 | 目标 |
 |---|---|---|---|---|
 | C1 | 异步单帧发送 | `tscan_transmit_canfd_async` | ✅ `TX_FRAME` | P1 |
-| C2 | 同步单帧发送（等待完成/超时） | `tscan_transmit_canfd_sync` | ❌ | `TX_FRAME` + ACK 或宿主机等待 TX 回显 |
-| C3 | 序列/突发发送 | `tscan_transmit_canfd_sequence` | ❌ | 批量 `TX_FRAME` 已可近似；补显式序列 |
+| C2 | 同步单帧发送（等待完成/超时） | `tscan_transmit_canfd_sync` | ✅ `TX_FRAME` ACK_REQ + `TX_ACK` | P1 |
+| C3 | 序列/突发发送 | `tscan_transmit_canfd_sequence` | ✅ 批量 `TX_FRAME` + 单包 `TX_ACK` 汇总 | P1 |
 | C4 | 周期发送（带补偿） | `tscan_add_cyclic_msg_canfd` | 🟡 `CYC_SET` 绝对时间 | P3 |
-| C5 | 周期发送（无补偿） | `..._wo_compensation`（IniMap 使用） | ❌ | `precise` 已有；补 `no_compensation` |
-| C6 | 精确周期消息 | `tscan_add_precise_cyclic_message` | 🟡 `precise` 字段 | P3 验收 p99 |
-| C7 | 删除/暂停周期消息 | `tscan_delete_cyclic_msg_canfd`；IniMap `CyclicTime=-1` | 🟡 period=0 删除 | 增加 pause/resume（保留相位） |
+| C5 | 周期发送（无补偿） | `..._wo_compensation`（IniMap 使用） | ✅ `CYC_SET` mode_flags bit0 | P3 |
+| C6 | 精确周期消息 | `tscan_add_precise_cyclic_message` | ✅ `precise` 生效，10 ms 实测 p99 < 100 µs（经典帧） | P3 |
+| C7 | 删除/暂停周期消息 | `tscan_delete_cyclic_msg_canfd`；IniMap `CyclicTime=-1` | ✅ `CYC_SET` op = SET/DELETE/PAUSE/RESUME，恢复按原相位推进 | P3 |
 | C8 | 就地改数据不重置相位 | IniMap 通过重新 add 实现（相位会重置） | ✅ `CYC_SET` 原地改 | 保持并测试 |
-| C9 | **pre-TX 回调改写帧** | `tscan_register_pretx_event_canfd`；IniMap 2026.10.30 用 `transmit_can_e2e_impl` 在发送前做 E2E | ❌ | 固件 `e2e_apply()` 在每次发送前 |
+| C9 | **pre-TX 回调改写帧** | `tscan_register_pretx_event_canfd`；IniMap 2026.10.30 用 `transmit_can_e2e_impl` 在发送前做 E2E | 🟡 `E2E_SET` + 周期槽 `e2e_idx`，固件 pre-TX 支持 P01/P11；G 由主机 | P4 |
 
 ### D. 接收与过滤
 
 | # | TOSUN 能力 | 证据 | ESP32/BSTP 现状 | 目标 |
 |---|---|---|---|---|
 | D1 | FIFO 批量接收、按通道过滤 | `tsfifo_receive_canfd_msgs` | ✅ `RX_FRAME` 批量 | P1 |
-| D2 | 是否包含本机 TX | `READ_TX_RX_DEF`；IniMap 固定 `TX_RX_MESSAGES` | ❌ 无 TX 回显 | `CFG_SET` 开关 + TX 回显 |
-| D3 | 接收缓冲计数/清空 | `tsfifo_read_*_buffer_frame_count`、`clear_*` | 🟡 STAT 有 rx_drop | 补缓冲水位 |
-| D4 | **硬件/软件通过过滤器** | `tsfifo_add_can_canfd_pass_filter`；IniMap `TPASSMSGINFO` 软件过滤 | 🟡 `FILTER_SET`（未实现） | 软硬双路径：MCP 32 filter + 软件过滤 |
-| D5 | 过滤语义：整条总线（ID=0）/ 单 ID / 按通道 | IniMap key = `(busType<<40) \| (chn<<32) \| id` | 🟡 | 对齐三种粒度 |
-| D6 | 阻塞等待指定报文 | `tscan_wait_canfd_message_sync` | ❌ | 宿主机等待可先做；固件等待后续 |
+| D2 | 是否包含本机 TX | `READ_TX_RX_DEF`；IniMap 固定 `TX_RX_MESSAGES` | ✅ `CFG_SET.opt_flags` bit0，默认开 | P1 |
+| D3 | 接收缓冲计数/清空 | `tsfifo_read_*_buffer_frame_count`、`clear_*` | 🟡 STAT 有 rx_drop / rx_pending；完整计数未开放 | P1 |
+| D4 | **硬件/软件通过过滤器** | `tsfifo_add_can_canfd_pass_filter`；IniMap `TPASSMSGINFO` 软件过滤 | ✅ MCP 8 组硬件 filter + 主机软件过滤 | P1 |
+| D5 | 过滤语义：整条总线（ID=0）/ 单 ID / 按通道 | IniMap key = `(busType<<40) \| (chn<<32) \| id` | ✅ ID=0 全网关、mask、扩展位；单通道 | P1 |
+| D6 | 阻塞等待指定报文 | `tscan_wait_canfd_message_sync` | ✅ 主机侧 `wait_for_frame()` / CLI `wait` | P1 |
 | D7 | RX 事件回调 | `tscan_register_event_canfd` | ✅ 轮询下发 | 保持 |
 
 ### E. 时间戳与日志
@@ -125,10 +125,10 @@
 
 | # | TOSUN 能力 | 证据 | ESP32/BSTP 现状 | 目标 |
 |---|---|---|---|---|
-| F1 | Bus Load / Peak Load | `tscan_get_bus_status(IDX_CAN_STAT_BUSLOAD/PEAKLOAD)` | 🟡 `bus_load_permille` 无峰值 | 补 peak |
-| F2 | 标准/扩展/远程/错误帧速率与累计 | `TSTATISTICTYPE` 0–11 | ❌ 仅总 rx/tx | STAT 扩展 |
+| F1 | Bus Load / Peak Load | `tscan_get_bus_status(IDX_CAN_STAT_BUSLOAD/PEAKLOAD)` | ✅ STAT 扩展 `peak_load_permille` | P1 |
+| F2 | 标准/扩展/远程/错误帧速率与累计 | `TSTATISTICTYPE` 0–11 | ✅ STAT 扩展 std/ext/remote/FD/classic；错误帧未启用 TEF | P1 |
 | F3 | TEC/REC/错误状态 | `tscan_get_bus_status` + MCP 寄存器 | ✅ STAT 已有 | P1 |
-| F4 | FPS 计数 | `tscan_get_fps` | ❌ | 可从 rx_frames 差分 |
+| F4 | FPS 计数 | `tscan_get_fps` | ✅ 上位机按 STAT 差分显示 rx/tx fps | P1 |
 | F5 | UDS/ISO-TP（CAN-FD 支持） | `tsdiag_can_create` / `tstp_can_*` | ❌ | P6（工具层） |
 | F6 | 硬件 IO 电平 | `tsio_set/get_level(s)` | ⛔ | 非总线能力，可选 |
 
@@ -136,13 +136,13 @@
 
 | # | TOSUN 能力 | 证据 | ESP32/BSTP 现状 | 目标 |
 |---|---|---|---|---|
-| G1 | 旧式 PROFILE_G（CRC 字节起点 + RC 模 15 递增 + DataID） | IniMap `transmit_can_e2e_impl`、`applySignalGroupE2E`、`write_signal_bits` | 🟡 上位机已实现 TX Protect / RX Check；固件 pre-TX 未实现 | P4，与 IniMap 位级一致 |
-| G2 | 标准 Profile 1/2/4/5/6/7/11/22 | `config/IniMap` 符号 `E2E_P01…E2E_P22Protect/Check`；`loadE2EGroups`/`applyStandardE2E` | ❌ | P4，上位机或固件实现 |
-| G3 | E2E 故障注入（`Fault=crc/counter`、旧式 CRC=0xFF、RC=0x0F） | `loadE2EGroups` 的 `Fault` 键；`protectWithCounter(15)`；CRC 区写 0xFF；`updateStandardFaultRequests` | ❌ | `CTRL/E2E_FAULT` + 同样语义 |
+| G1 | 旧式 PROFILE_G（CRC 字节起点 + RC 模 15 递增 + DataID） | IniMap `transmit_can_e2e_impl`、`applySignalGroupE2E`、`write_signal_bits` | ✅ 上位机 TX Protect / RX Check，算法未改 | P4，与 IniMap 位级一致 |
+| G2 | 标准 Profile 1/2/4/5/6/7/11/22 | `config/IniMap` 符号 `E2E_P01…E2E_P22Protect/Check`；`loadE2EGroups`/`applyStandardE2E` | ✅ 上位机全部实现并经参考向量验证；固件 pre-TX 支持 P01/P11 | P4 |
+| G3 | E2E 故障注入（`Fault=crc/counter`、旧式 CRC=0xFF、RC=0x0F） | `loadE2EGroups` 的 `Fault` 键；`protectWithCounter(15)`；CRC 区写 0xFF；`updateStandardFaultRequests` | ✅ 上位机 `E2EConfig.fault = crc/counter`，旧式哨兵一致 | P4 |
 | G4 | 每 30 组 / 每组 64 信号上限（旧式 G） | `get_ini_config.py`、`E2EGroupCount must be 0..30` | — | 文档化；固件按 32/64 规划 |
-| G5 | pre-TX 每次发送重算 CRC/RC | `transmit_can_e2e_impl` 在 `tscan_transmit_canfd_async` 前调用 `applyStandardE2E` | 🟡 上位机 E2E 帧由主机线程每帧重算；固件 pre-TX 未实现 | P4 |
+| G5 | pre-TX 每次发送重算 CRC/RC | `transmit_can_e2e_impl` 在 `tscan_transmit_canfd_async` 前调用 `applyStandardE2E` | 🟡 固件周期槽 pre-TX P01/P11；G/P02/P22 仍由主机 | P4 |
 | G6 | DBC 信号编解码、RBS | `TSDB`、`TMasterDevice` | ✅ 上位机 cantools | 已对齐 |
-| G7 | E2E 接收校验（Check） | `xbus::E2EProfileProcessor::check` 两个调用点；错误串 `E2E Check failed: ` | ❌ | P4，固件校验或上位机校验 |
+| G7 | E2E 接收校验（Check） | `xbus::E2EProfileProcessor::check` 两个调用点；错误串 `E2E Check failed: ` | ✅ 主机 CRC + counter 连续性（`check_continuity`） | P4 |
 
 ### H. 明确不做（非 CAN-FD 目标）
 
