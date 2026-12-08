@@ -47,7 +47,7 @@ BusSpy
 SELF TEST
 NVS       OK
 OLED      OK
-MCP2518   WAIT / OK / CHECK 5V
+MCP2518   WAIT / OK / NOT READY
 CLOCK     OK / WARN
 BUS       OK / WARN
 USB       OK / WARN
@@ -69,7 +69,9 @@ RESULT    PASS
 ## 自检失败策略
 
 - MCP 5V 晚到：继续重试；
-- 30 秒仍无 5V：OLED 低亮度 `SLEEP / RESET/BOOT`，进入 deep sleep；
+- 持续无 5V 且配网热点闲置：上电 2 分钟后，若配网热点没有客户端连接、且
+  最后一个客户端已断开 30 秒，OLED 低亮度显示 `SLEEP / RESET/BOOT` 并进入
+  deep sleep；有客户端连接时设备保持运行；
 - USB CDC 不可用：UART0 BSTP 仍工作，记录 WARN；
 - CLOCK/BUS WARN：继续启动，方便现场诊断；
 - OLED 未连接或初始化失败：继续运行 headless，状态仍输出到 UART0 日志。
@@ -80,13 +82,15 @@ RESULT    PASS
 TDC、RX/TX/ERR、HOST）；UART0 与 BSTP 共用时会插入日志文本，主机端沿用
 BSTP magic 重同步。
 
-板载 GPIO48 WS2812 默认绿色表示 MCP2518FD 就绪、红色表示 MCP/CAN 故障；
-接收为蓝色，发送为琥珀色，同时收发交替显示。`http://192.168.4.1/`
-启动时先轮流显示上述四种颜色一次。配置页面可设置路由器 Wi-Fi、指示灯
+板载 GPIO48 WS2812 默认绿色表示 MCP2518FD 就绪、红色表示 MCP/总线故障，
+洋红色表示探测帧连续无 ACK（单节点或对端未启动）；接收为蓝色，发送为
+琥珀色，同时收发交替显示。`http://192.168.4.1/`
+启动时先轮流显示红/绿/蓝/琥珀四种颜色一次。配置页面可设置路由器 Wi-Fi、指示灯
 启用状态、亮度和活动灯间隔，设置保存于 NVS；关闭后重启仍保持关闭。
 页面由开放的 `BusSpy-S3-<STA MAC 后 6 位>` 热点提供（无需热点密码）。
 若 MCP/5V 未检测到，热点会保持可搜索两分钟；有客户端连接时设备保持运行，
 最后一个客户端断开 30 秒后才进入深睡。按 RESET 或 BOOT 可再次唤醒。
+进入深睡前会熄灭 RGB 指示灯（WS2812 会锁存最后颜色，休眠后不会自行熄灭）。
 
 ## 与 bootloader 的边界
 

@@ -15,7 +15,7 @@
 | 测量 | 示波器 / 逻辑分析仪 | 测位速率、采样点、TDC、时间戳 |
 
 接线：A 的 CANH/CANL ↔ B 的 CANH/CANL；两端 120 Ω；共地；CANH/CANL 用双绞线，短线优先。
-DB9 接线（本机 USBCANFD CAN0）：4=CAN_H、8=CAN_L、3/6/外壳=GND；MCP 侧 7=CH、2=CL。不要按 7/2 盲接。
+DB9 接线：USBCANFD 本机 CAN0 **7=CAN_H、2=CAN_L**；MCP 侧 **8=CH、4=CL**；3/6/外壳=GND。两端针脚是交叉的（7↔8、2↔4），不要按 7↔7、2↔2 盲接。
 MCP 模块 STBY→GND、NS→3V3，确保正常收发模式。
 完整接线图见 [`HARDWARE_PINOUT.md`](HARDWARE_PINOUT.md) 与 [`images/CAN-DB9-接线图.svg`](images/CAN-DB9-接线图.svg)。
 
@@ -162,7 +162,7 @@ python tools/zqwl_peer.py --mode send --start --id 0x123 --fd --brs \
 | USBCANFD → ESP32 | `0x321` 发 100 帧，ESP32 收到 **100/100** |
 | ESP32 TX 错误 | 经典 **0** |
 | FD BRS 总线 | **PASS**：500k 仲裁 / 2M 数据，USBCANFD 收到 `0x124` 64B FD+BRS；USBCANFD 发 `0x322` 64B FD+BRS，ESP32 收到 20/20 |
-| 接线 | USBCANFD CAN0 DB9 **4=CAN_H、8=CAN_L**，MCP DB9 7=CH、2=CL；共地，两端 120 Ω |
+| 接线 | USBCANFD CAN0 DB9 **7=CAN_H、2=CAN_L**，MCP DB9 **8=CH、4=CL**（7↔8、2↔4 交叉）；共地，两端 120 Ω |
 | 结论 | **PASS** |
 
 > 本机 USBCANFD CAN0 的 DB9 不是标准 7/2 定义；接 7/2 时 0 帧，改 4/8 后立即双向通过。后续换适配器仍需先通断确认。

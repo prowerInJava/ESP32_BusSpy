@@ -244,14 +244,14 @@ SPI 信号为 3.3V 逻辑，不要把模块 P3 设为 5V 逻辑。开发板上�
 
 | 连接器 | DB9 针 | 信号 | 说明 |
 |---|---:|---|---|
-| USBCANFD 本机 CAN0 | 4 | CAN_H | 实际接入 MCP 的 `CH` |
-| USBCANFD 本机 CAN0 | 8 | CAN_L | 实际接入 MCP 的 `CL` |
+| USBCANFD 本机 CAN0 | 7 | CAN_H | 实际接入 MCP 的 `CH` |
+| USBCANFD 本机 CAN0 | 2 | CAN_L | 实际接入 MCP 的 `CL` |
 | USBCANFD 本机 CAN0 | 3 / 6 / 外壳 | GND | 与 ESP32/MCP 共地 |
-| MCP2518FD Pro | 7 | CH / CAN_H | 接 USBCANFD pin4 |
-| MCP2518FD Pro | 2 | CL / CAN_L | 接 USBCANFD pin8 |
+| MCP2518FD Pro | 8 | CH / CAN_H | 接 USBCANFD pin7 |
+| MCP2518FD Pro | 4 | CL / CAN_L | 接 USBCANFD pin2 |
 | MCP2518FD Pro | 3 / 外壳 | GND | 接 USBCANFD GND |
 
-- **这不是标准直通线**：USBCANFD 本机 CAN0 实测为 **4=CAN_H、8=CAN_L**，不是常见的 7/2；两端不能按 7↔7、2↔2 盲接。
+- **这是交叉接线，不是直通**：USBCANFD 本机 CAN0 为标准 **7=CAN_H、2=CAN_L**，MCP2518FD Pro 模块实测为 **8=CAN_H(CH)、4=CAN_L(CL)**；接法为 **7↔8、2↔4**，不能按 7↔7、2↔2 盲接。（2026-12-08 实测纠正，早期文档把两端针脚对调了。）
 - **两端各 120 Ω**：断电测 CANH–CANL 应约 **60 Ω**；测到 120 Ω 说明少一个终端，40 Ω 说明多一个。模块/适配器没有内置终端时，外接 120 Ω。参考设计也可能用 **2×60.4 Ω + 4.7 nF 分裂终端**，差分等效仍约 120 Ω，以实测为准。
 - **共地**：DB9 pin 3/6 或金属外壳与 ESP32、MCP 模块 GND 连通；双绞线、短线优先。有的模块只把 DB9 金属外壳接地，不接 pin 3，必须用通断档确认。
 - **针脚以通断实测为准**：ESP32 侧 GPIO9–13 已由本板实测引脚图确认；DB9 侧仍需确认。照片上可见 `CH`、`CL` 测试点，分别标示 CANH、CANL。断电后用万用表从 CH/CL 测到 DB9 针脚，确认映射；不要把常见 DB9 标准针脚号直接当成本模块已验证的映射。
