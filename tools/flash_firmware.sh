@@ -101,7 +101,7 @@ if [ -z "$PORT" ]; then
     else
         echo "No ESP32-S3 serial port found (VID 303a or CH343P 1a86)." >&2
         echo "Connected TTY devices:" >&2
-        local port_globs=(/dev/ttyACM* /dev/ttyUSB*)
+        port_globs=(/dev/ttyACM* /dev/ttyUSB*)
         if [[ "$OSTYPE" == darwin* ]]; then
             port_globs=(/dev/cu.*)
         fi

@@ -72,8 +72,8 @@ if [[ -z "${IDF_PYTHON_ENV_PATH:-}" ]]; then
         for env in \
             "$IDF_TOOLS_PATH/python/v${idf_full_ver}/venv" \
             "$HOME/.espressif/tools/python/v${idf_full_ver}/venv" \
-            "$IDF_TOOLS_PATH/python_env"/idf${idf_ver%.*}_py*_env \
-            "$HOME/.espressif/python_env"/idf${idf_ver%.*}_py*_env; do
+            "$IDF_TOOLS_PATH/python_env"/idf${idf_ver}_py*_env \
+            "$HOME/.espressif/python_env"/idf${idf_ver}_py*_env; do
             [[ -x "$env/bin/python" ]] && candidates+=("$env")
         done
     else

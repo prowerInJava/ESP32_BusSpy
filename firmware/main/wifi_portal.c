@@ -635,6 +635,7 @@ esp_err_t wifi_portal_start(EventGroupHandle_t status_events,
             .password = "",
             .max_connection = WIFI_AP_MAX_CONNECTIONS,
             .authmode = WIFI_AUTH_OPEN,
+            .beacon_interval = 1000,
         },
     };
     memcpy(ap_config.ap.ssid, s_ap_ssid, (size_t)ssid_length);
@@ -643,6 +644,12 @@ esp_err_t wifi_portal_start(EventGroupHandle_t status_events,
     ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_AP, &ap_config), TAG,
                         "Could not configure setup hotspot");
     ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "Could not start Wi-Fi");
+    /* CAN 对 2.4 GHz 发射很敏感；先按 2 dBm 限制发射功率（单位 0.25 dBm）。 */
+    const esp_err_t tx_power_err = esp_wifi_set_max_tx_power(8);
+    if (tx_power_err != ESP_OK) {
+        ESP_LOGW(TAG, "Could not limit Wi-Fi TX power: %s",
+                 esp_err_to_name(tx_power_err));
+    }
     ESP_RETURN_ON_ERROR(esp_wifi_set_ps(WIFI_PS_MIN_MODEM), TAG,
                         "Could not enable Wi-Fi/BLE coexistence power save");
     ESP_RETURN_ON_ERROR(start_http_server(), TAG,

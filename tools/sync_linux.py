@@ -73,6 +73,8 @@ SKIP_DIRS = {
     "myenv",
     ".myenv",
     "build",
+    "build-idf",
+    "managed_components",
     "log",
     "dist",
     "dist-win",
