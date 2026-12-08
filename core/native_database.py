@@ -6,6 +6,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import platform
 import sys
 from typing import Any, Dict, List, Optional
 
@@ -52,14 +53,27 @@ def _candidates() -> List[str]:
     override = os.environ.get("BUSSPY_NATIVE_LIB")
     if override:
         return [override]
-    arch = "win-x86_64" if sys.platform.startswith("win") else "linux-x86_64"
+    if sys.platform.startswith("win"):
+        platform_dir = "win-x86_64"
+        build_dirs = ["win"]
+    elif sys.platform == "darwin":
+        machine = platform.machine().lower()
+        if machine in ("arm64", "aarch64"):
+            arch = "arm64"
+        elif machine in ("x86_64", "amd64"):
+            arch = "x86_64"
+        else:
+            return []
+        platform_dir = f"macos-{arch}"
+        build_dirs = [platform_dir]
+    else:
+        platform_dir = "linux-x86_64"
+        build_dirs = ["linux"]
     roots = [
-        os.path.join(paths.resource_root(), "data", "native", arch),
-        os.path.join(paths.PACKAGE_ROOT, "native", "build", "win" if
-                     sys.platform.startswith("win") else "linux"),
-        os.path.join(paths.PACKAGE_ROOT, "native", "build",
-                     "linux" if not sys.platform.startswith("win") else "win"),
+        os.path.join(paths.resource_root(), "data", "native", platform_dir),
     ]
+    roots.extend(os.path.join(paths.PACKAGE_ROOT, "native", "build", build_dir)
+                 for build_dir in build_dirs)
     out = []
     for root in roots:
         for name in _library_names():
