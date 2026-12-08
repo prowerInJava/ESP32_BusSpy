@@ -80,7 +80,7 @@
 
 STBY 接 GND、NS 接 3V3 为正常收发；接反会进待机/静默。CLKO→GPIO14 只用于可选时钟参考；GPIO14 在完整产品规划中仍保留为 CAN2.0B2 INT，开发板飞线时需明确这是临时占用。
 CAN 总线端（DB9）见 [`CAN-DB9-接线图.svg`](images/CAN-DB9-接线图.svg)。
-本机 USBCANFD CAN0：4=CAN_H、8=CAN_L；MCP 侧 7=CH、2=CL，以通断为准。
+本机 USBCANFD CAN0：7=CAN_H、2=CAN_L；MCP 侧 8=CH、4=CL，以通断为准。
 
 ### 5V 输出（IN-OUT 焊桥）
 

@@ -6,7 +6,7 @@
 ## 0. 测试前准备
 
 1. ESP32-S3 + MCP2518FD Pro 上电，CH343P 接 Linux（`/dev/ttyACM1`）；
-2. USBCANFD CAN0 接总线，DB9 **4=CAN_H、8=CAN_L**，共地；
+2. USBCANFD CAN0 接总线：USBCANFD **7=CAN_H、2=CAN_L**，MCP **8=CAN_H、4=CAN_L**，共地；
 3. 两端 120 Ω，断电测 CANH–CANL 约 60 Ω；
 4. STBY≈0 V，NS≈3.3 V；
 5. 关闭占用串口的旧进程；

@@ -11,25 +11,23 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FW="${BUSSPY_FIRMWARE_DIR:-$ROOT/firmware}"
+BUILD_DIR="${BUSSPY_BUILD_DIR:-$FW/build-idf}"
 VERSION="$(tr -d '[:space:]' < "$FW/VERSION")"
 OUT="$FW/build/release/busspy-$VERSION"
 
 if [ "${1:-}" != "--no-build" ]; then
-    : "${IDF_PATH:=$HOME/esp/esp-idf}"
-    export IDF_PATH
-    # shellcheck disable=SC1091
-    . "$IDF_PATH/export.sh" >/dev/null
-    (cd "$FW" && idf.py build)
+    . "$ROOT/tools/idf_env.sh"
+    (cd "$FW" && idf.py -B "$BUILD_DIR" build)
 fi
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
-cp "$FW/build/busspy.bin" "$OUT/"
-cp "$FW/build/busspy.elf" "$OUT/"
-cp "$FW/build/bootloader/bootloader.bin" "$OUT/"
-cp "$FW/build/partition_table/partition-table.bin" "$OUT/"
-cp "$FW/build/ota_data_initial.bin" "$OUT/"
-cp "$FW/build/flash_args" "$OUT/" 2>/dev/null || true
+cp "$BUILD_DIR/busspy.bin" "$OUT/"
+cp "$BUILD_DIR/busspy.elf" "$OUT/"
+cp "$BUILD_DIR/bootloader/bootloader.bin" "$OUT/"
+cp "$BUILD_DIR/partition_table/partition-table.bin" "$OUT/"
+cp "$BUILD_DIR/ota_data_initial.bin" "$OUT/"
+cp "$BUILD_DIR/flash_args" "$OUT/" 2>/dev/null || true
 printf '%s\n' "$VERSION" > "$OUT/VERSION"
 
 cat > "$OUT/README.txt" <<TXT

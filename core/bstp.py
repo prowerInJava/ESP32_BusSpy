@@ -117,7 +117,7 @@ class ErrState:
     BUS_FAULT = 5
 
     NAMES = ("ACTIVE", "WARN", "PASSIVE", "BUSOFF", "DEVICE MISSING",
-             "BUS FAULT")
+             "NO ACK")
 
     @classmethod
     def name(cls, value):

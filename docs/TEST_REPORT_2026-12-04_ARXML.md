@@ -67,3 +67,9 @@ field mismatches: 0
 - 方向列来自 ARXML 的 `FramePort_Out/In` 和当前模拟节点；
 - E2E 配置从 ARXML 自动解析，不需要 `.py` 生成类；
 - DBC 测试报告见 `docs/TEST_REPORT_2026-12-04_DBC.md`。
+
+## 4. 重测（2026-12-08）
+
+使用 0.2.4 固件和 `adcu11.arxml`（517 帧 / 8 通道 / 20 节点）重测：
+UI 11/11 passed，native/Python 元数据差分 0 mismatch。
+详见 [`TEST_REPORT_2026-12-08.md`](TEST_REPORT_2026-12-08.md)。

@@ -5,7 +5,7 @@
 - 上位机：`BusSpyTool`（GUI/CLI）
 - 硬件：ESP32-S3-N16R8 + MCP2518FD Pro（ATA6560）+ USBCANFD CAN0
 - 总线：500 kbit/s 仲裁，2 Mbit/s 数据，ISO CAN-FD，两端 120 Ω
-- 接线：USBCANFD CAN0 DB9 **4=CAN_H、8=CAN_L**；MCP 7=CH、2=CL；共地
+- 接线：USBCANFD CAN0 DB9 **7=CAN_H、2=CAN_L**；MCP **8=CH、4=CL**（7↔8、2↔4 交叉）；共地
 - 默认策略：**TDC Off**
 
 > 手工逐条执行见 [`MANUAL_TEST_CASES.md`](MANUAL_TEST_CASES.md) 和

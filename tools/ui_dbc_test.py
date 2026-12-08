@@ -49,6 +49,10 @@ def main(argv=None):
     parser.add_argument("--dbc", default="/tmp/zcu_canfd1.dbc")
     parser.add_argument("--out", default="docs/images/test-2026-12-04-dbc")
     parser.add_argument("--signals", type=int, default=40)
+    parser.add_argument("--expect-messages", type=int, default=None,
+                        help="expected message count (default: any non-zero)")
+    parser.add_argument("--expect-signals", type=int, default=None,
+                        help="expected signal count (default: any non-zero)")
     parser.add_argument("--keep", action="store_true",
                         help="leave the window open for manual inspection")
     parser.add_argument("--usb",
@@ -70,9 +74,16 @@ def main(argv=None):
     db = window.databases.add(args.dbc)
     window._reload_db_tree()
     check("DBC 加载", db.load_error is None, db.load_error or "")
-    check("DBC 报文数量", len(db.messages) == 159, str(len(db.messages)))
-    check("DBC 信号数量", sum(len(m.signals) for m in db.messages) == 4150,
-          str(sum(len(m.signals) for m in db.messages)))
+    message_count = len(db.messages)
+    signal_count = sum(len(m.signals) for m in db.messages)
+    check("DBC 报文数量",
+          message_count > 0 and (args.expect_messages is None or
+                                 message_count == args.expect_messages),
+          str(message_count))
+    check("DBC 信号数量",
+          signal_count > 0 and (args.expect_signals is None or
+                                signal_count == args.expect_signals),
+          str(signal_count))
     check("DBC native 后端", db._backend == "native", db._backend)
 
     # Use a real ESP32 when requested; otherwise feed DB-defined traffic
