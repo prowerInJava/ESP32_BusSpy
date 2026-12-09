@@ -35,6 +35,7 @@ class Aggregate:
     can_id: int
     ide: bool
     count: int = 0
+    rx_count: int = 0
     tx_count: int = 0
     last: Optional[Frame] = None
     first_ts_us: int = 0
@@ -59,8 +60,16 @@ class Aggregate:
         self.count += 1
         if frame.tx:
             self.tx_count += 1
+        else:
+            self.rx_count += 1
         self.last = frame
         self.last_ts_us = frame.ts_us
+
+    @property
+    def direction(self) -> str:
+        if self.tx_count and self.rx_count:
+            return "Tx/Rx"
+        return "Tx" if self.tx_count else "Rx"
 
     @property
     def period_ms(self) -> float:
@@ -85,6 +94,7 @@ class TraceBuffer:
         self._pending: List[Frame] = []
         self.total_received = 0
         self.dropped = 0
+        self.pending_dropped = 0
         self.paused = False
 
     # ---------- 写入（接收线程） ----------
@@ -105,6 +115,10 @@ class TraceBuffer:
             if overflow > 0:
                 self.dropped += overflow
             self._pending.extend(frames)
+            pending_overflow = len(self._pending) - self.capacity
+            if pending_overflow > 0:
+                del self._pending[:pending_overflow]
+                self.pending_dropped += pending_overflow
             self.total_received += len(frames)
             for frame in frames:
                 key = (frame.chn, frame.can_id, frame.ide)
@@ -168,3 +182,4 @@ class TraceBuffer:
             self._pending.clear()
             self.total_received = 0
             self.dropped = 0
+            self.pending_dropped = 0
