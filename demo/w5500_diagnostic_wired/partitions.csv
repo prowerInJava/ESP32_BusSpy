@@ -1,0 +1,7 @@
+# Match the existing development firmware layout so flashing this diagnostic
+# app does not move or erase the NVS partition.
+# Name,     Type, SubType, Offset,   Size
+nvs,        data, nvs,     0x9000,   0x5000,
+otadata,    data, ota,     0xe000,   0x2000,
+ota_0,      app,  ota_0,   0x10000,  0x140000,
+ota_1,      app,  ota_1,   0x150000, 0x140000,
