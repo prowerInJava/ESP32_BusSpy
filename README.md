@@ -14,6 +14,7 @@ ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / 
 - 上位机：[`docs/HOST_CODE_GUIDE_CN.md`](docs/HOST_CODE_GUIDE_CN.md)
 - 测试报告：[`docs/TEST_REPORT.md`](docs/TEST_REPORT.md)
 - 0.3.1 完整测试计划：[`docs/TEST_PLAN_0.3.1.md`](docs/TEST_PLAN_0.3.1.md)
+- 0.3.1 验收报告（进行中）：[`docs/TEST_REPORT_0.3.1.md`](docs/TEST_REPORT_0.3.1.md)
 - 2026-12-03 信号/E2E UI 测试：[`docs/TEST_REPORT_2026-12-03.md`](docs/TEST_REPORT_2026-12-03.md)
 - MCP 时钟参考接线：[`docs/CLOCK_SYNC_WIRING.md`](docs/CLOCK_SYNC_WIRING.md)
 - 双路 CAN-FD 时钟同步设计：[`docs/CLOCK_SYNC_DUAL_CAN.md`](docs/CLOCK_SYNC_DUAL_CAN.md)
