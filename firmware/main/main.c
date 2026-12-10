@@ -338,6 +338,14 @@ void app_main(void)
         }
     }
 
+    /* Bring the host link up before CAN initialization so a controller or
+     * transceiver fault is still diagnosable over BSTP/DEVICE_INFO. */
+    ESP_ERROR_CHECK(bstp_link_start());
+    const bool usb_ok = usb_link_start() == ESP_OK;
+    if (!usb_ok) {
+        ESP_LOGW(TAG, "Native USB CDC unavailable; UART0 BSTP remains active");
+    }
+
     /* Keep retrying both controller init and Normal mode. The MCP2518FD
      * controller can answer SPI before its 5 V transceiver rail is present;
      * set_normal() then fails. Poll quickly for a short window so a late 5 V
@@ -432,13 +440,7 @@ void app_main(void)
     rgb_status_set_mcp_state(true, initial_bus_fault);
     boot_step("BUS", initial_bus_fault ? "WARN" : "OK");
     (void)clock_ref_start();
-    ESP_ERROR_CHECK(bstp_link_start());
-    if (usb_link_start() != ESP_OK) {
-        ESP_LOGW(TAG, "Native USB CDC unavailable; UART0 BSTP remains active");
-        boot_step("USB", "WARN");
-    } else {
-        boot_step("USB", "OK");
-    }
+    boot_step("USB", usb_ok ? "OK" : "WARN");
     if (xTaskCreate(can_rx_task, "can_rx", 4096, NULL, 7, NULL) != pdPASS) {
         ESP_LOGE(TAG, "Could not start CAN RX task");
     }

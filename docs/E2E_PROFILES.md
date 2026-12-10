@@ -8,7 +8,7 @@
 | Profile | CRC | 计数器 | 头部布局 | DataID | 状态 |
 |---|---|---|---|---|---|
 | 旧式 `PROFILE_G` | CRC8 | 4 bit，模 15，先加后写 | 由 DBC/ARXML 信号定位 | 16 bit，参与 CRC | 上位机 |
-| 1 | CRC8/SAE-J1850-ZERO（poly 0x1D, init 0, xor 0） | 4 bit，0..14，先写后加 | CRC 字节 + 计数器/DataID 字节 | BOTH / ALT / LOW / NIBBLE | 上位机 + 固件 pre-TX* |
+| 1 | CRC8/SAE-J1850-ZERO（poly 0x1D, init 0, xor 0） | 4 bit，0..14，先写后加 | CRC 字节 + 计数器/DataID 字节 | BOTH / ALT / LOW / NIBBLE；**默认 LOW(2)** | 上位机 + 固件 pre-TX* |
 | 2 | CRC8/AUTOSAR（poly 0x2F, init 0xFF, xor 0xFF） | 4 bit，0..15 | CRC(1) + 计数器低半字节 | DataIDList[16]，按计数器索引 | 上位机 |
 | 4 | CRC32/AUTOSAR（poly 0xF4ACFB13，反射） | 16 bit | Length(2 BE) + Counter(2 BE) + DataID(4 BE) + CRC(4 BE) | 显式 32 bit | 上位机 |
 | 5 | CRC16/CCITT（poly 0x1021, init 0xFFFF） | 8 bit | CRC(2 LE) + Counter(1) | 16 bit，追加到 CRC 输入 | 上位机 |
@@ -31,7 +31,12 @@
 | CRC32/AUTOSAR | 0xF4ACFB13（反射） | 0xFFFFFFFF | 0xFFFFFFFF | 0x1697D06A |
 | CRC64/XZ | 0x42F0E1EBA9EA3693 | 全 1 | 全 1 | 0x995DC9BBDF1939FA |
 
-## 3. 计数器语义
+## 3. 计数器与默认 DataID 模式
+
+- Profile 1 未显式配置 `data_id_mode` 时默认 **2（DATAID_LOW）**；显式 0 仍表示 BOTH。
+- Profile 11 默认 **0（BOTH）**；0/3 为有效模式。
+
+### 计数器语义
 
 - **旧式 G**：沿用 IniMap/E40 语义，先 `(counter+1)%15` 再写入，首帧为 1。
 - **标准 Profile**：AUTOSAR 语义，先写当前 counter 再自增，首帧为 0；P01/P11

@@ -60,6 +60,7 @@ class SignalPage(tb.Frame):
         self.owner = owner
         self.items: Dict[str, WatchItem] = {}
         self.channel_var = tk.StringVar()
+        self.capabilities = None
         self._filter_job = None
         self.msg_filter_var = tk.StringVar()
         self.sig_filter_var = tk.StringVar()
@@ -180,6 +181,16 @@ class SignalPage(tb.Frame):
             self.owner.set_arxml_channel(channel)
         self.clear()
 
+    def apply_capabilities(self, capabilities) -> None:
+        """Only offer signals from present endpoints; keep existing rows."""
+        self.capabilities = capabilities
+        if self.owner is not None and hasattr(self.owner, "databases"):
+            self.refresh()
+
+    def _endpoint_present(self, chn: int) -> bool:
+        caps = getattr(self, "capabilities", None)
+        return caps is None or caps.is_present(chn)
+
     def _current_rx_messages(self) -> List[MessageInfo]:
         channel = self.owner.current_arxml_channel()
         if not channel:
@@ -189,7 +200,8 @@ class SignalPage(tb.Frame):
             if not database.network or database.active_channel != channel:
                 continue
             for info in database.messages:
-                if database.message_is_rx(info) and info.signals:
+                if (database.message_is_rx(info) and info.signals and
+                        self._endpoint_present(info.chn)):
                     messages.append(info)
         return messages
 
@@ -209,7 +221,8 @@ class SignalPage(tb.Frame):
         SignalPickDialog(self, messages, self._add_items)
 
     def _add_dialog(self):
-        messages = self.owner.databases.all_messages()
+        messages = [info for info in self.owner.databases.all_messages()
+                    if self._endpoint_present(info.chn)]
         if not messages:
             messagebox.showinfo("没有数据库",
                                 "请先通过「数据库 -> 加载 DBC/ARXML」载入数据库")

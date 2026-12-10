@@ -21,7 +21,7 @@ import os
 import sys
 import tkinter as tk
 from tkinter import filedialog
-from typing import Optional
+from typing import Any, Dict, Optional
 
 import ttkbootstrap as tb
 from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, W, X, Y
@@ -53,11 +53,27 @@ from BusSpyTool.ui.trace_page import TracePage
 from BusSpyTool.utils.logger import logger
 
 REFRESH_MS = 100          # UI tick。10 Hz 足够人眼，又能把渲染成本摊薄
-DEFAULT_THEME = "litera"
 
-LIGHT_THEMES = ("litera", "cosmo", "flatly", "journal", "lumen", "minty",
-                "pulse", "sandstone", "united", "yeti", "morph", "simplex")
-DARK_THEMES = ("darkly", "cyborg", "superhero", "solar", "vapor")
+# ttkbootstrap 2.x exposes light/dark pairs (bootstrap-light, nord-dark, ...).
+# Keep the pre-2.0 names as valid legacy aliases for settings migration.
+LEGACY_LIGHT_THEMES = ("litera", "cosmo", "flatly", "journal", "lumen",
+                       "minty", "pulse", "sandstone", "united", "yeti",
+                       "morph", "simplex", "cerculean")
+LEGACY_DARK_THEMES = ("darkly", "cyborg", "superhero", "solar", "vapor")
+try:  # Internal but stable for the 2.x release line.
+    from ttkbootstrap.themes.builtin import CURATED_THEMES as _CURATED
+    LIGHT_THEMES = tuple(f"{theme.name}-light" for theme in _CURATED)
+    DARK_THEMES = tuple(f"{theme.name}-dark" for theme in _CURATED)
+except Exception:  # pragma: no cover - older ttkbootstrap
+    LIGHT_THEMES = LEGACY_LIGHT_THEMES
+    DARK_THEMES = LEGACY_DARK_THEMES
+ALL_THEMES = LIGHT_THEMES + DARK_THEMES + LEGACY_LIGHT_THEMES + \
+             LEGACY_DARK_THEMES
+DEFAULT_THEME = LIGHT_THEMES[0] if LIGHT_THEMES else "litera"
+
+
+def is_dark_theme(name: str) -> bool:
+    return name.endswith("-dark") or name in LEGACY_DARK_THEMES
 
 CONN_USB = "USB (CDC)"
 CONN_UDP = "网络 (UDP)"
@@ -70,7 +86,7 @@ class MainWindow(tb.Window):
         # 不能在 super().__init__ 之前碰 self.style —— 那时它还是 None。
         # 直接拿已知主题名校验，菜单里也只提供这些。
         theme = self.settings.get("theme", DEFAULT_THEME)
-        if theme not in LIGHT_THEMES + DARK_THEMES:
+        if theme not in ALL_THEMES:
             theme = DEFAULT_THEME
         # Pick the scale of the monitor the window will open on, not blindly
         # the primary monitor. Saved geometry is the best hint we have before
@@ -270,22 +286,18 @@ class MainWindow(tb.Window):
         dev_menu.add_separator()
         dev_menu.add_command(label="CAN-FD / TDC 配置…",
                              command=self._open_canfd_config)
+        self._dev_menu = dev_menu
 
         theme_menu = self._add_menu(bar, "主题")
         self.theme_var = tk.StringVar(value=self.style.theme.name)
         light = tk.Menu(theme_menu, tearoff=0)
         dark = tk.Menu(theme_menu, tearoff=0)
-        available = set(self.style.theme_names())
-        for name in LIGHT_THEMES:
-            if name in available:
-                light.add_radiobutton(label=name, value=name,
-                                      variable=self.theme_var,
-                                      command=self._on_theme_change)
-        for name in DARK_THEMES:
-            if name in available:
-                dark.add_radiobutton(label=name, value=name,
-                                     variable=self.theme_var,
-                                     command=self._on_theme_change)
+        names = sorted(self.style.theme_names())
+        for name in names:
+            target = dark if is_dark_theme(name) else light
+            target.add_radiobutton(label=name, value=name,
+                                   variable=self.theme_var,
+                                   command=self._on_theme_change)
         theme_menu.add_cascade(label="浅色", menu=light)
         theme_menu.add_cascade(label="深色", menu=dark)
         self._menus.extend([light, dark])
@@ -491,16 +503,89 @@ class MainWindow(tb.Window):
             return
 
         self.device = device
+        self._apply_capabilities(device.capabilities)
         self.connect_btn.configure(state="disabled")
         self.disconnect_btn.configure(state="normal")
         self.status_conn.configure(text=f"已连接  {self._device_text()}",
                                    bootstyle="success")
+
+    def _hardware_snapshot(self) -> Dict[str, Any]:
+        capabilities = getattr(self, "capabilities", None)
+        if capabilities is None:
+            return {}
+        info = capabilities.info
+        snapshot = {
+            "source": capabilities.source,
+            "profile": (info.hw_profile if info else ""),
+            "version": (info.hw_version if info else ""),
+            "model": (info.model if info else ""),
+            "serial": (info.serial if info else ""),
+            "endpoints": sorted(capabilities.available_channels),
+        }
+        return {key: value for key, value in snapshot.items() if value != ""}
+
+    def _validate_project_hardware(self, capabilities) -> None:
+        stored = getattr(self.project, "hardware", {}) or {}
+        if not stored or capabilities is None:
+            return
+        stored_endpoints = set(stored.get("endpoints") or [])
+        current = set(capabilities.available_channels)
+        missing = sorted(stored_endpoints - current)
+        stored_profile = stored.get("profile") or ""
+        current_profile = (capabilities.info.hw_profile
+                           if capabilities.info else "")
+        if missing:
+            logger.warning("工程绑定的端点 %s 在当前设备上不存在，"
+                           "相关发送/接收不会自动路由", missing)
+            self.status_conn.configure(
+                text=f"已连接  {self._device_text()}  ·  缺少端点 {missing}，"
+                     f"请重新绑定",
+                bootstyle="danger")
+        elif (stored_profile and current_profile and
+              stored_profile != current_profile):
+            logger.warning("工程硬件 profile '%s' 与当前设备 '%s' 不一致，"
+                           "未自动恢复旧端点映射", stored_profile,
+                           current_profile)
+            self.status_conn.configure(
+                text=f"已连接  {self._device_text()}  ·  硬件 profile 不一致",
+                bootstyle="warning")
+
+    def _apply_capabilities(self, capabilities) -> None:
+        """Push the negotiated endpoint manifest into the pages and status."""
+        self.capabilities = capabilities
+        for key in ("send", "signal", "trace", "eth"):
+            page = self._pages.get(key)
+            apply = getattr(page, "apply_capabilities", None)
+            if apply is not None:
+                try:
+                    apply(capabilities)
+                except Exception as error:
+                    logger.warning("%s 页能力应用失败: %s", key, error)
+        has_can = capabilities is not None and any(
+            capabilities.can_tx(chn)
+            for chn in capabilities.available_channels)
+        if getattr(self, "_dev_menu", None) is not None:
+            try:
+                self._dev_menu.entryconfigure(
+                    "CAN-FD / TDC 配置…",
+                    state="normal" if has_can else "disabled")
+            except tk.TclError:
+                pass
+        if capabilities is not None and capabilities.source != "device":
+            self.status_conn.configure(
+                text=f"已连接  {self._device_text()}  ·  "
+                     f"{capabilities.source_text}",
+                bootstyle="warning" if capabilities.source == "unknown"
+                else "info")
+        if capabilities is not None:
+            self._validate_project_hardware(capabilities)
 
     def disconnect(self):
         if self.device is None:
             return
         self.device.disconnect()
         self.device = None
+        self._apply_capabilities(None)
         self._pages["send"].on_disconnect()
         self.connect_btn.configure(state="normal")
         self.disconnect_btn.configure(state="disabled")
@@ -785,6 +870,9 @@ class MainWindow(tb.Window):
 
     def _collect_project(self) -> Project:
         project = self.project
+        snapshot = self._hardware_snapshot()
+        if snapshot:
+            project.hardware = snapshot
         project.databases = []
         for db in self.databases.databases:
             item = {"path": db.path, "channel": db.chn}
@@ -1135,9 +1223,9 @@ class MainWindow(tb.Window):
         self._apply_chrome()
 
     def _apply_chrome(self):
-        dark = self.theme_var.get() in DARK_THEMES if hasattr(self, "theme_var") \
-            else self.style.theme.name in DARK_THEMES
-        apply_titlebar_mode(self, dark)
+        current = (self.theme_var.get() if hasattr(self, "theme_var")
+                   else self.style.theme.name)
+        apply_titlebar_mode(self, is_dark_theme(current))
         for menu in self._menus:
             style_menus(menu, self.style.colors)
 

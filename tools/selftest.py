@@ -103,6 +103,7 @@ def test_frame():
         Frame(can_id=0x301, data=bytes(8), fd=True, chn=Chn.CANFD_2),
         Frame(can_id=0x302, data=bytes(8), chn=Chn.CAN_CLASSIC_2),
         Frame(can_id=0x303, data=bytes(8), chn=Chn.CAN_CLASSIC_3),
+        Frame(can_id=0x123, data=b"", err=True, ts_us=4_000_000),
     ]
     for index, original in enumerate(cases):
         blob = original.encode()
@@ -116,7 +117,8 @@ def test_frame():
                 and back.chn == original.chn and back.ts_us == original.ts_us
                 and back.fd == original.fd and back.brs == original.brs
                 and back.esi == original.esi and back.tx == original.tx
-                and back.ide == original.ide and back.rtr == original.rtr)
+                and back.ide == original.ide and back.rtr == original.rtr
+                and back.err == original.err)
         check(f"case {index} round-trip", same, f"{original} -> {back}")
 
     small = Frame(can_id=1, data=bytes(8))
@@ -276,6 +278,16 @@ def test_device_seq_and_ctrl():
     check("old firmware has no RX_SEQ flag", not device._rx_seq_capable)
     device._dispatch(Packet(MsgType.HELLO_ACK, payload=b"\x01\x01"))
     check("new firmware advertises RX_SEQ", device._rx_seq_capable)
+    device._dispatch(Packet(MsgType.HELLO_ACK, payload=b"\x01\x05"))
+    check("firmware advertises DEVICE_INFO", device._device_info_capable)
+
+    endpoint = bstp.EndpointInfo(0, bstp.EndpointBus.CAN, True,
+                                 bstp.EndpointMode.FD, 1000, 8000, 0, "CAN")
+    info = bstp.DeviceInfo(model="M", endpoints={0: endpoint})
+    device._dispatch(Packet(MsgType.DEVICE_INFO, payload=info.encode()))
+    check("DEVICE_INFO dispatched",
+          device.device_info is not None and
+          device.device_info.model == "M")
 
     device._track_seq(0xFFFF)
     device._track_seq(0x0000)
@@ -578,7 +590,9 @@ def test_project():
         check("transmit database path stored relative",
               raw["transmit"][0]["database"] == "db/x.dbc",
               raw["transmit"][0]["database"])
-        check("version written", raw["version"] == 1, str(raw.get("version")))
+        from BusSpyTool.core.project import PROJECT_VERSION
+        check("version written", raw["version"] == PROJECT_VERSION,
+              str(raw.get("version")))
 
         back = Project.load(project.path)
         check("name round-trip", back.name == "冒烟", back.name)
@@ -719,6 +733,140 @@ def test_e2e_standard():
     check("E2E continuity", results[0][1] and results[0][3], results)
 
 
+def test_device_info():
+    print("device info / endpoint capabilities")
+    from BusSpyTool.core.device import DeviceCapabilities
+
+    modes = bstp.EndpointMode.CLASSIC | bstp.EndpointMode.FD
+    ep0 = bstp.EndpointInfo(0, bstp.EndpointBus.CAN, True, modes,
+                            1000, 8000, 0x3F, "CAN-FD 1")
+    ep1 = bstp.EndpointInfo(1, bstp.EndpointBus.CAN, False,
+                            bstp.EndpointMode.CLASSIC, 1000, 0, 0,
+                            "CAN 2.0B 1")
+    info = bstp.DeviceInfo(model="BusSpy CAN-FD",
+                           hw_version="BSP-HW-0.1.0",
+                           hw_profile="ESP32-S3 + MCP2518FD",
+                           serial="AABBCCDDEEFF",
+                           firmware="0.3.1",
+                           endpoints={0: ep0, 1: ep1})
+    back = bstp.DeviceInfo.decode(info.encode())
+    check("DEVICE_INFO model", back.model == info.model)
+    check("DEVICE_INFO hw version", back.hw_version == "BSP-HW-0.1.0")
+    check("DEVICE_INFO firmware", back.firmware == "0.3.1")
+    check("DEVICE_INFO serial", back.serial == "AABBCCDDEEFF")
+    check("DEVICE_INFO endpoint count", len(back.endpoints) == 2)
+    check("DEVICE_INFO present only", [ep.endpoint_id for ep in
+                                       back.present_endpoints] == [0])
+    check("DEVICE_INFO label", back.endpoints[0].label == "CAN-FD 1")
+
+    # Unknown TLV types are ignored (forward compatibility).
+    payload = bytearray(info.encode())
+    payload[4:4] = struct.pack("<BB", 99, 2) + b"hi"
+    check("DEVICE_INFO unknown TLV skipped",
+          bstp.DeviceInfo.decode(bytes(payload)).serial == "AABBCCDDEEFF")
+
+    def endpoint_tlv(endpoint):
+        label = endpoint.label.encode()
+        value = struct.pack(bstp.ENDPOINT_FMT, endpoint.endpoint_id,
+                            endpoint.bus_type, 1 if endpoint.present else 0,
+                            endpoint.mode_bits, endpoint.max_arb_kbps,
+                            endpoint.max_data_kbps, endpoint.feature_bits,
+                            len(label), 0) + label
+        return struct.pack("<BB", 5, len(value)) + value
+
+    duplicate = struct.pack(bstp.DEVICE_INFO_HDR_FMT, 1, 2, 0) + \
+        endpoint_tlv(ep0) + endpoint_tlv(ep0)
+    try:
+        bstp.DeviceInfo.decode(duplicate)
+        duplicate_rejected = False
+    except bstp.BstpError:
+        duplicate_rejected = True
+    check("DEVICE_INFO duplicate endpoint rejected", duplicate_rejected)
+
+    count_mismatch = struct.pack(bstp.DEVICE_INFO_HDR_FMT, 1, 2, 0) + \
+        endpoint_tlv(ep0)
+    try:
+        bstp.DeviceInfo.decode(count_mismatch)
+        mismatch_rejected = False
+    except bstp.BstpError:
+        mismatch_rejected = True
+    check("DEVICE_INFO count mismatch rejected", mismatch_rejected)
+
+    try:
+        bstp.DeviceInfo.decode(struct.pack(bstp.DEVICE_INFO_HDR_FMT, 1, 1, 0) +
+                               b"\x05\x10\x00")
+        truncated_rejected = False
+    except bstp.BstpError:
+        truncated_rejected = True
+    check("DEVICE_INFO truncated descriptor rejected", truncated_rejected)
+
+    caps = DeviceCapabilities("device", True, back)
+    check("caps present endpoint", caps.is_present(0) and not caps.is_present(1))
+    check("caps only present channels", caps.available_channels == [0])
+    check("caps can_tx present", caps.can_tx(0))
+    check("caps rejects absent", not caps.can_tx(1) and
+          not caps.can_configure(1))
+
+    legacy = DeviceCapabilities("legacy", False, back)
+    check("legacy enables CAN-FD 1", legacy.is_present(0) and legacy.can_tx(0))
+    check("legacy rejects other endpoints", not legacy.is_present(1))
+    unknown = DeviceCapabilities()
+    check("unknown profile disables TX", not unknown.can_tx(0) and
+          unknown.available_channels == [])
+
+
+def test_project_errors():
+    print("project error inputs / v2 migration")
+    import tempfile
+    from BusSpyTool.core.project import Project, PROJECT_VERSION
+
+    with tempfile.TemporaryDirectory() as tmp:
+        bad = os.path.join(tmp, "bad.bsp")
+        with open(bad, "w", encoding="utf-8") as handle:
+            handle.write("{not json")
+        try:
+            Project.load(bad)
+            bad_json_rejected = False
+        except ValueError:
+            bad_json_rejected = True
+        check("project non-JSON rejected", bad_json_rejected)
+
+        wrong_top = os.path.join(tmp, "list.bsp")
+        with open(wrong_top, "w", encoding="utf-8") as handle:
+            handle.write("[]")
+        try:
+            Project.load(wrong_top)
+            wrong_top_rejected = False
+        except ValueError:
+            wrong_top_rejected = True
+        check("project wrong top-level rejected", wrong_top_rejected)
+
+        older = os.path.join(tmp, "v1.bsp")
+        with open(older, "w", encoding="utf-8") as handle:
+            json.dump({"version": 1, "name": "旧工程"}, handle)
+        project = Project.load(older)
+        check("project v1 migrates", project.name == "旧工程" and
+              project.hardware == {})
+        project.path = os.path.join(tmp, "v2.bsp")
+        project.hardware = {"profile": "BSP-HW-0.1.0",
+                            "endpoints": [0]}
+        check("project v2 save", project.save())
+        with open(project.path, encoding="utf-8") as handle:
+            saved = json.load(handle)
+        check("project v2 version", saved["version"] == PROJECT_VERSION)
+        reopened = Project.load(project.path)
+        check("project hardware round-trip",
+              reopened.hardware.get("profile") == "BSP-HW-0.1.0" and
+              reopened.hardware.get("endpoints") == [0])
+
+        future = os.path.join(tmp, "future.bsp")
+        with open(future, "w", encoding="utf-8") as handle:
+            json.dump({"version": PROJECT_VERSION + 1, "name": "future"},
+                      handle)
+        check("project higher version still opens",
+              Project.load(future).name == "future")
+
+
 def main():
     print("=" * 56)
     print("BusSpyTool core selftest")
@@ -729,6 +877,7 @@ def main():
                  test_trace_and_database_ownership, test_arxml_network,
                  test_native_dbc, test_native_arxml,
                  test_e2e, test_e2e_standard, test_protocol_extensions,
+                 test_device_info, test_project_errors,
                  test_project, test_mock_device):
         test()
     print("=" * 56)

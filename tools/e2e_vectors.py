@@ -48,12 +48,16 @@ def run_crc_vectors():
 def run_profile_vectors():
     # Profile 1 / 11 BOTH
     for profile in ("1", "11"):
-        first, cfg = protect(profile, bytes(8), 0, data_id=0x0123)
+        extra = {"data_id_mode": 0} if profile == "1" else {}
+        first, cfg = protect(profile, bytes(8), 0, data_id=0x0123, **extra)
         check(f"P{profile} both #1", first.hex(), "cc00000000000000")
-        second, _ = protect(profile, bytes(8), 1, data_id=0x0123)
+        second, _ = protect(profile, bytes(8), 1, data_id=0x0123, **extra)
         check(f"P{profile} both #2", second.hex(), "9101000000000000")
         ok, counter = cfg.check(first)
         check(f"P{profile} check", (ok, counter), (True, 0))
+
+    default_low, _ = protect("1", bytes(8), 0, data_id=0x0123)
+    check("P01 default mode LOW", default_low.hex(), "ce00000000000000")
 
     # Profile 1 ALT / LOW / NIBBLE, Profile 11 NIBBLE
     alt0, _ = protect("1", bytes(8), 0, data_id=0x0123, data_id_mode=1)

@@ -83,6 +83,7 @@ class UdpTransport(Transport):
         self.local_port = local_port if local_port is not None else port + 1
         self._sock: Optional[socket.socket] = None
         self.bad_packets = 0
+        self.version_error: Optional[int] = None
 
     @property
     def description(self) -> str:
@@ -132,6 +133,9 @@ class UdpTransport(Transport):
                 break
             try:
                 out.append(Packet.decode(raw))
+            except bstp.PacketVersionError as error:
+                self.version_error = error.version
+                self.bad_packets += 1
             except bstp.BstpError:
                 # 整包丢弃并计数，不做部分解析
                 self.bad_packets += 1
@@ -158,6 +162,7 @@ class SerialTransport(Transport):
         self._buf = bytearray()
         self.bad_packets = 0
         self.resync_bytes = 0
+        self.version_error: Optional[int] = None
 
     @property
     def description(self) -> str:
@@ -283,6 +288,9 @@ class SerialTransport(Transport):
             del self._buf[:total]
             try:
                 out.append(Packet.decode(raw))
+            except bstp.PacketVersionError as error:
+                self.version_error = error.version
+                self.bad_packets += 1
             except bstp.BstpError:
                 self.bad_packets += 1
         return out

@@ -7,7 +7,7 @@
 >
 > 另一种树莓派 + SocketCAN 方案尚未实现；本文描述 MCU 固件路线，两者无代码共用。
 
-## 当前状态（当前固件 0.3.0；下一验收目标 0.3.1）
+## 当前状态（当前固件 0.3.1；0.3.1 验收进行中）
 
 | 部分 | 状态 |
 |---|---|
@@ -17,10 +17,10 @@
 | DBC / ARXML | ✅ 运行时加载、信号编解码、ARXML 节点方向和 E2E 元数据 |
 | 上位机 GUI / CLI | ✅ 已实现；测试报告记录过 Windows/Linux GUI 与真实单路硬件验证 |
 | 工程文件 | ✅ `.bsp` 保存/加载已实现；详见 5.4 |
-| **ESP32 产品固件** | ✅ `firmware/VERSION` 为 0.3.0；报告记录单路 MCP2518FD、BSTP、配置、周期调度和 E2E 能力 |
+| **ESP32 产品固件** | ✅ `firmware/VERSION` 为 0.3.1；单路 MCP2518FD、BSTP、配置、周期调度、E2E 与 `DEVICE_INFO` 端点清单已实现 |
 | **多物理 CAN 控制器** | ❌ 尚未实现；通道 ID 已预留，不能据此宣称多路并发可用 |
 | W5500 裸 UDP / SOME-IP | ❌ 固件侧尚未实现；上位机页面/协议规划不代表设备端可用 |
-| **正式验收目标** | ⚠️ 0.3.0 不再作为本轮测试目标；新设计功能完成后以 0.3.1 候选版正式验收。历史报告中 0.3.0 实测记录需按版本、构建产物和原始日志核验，不作为 0.3.1 的验收证据 |
+| **正式验收目标** | ✅ 0.3.1 候选版；按 `TEST_PLAN_0.3.1.md` 执行并记录证据。0.3.0 历史结果不作为 0.3.1 验收证据 |
 
 > **CAN-FD 能力对齐基线（同星 TOSUN）**：见 [`TOSUN_PARITY.md`](TOSUN_PARITY.md)。
 > 该文列出设备层/控制器层/工具层全部 CAN-FD 能力、IniMap 反编译证据
@@ -31,7 +31,7 @@
 > 构建/烧录用 `tools/build_firmware.sh` / `tools/flash_firmware.sh`。
 > 详见 [`LINUX_WORKSTATION.md`](LINUX_WORKSTATION.md)。
 
-固件版本由 `firmware/VERSION` 管理，并由设备在 `HELLO_ACK` 上报；上位机版本独立管理，
+固件版本由 `firmware/VERSION` 管理，并由设备在 `HELLO_ACK` 与 `DEVICE_INFO` 上报；上位机版本独立管理，
 两者不绑定。当前源码版本仍为 0.3.0；按本轮决策，待新设计功能完成后将以 0.3.1 发布并正式测试。
 历史报告中的 0.3.0 结果不替代 0.3.1 验收，也不能把固件版本号本身当成测试通过证明。
 
@@ -335,6 +335,7 @@ PC → 设备                          设备 → PC
 0x01 HELLO          握手            0x81 HELLO_ACK   设备信息(serial/fw_ver/能力位)
 0x02 CFG_SET        配置下发        0x82 CFG_ACK
 0x03 CFG_GET        配置读回        0x84 CFG_INFO    类型/模式/时序/过滤/能力
+0x04 GET_DEVICE_INFO 设备清单        0x85 DEVICE_INFO  型号/硬件 profile/端点/能力
 0x10 TX_FRAME       发帧(可批量)    0x90 RX_FRAME    收帧(批量)
 0x11 CYC_SET        周期表增删改    0x91 STAT        状态心跳 1Hz
 0x12 FILTER_SET     过滤表          0x92 TX_ACK      同步发送结果
@@ -534,13 +535,13 @@ BSP-HW-MAJOR.MINOR.PATCH
 - **PATCH**：不改变外部接口和端点能力的制造修正或等效器件替代。
 - BOM 修订号、生产批次号与 PCB 丝印分别管理；等效替料只更新 BOM，不因批次变化误增硬件版本。供应商开发板丝印（例如 `V1.4`）不是 BusSpy 产品硬件版本。
 
-当前 ESP32-S3 开发板加单路 MCP2518FD 模块属于开发原型，标识为 **`BSP-HW-0.1.0`**，仅描述当前原型配置，不代表已冻结的产品 PCB。首版产品 PCB 从 **`BSP-HW-1.0.0`** 开始；产品定版前须冻结原理图、PCB、BOM、端点清单和针脚映射。
+当前 ESP32-S3 开发板加单路 MCP2518FD 模块属于开发原型，标识为 **`BSP-HW-0.1.0`**，由 0.3.1 固件的 `DEVICE_INFO` 上报；仅描述当前原型配置，不代表已冻结的产品 PCB。首版产品 PCB 从 **`BSP-HW-1.0.0`** 开始；产品定版前须冻结原理图、PCB、BOM、端点清单和针脚映射。
 
 BSTP endpoint ID 是稳定的物理端点标识。当前规划的 0–5 见 [`HARDWARE_PINOUT.md`](HARDWARE_PINOUT.md)；ID 被保留不表示端口已装配或驱动已实现，已发布 ID 不因 PCB 修订重新编号。设备能力发现需在后续协议版本增加可选、带版本/长度的 `GET_DEVICE_INFO` / `DEVICE_INFO` 消息（或等价 TLV），至少报告：
 
 | 字段 | 含义 |
 |---|---|
-| 产品型号、硬件版本、硬件 profile、序列号 | 标识设备及其板级配置；固件版本仍由现有 `HELLO_ACK` 单独报告 |
+| 产品型号、硬件版本、硬件 profile、序列号、固件版本 | 标识设备及其板级配置；固件版本同时在 `HELLO_ACK` 与 `DEVICE_INFO` 上报，便于一次查询 |
 | `endpoint_id`、总线类型、`present` 状态 | 描述固定 ID 对应的实际装配端点；未装配的预留端点须明确报告为不存在 |
 | 支持模式与端点能力 | CAN Classic、CAN FD、ISO/non-ISO、BRS、速率上限、过滤/时间戳等按端点报告 |
 
@@ -550,7 +551,7 @@ BSTP endpoint ID 是稳定的物理端点标识。当前规划的 0–5 见 [`HA
 
 #### 上位机握手与版本兼容策略
 
-上位机不通过 `firmware_version >= 某版本` 推断某项硬件或功能是否存在。固件版本用于诊断、最低支持版本检查和升级提示；功能适配依据 BSTP 协议版本、显式功能位和 `DEVICE_INFO` 清单。当前 `HELLO_ACK` 只报告固件版本及少量协议特性位；端点清单尚未实现。
+上位机不通过 `firmware_version >= 某版本` 推断某项硬件或功能是否存在。固件版本用于诊断、最低支持版本检查和升级提示；功能适配依据 BSTP 协议版本、显式功能位和 `DEVICE_INFO` 清单。`HELLO_ACK` 的 `DEVICE_INFO` 能力位指示是否支持 `GET_DEVICE_INFO`；清单包含型号、硬件版本/profile、序列号和逐端点能力。
 
 未来连接流程：
 

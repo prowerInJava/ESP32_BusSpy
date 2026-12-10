@@ -100,7 +100,11 @@ def load_e2e_class_file(path: str) -> Dict[str, E2EConfig]:
                     raw.get("CRCOffsetBits", 0) or 0)
                 group.counter_offset_bits = int(
                     raw.get("CounterOffsetBits", 8) or 8)
-                group.data_id_mode = int(raw.get("DataIDMode", 0) or 0)
+                mode_value = raw.get("DataIDMode", -1)
+                group.data_id_mode = (int(mode_value)
+                                      if mode_value is not None else -1)
+                if group.data_id_mode < 0:
+                    group.data_id_mode = 2 if group.profile == "1" else 0
                 dataid_list = raw.get("DataIDList")
                 values = []
                 if isinstance(dataid_list, (list, tuple)):
