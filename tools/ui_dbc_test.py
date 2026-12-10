@@ -61,6 +61,7 @@ def main(argv=None):
 
     from BusSpyTool.ui.main_window import MainWindow, CONN_MOCK
     from BusSpyTool.core.mock import MockDevice
+    from BusSpyTool.ui.send_page import SendEntry
     from BusSpyTool.ui.signal_editor import SignalEditorDialog
 
     outdir = Path(args.out)
@@ -123,6 +124,28 @@ def main(argv=None):
     shot(window, outdir, "01_trace.png")
     check("Trace 有报文", len(window.buffer.aggregates()) > 0,
           f"{len(window.buffer.aggregates())} aggregates")
+    trace = window._pages["trace"]
+    trace_types = {
+        trace.tree.set(iid, "type")
+        for iid in trace.tree.get_children()
+        if trace.tree.set(iid, "type")
+    }
+    check("Trace 显示帧类型",
+          "type" in trace.tree["columns"]
+          and bool(trace_types)
+          and trace_types <= {"CAN", "CAN-FD", "CAN-FD/BRS", "CAN-FD/ESI",
+                              "CAN-FD/BRS/ESI", "RTR", "ERR"},
+          str(sorted(trace_types)))
+
+    send = window._pages["send"]
+    check("发送页冷启动默认不预置可发送帧",
+          not send.id_var.get().strip()
+          and not send.data_var.get().strip()
+          and not send.fd_var.get()
+          and not send.brs_var.get()
+          and send.period_var.get() == "0",
+          f"id={send.id_var.get()!r}, data={send.data_var.get()!r}, "
+          f"fd={send.fd_var.get()}, brs={send.brs_var.get()}")
 
     # Add a representative spread of DBC signals to the live signal table.
     picks = []
@@ -143,7 +166,6 @@ def main(argv=None):
     shot(window, outdir, "02_signals.png")
 
     # Pick a DBC message and edit one signal in the dialog.
-    send = window._pages["send"]
     window.notebook.select(2)
     tx_info = next((info for info in db.messages if info.signals), None)
     check("可选 TX 报文", tx_info is not None, tx_info.name if tx_info else "")
@@ -166,6 +188,14 @@ def main(argv=None):
             send.name_var.set(tx_info.name)
             send.period_var.set("20")
             send._add_entry()
+            stored_entry = send.to_config()[0]
+            restored_entry = SendEntry.from_config(stored_entry)
+            check("发送项保留数据库身份",
+                  stored_entry["database"] == os.path.abspath(db.path)
+                  and restored_entry.database_path
+                  == os.path.abspath(db.path)
+                  and restored_entry.message_name == tx_info.name,
+                  str(stored_entry))
             pump(window, 0.5)
             shot(window, outdir, "03_send.png")
             dialog = SignalEditorDialog(window, window, tx_info, raw)

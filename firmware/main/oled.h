@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "esp_err.h"
@@ -21,6 +22,10 @@ void oled_clear_buffer(void);
 
 /* Draw 5x7 ASCII text at (x, y). Unsupported characters are skipped. */
 void oled_draw_text(const char *text, int x, int y);
+
+/* Single pixel and line primitives (for small status icons). */
+void oled_set_pixel(int x, int y, bool on);
+void oled_draw_line(int x0, int y0, int x1, int y1);
 
 /* Right-align text ending at right_x. */
 void oled_draw_text_right(const char *text, int right_x, int y);

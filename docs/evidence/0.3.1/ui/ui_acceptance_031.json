@@ -1,0 +1,147 @@
+{
+  "results": [
+    {
+      "case": "GUI-14",
+      "name": "cold-start send defaults",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "case": "GUI-15",
+      "name": "wifi default off",
+      "status": "PASS",
+      "detail": "ui=False dev=False"
+    },
+    {
+      "case": "GUI-15",
+      "name": "wifi power adjustable",
+      "status": "PASS",
+      "detail": "Wi-Fi 关 · 8 dBm"
+    },
+    {
+      "case": "GUI-15",
+      "name": "wifi switch reflects state",
+      "status": "PASS",
+      "detail": "Wi-Fi 开 · 8 dBm"
+    },
+    {
+      "case": "GUI-01",
+      "name": "signal page starts empty",
+      "status": "PASS",
+      "detail": "0 items"
+    },
+    {
+      "case": "GUI-02",
+      "name": "known signal value",
+      "status": "PASS",
+      "detail": "42"
+    },
+    {
+      "case": "GUI-06",
+      "name": "fixed aggregation RX count",
+      "status": "PASS",
+      "detail": "100"
+    },
+    {
+      "case": "GUI-06",
+      "name": "aggregate direction Tx/Rx",
+      "status": "PASS",
+      "detail": "Tx/Rx"
+    },
+    {
+      "case": "GUI-07",
+      "name": "scroll mode rows",
+      "status": "PASS",
+      "detail": "664"
+    },
+    {
+      "case": "GUI-08",
+      "name": "CAN type",
+      "status": "PASS",
+      "detail": "CAN"
+    },
+    {
+      "case": "GUI-08",
+      "name": "FD/BRS/ESI types",
+      "status": "PASS",
+      "detail": "{'123': 'CAN', '1A0': 'CAN', '245': 'CAN-FD/BRS', '2B1': 'CAN-FD/BRS', '300': 'CAN', '18FEF100x': 'CAN', '125': 'CAN-FD/BRS', '00000123x': 'CAN-FD/BRS', '321': 'CAN', '400': 'CAN', '401': 'CAN', '402': 'CAN', '403': 'CAN', '404': 'CAN', '405': 'CAN', '406': 'CAN', '407': 'CAN', '500': 'CAN', '501': 'CAN-FD', '502': 'CAN-FD/BRS', '503': 'CAN-FD/BRS/ESI', '504': 'RTR', '505': 'ERR'}"
+    },
+    {
+      "case": "GUI-08",
+      "name": "RTR/ERR types",
+      "status": "PASS",
+      "detail": "RTR/ERR"
+    },
+    {
+      "case": "GUI-09",
+      "name": "known frame name",
+      "status": "PASS",
+      "detail": "TestClassic"
+    },
+    {
+      "case": "GUI-09",
+      "name": "unknown frame visible",
+      "status": "PASS",
+      "detail": "['00000123x', '123', '125', '18FEF100x', '1A0', '245', '2B1', '300', '321', '400', '401', '402', '403', '404', '405', '406', '407', '500', '501', '502', '503', '504', '505', '6AA']"
+    },
+    {
+      "case": "GUI-13",
+      "name": "pending queue bounded",
+      "status": "PASS",
+      "detail": "pending=500 dropped=700"
+    },
+    {
+      "case": "GUI-12",
+      "name": "project save",
+      "status": "PASS",
+      "detail": "1"
+    },
+    {
+      "case": "GUI-12",
+      "name": "project hardware snapshot",
+      "status": "PASS",
+      "detail": "{'source': 'device', 'profile': 'mock single CAN-FD', 'version': 'BSP-HW-0.1.0', 'model': 'BusSpy Mock', 'serial': 'MOCK00000001', 'endpoints': [0]}"
+    },
+    {
+      "case": "GUI-03",
+      "name": "manual/existing script",
+      "status": "BLOCKED",
+      "detail": "由 ui_arxml_test 覆盖：当前通道 RX 选择器"
+    },
+    {
+      "case": "GUI-04",
+      "name": "manual/existing script",
+      "status": "BLOCKED",
+      "detail": "需要无 RX 信号的 ARXML 通道 fixture"
+    },
+    {
+      "case": "GUI-05",
+      "name": "manual/existing script",
+      "status": "BLOCKED",
+      "detail": "需要 ARXML 节点切换交互"
+    },
+    {
+      "case": "GUI-10",
+      "name": "manual/existing script",
+      "status": "BLOCKED",
+      "detail": "需要两个同 ID 数据库 fixture 的 UI 交互"
+    },
+    {
+      "case": "GUI-11",
+      "name": "manual/existing script",
+      "status": "BLOCKED",
+      "detail": "信号编辑器位布局需人工核对"
+    },
+    {
+      "case": "GUI-15",
+      "name": "manual/existing script",
+      "status": "BLOCKED",
+      "detail": "开启 Wi-Fi 的警告弹窗需人工确认"
+    }
+  ],
+  "summary": {
+    "pass": 17,
+    "fail": 0,
+    "blocked": 6
+  }
+}

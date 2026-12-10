@@ -972,7 +972,10 @@ esp_err_t mcp2518fd_set_tdc(uint8_t mode, int8_t offset)
     if (s_offline) {
         return ESP_OK;
     }
-    return request_mode(REQOP_NORMAL_FD);
+    /* Restore the selected controller mode.  Hardcoding Normal here used to
+     * drop Listen-Only/Internal-Loopback whenever CFG_SET also changed TDC
+     * (CFG_SET always writes TDC after timing). */
+    return request_mode(mode_to_reqop(s_ctrl_mode));
 }
 
 esp_err_t mcp2518fd_get_tdc(uint8_t *mode, int8_t *offset)

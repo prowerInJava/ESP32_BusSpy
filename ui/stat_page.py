@@ -68,6 +68,16 @@ class StatPage(tb.Frame):
                   "cyc_miss > 0 表示固件周期引擎错过了发送时刻，"
                   "jitter p99 是周期发送的实测抖动。"))
         hint.pack(fill=X, pady=(12, 0), anchor=W)
+        self.apply_theme()
+
+    def apply_theme(self, dark=None) -> None:
+        if dark is None:
+            r, g, b = self.owner.winfo_rgb(self.owner.style.colors.bg)
+            dark = (r + g + b) < 3 * 32768
+        style = "inverse-dark" if dark else "inverse-light"
+        for label in (list(self._device_values.values()) +
+                      list(self._host_values.values())):
+            label.configure(bootstyle=style)
 
     @staticmethod
     def _add_row(parent, title):
@@ -106,8 +116,9 @@ class StatPage(tb.Frame):
             bootstyle=f"inverse-{miss_style}")
         set_text("jitter", (f"{stat.jitter_p99_us} us"
                             if stat.cyc_slots_active else "未采集"))
-        set_text("link", ("以太网 " if stat.link_up else "") +
-                 ("Wi-Fi" if stat.wifi_up else "") or "未连接")
+        wifi_text = f"Wi-Fi {'开' if stat.wifi_up else '关'} " \
+                    f"({stat.wifi_power_dbm} dBm)"
+        set_text("link", ("以太网 / " if stat.link_up else "") + wifi_text)
 
     def _refresh_host(self):
         buffer = self.owner.buffer

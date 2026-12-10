@@ -13,6 +13,10 @@ ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / 
 - 固件：[`docs/FIRMWARE_CODE_GUIDE_CN.md`](docs/FIRMWARE_CODE_GUIDE_CN.md)
 - 上位机：[`docs/HOST_CODE_GUIDE_CN.md`](docs/HOST_CODE_GUIDE_CN.md)
 - 测试报告：[`docs/TEST_REPORT.md`](docs/TEST_REPORT.md)
+- 0.3.1 完整测试计划：[`docs/TEST_PLAN_0.3.1.md`](docs/TEST_PLAN_0.3.1.md)
+- 0.3.1 验收报告：[`docs/TEST_REPORT_0.3.1.md`](docs/TEST_REPORT_0.3.1.md)
+- 0.3.2 验收报告：[`docs/TEST_REPORT_0.3.2.md`](docs/TEST_REPORT_0.3.2.md)
+- 1.0.1.0 上位机测试报告：[`docs/TEST_REPORT_1.0.1.0.md`](docs/TEST_REPORT_1.0.1.0.md)
 - 2026-12-03 信号/E2E UI 测试：[`docs/TEST_REPORT_2026-12-03.md`](docs/TEST_REPORT_2026-12-03.md)
 - MCP 时钟参考接线：[`docs/CLOCK_SYNC_WIRING.md`](docs/CLOCK_SYNC_WIRING.md)
 - 双路 CAN-FD 时钟同步设计：[`docs/CLOCK_SYNC_DUAL_CAN.md`](docs/CLOCK_SYNC_DUAL_CAN.md)
@@ -25,16 +29,45 @@ ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / 
 | 部分 | 状态 |
 |---|---|
 | 上位机（GUI + CLI） | ✅ 可用，Windows / Linux 双平台实测通过 |
-| BSTP 协议 / 传输层 / 数据库 | ✅ 可用，自测全绿 |
+| BSTP 协议 / 传输层 / 数据库 | ✅ 已实现；以目标 commit 的回归结果为准 |
 | 模拟设备 | ✅ 可用，**无硬件也能完整演示** |
 | 信号收发 / E2E | ✅ 发送页支持按 DBC/ARXML 报文编辑信号、编码为原始帧；E2E 从 ARXML `END-TO-END-PROTECTION-SET` 自动解析，旧式 G 与标准 Profile 1/2/4/5/6/7/11/22 的 TX Protect/RX Check 已接入，含 `Fault=crc/counter` 注入、counter 连续性检查与参考向量；固件周期槽支持 P01/P11 pre-TX。详见 [`docs/E2E_PROFILES.md`](docs/E2E_PROFILES.md) |
-| ESP32 固件 | 🧪 产品固件 `firmware/`：MCP2518FD 500k/2M FD、BSTP over UART0/原生 USB CDC、控制器类型（Classic/ISO/non-ISO）、模式（Normal/Listen-only/Loopback）、原始位时序、硬件/软件过滤、同步发送 TX_ACK、周期暂停/恢复/无补偿、分类型统计与配置读回已实现；TDC、64 位 RX 时间戳、BUS OFF/复位、Wi-Fi 配网、OLED headless 运行保持。`demo/` 保留 OLED / Wi-Fi / BLE 验证固件 |
-| P1–P4 对齐同星 | ✅ 单通道能力、配置读回、周期语义、E2E 已收尾；剩余为第二路 CAN-FD/经典 CAN 通道与无线 UDP/TCP 数据通道，见 [`docs/TOSUN_PARITY.md`](docs/TOSUN_PARITY.md) |
+| ESP32 固件 | 🧪 `firmware/VERSION` 当前为 0.3.2；新增 `GET_DEVICE_INFO`/`DEVICE_INFO` 硬件 profile 与端点清单、主机能力协商/legacy 兼容和端点 gating。验收计划见 [`docs/TEST_PLAN_0.3.1.md`](docs/TEST_PLAN_0.3.1.md) |
+| 多路 CAN / W5500 | ⏳ 端点 ID 与接口预留不等于控制器已接入；多路控制器、并发负载和 W5500 固件仍未完成 |
+| ASC/BLF 录制 | ⏳ 目前只有有限 Trace 缓冲导出 CSV；实时 ASC 尚未实现，BLF 读写范围未决定 |
 | 构建/烧录环境 | Linux 工作站见 [`docs/LINUX_WORKSTATION.md`](docs/LINUX_WORKSTATION.md)；macOS 使用 [`docs/MACOS_BUILD_FLASH.md`](docs/MACOS_BUILD_FLASH.md)，支持 ESP-IDF v6.1.1 |
 | 能力基线（对齐同星 CAN-FD） | 📋 [`docs/TOSUN_PARITY.md`](docs/TOSUN_PARITY.md)，含 IniMap 反编译结论与分阶段验收 |
 | P0 测试计划（单路 CAN-FD） | 📋 [`docs/P0_TEST_PLAN.md`](docs/P0_TEST_PLAN.md)，内部回环 / ZQWL 对端 / 5–8 Mbps 分级；对端工具 `tools/zqwl_peer.py` |
 
-版本号暂不启用，界面与 CLI 一律显示「开发版」。启用后上位机与固件**分开管理**。
+上位机与固件版本分开管理；固件版本由 `firmware/VERSION` 定义，上位机版本由
+根目录 `HOST_VERSION` 定义（当前 `1.0.1.0`，变更见 [`CHANGELOG.md`](CHANGELOG.md)）。
+
+## Wi-Fi 射频（默认关闭）
+
+设备 Wi-Fi 默认关闭。需要网页配置时打开「设备 → Wi-Fi 设置…」，里面有射频
+开关和 2–20 dBm 功率滑动条；开关关闭时滑动条不可用。也可以走 CLI：
+
+```bash
+python -m BusSpyTool.cli wifi --usb /dev/ttyACM0 --on      # 开启
+python -m BusSpyTool.cli wifi --usb /dev/ttyACM0 --off     # 关闭（默认）
+python -m BusSpyTool.cli wifi --usb /dev/ttyACM0 --power 8 # 最大 8 dBm
+```
+
+免按键烧录（固件收到命令后重启进 ROM 下载模式）：
+
+```bash
+python -m BusSpyTool.cli download --usb /dev/ttyACM0
+```
+烧录时用 `--after=watchdog-reset`，烧完会自动回到应用。
+
+开启前界面会弹出 CAN 干扰警告：实测本板 Wi-Fi 打开时 2.4 GHz 射频会完全压制
+CAN 总线（设备 NO ACK、对端 0 帧），关闭后立即恢复。做总线测试或正式验收前
+必须关闭 Wi-Fi；功率可在 2–20 dBm 之间调整，默认 2 dBm。
+
+OLED 右上角显示 Wi-Fi 图标：关闭时为扇形 + 斜杠；开启后按当前发射功率显示
+1–4 格（2–7 dBm 1 格、8–13 2 格、14–19 3 格、20 4 格）。最小 2 dBm 是
+ESP-IDF `esp_wifi_set_max_tx_power()` 的硬件下限（单位 0.25 dBm，范围 8–84
+即 2–20 dBm），1 dBm 会被拒绝。
 
 ## 启动、工程与界面状态
 
@@ -51,7 +84,7 @@ ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / 
 ## 信号收发 / E2E 快速流程
 
 1. 加载 ARXML/DBC，在数据库对话框选择逻辑通道和要模拟的节点；
-2. `信号` 页会自动加载当前通道的 RX 信号，显示物理值、更新次数和 E2E 状态；
+2. `信号` 页默认不铺开数据库信号；用“添加信号…”精确选择，或从当前 ARXML 通道的 RX 报文选择需要监视的信号；
 3. `发送` 页选择 `ARXML 通道`，物理通道自动锁定为 **CAN-FD 1**；
 4. 点 `从数据库选…` 选择报文，再点 `信号编辑…` 修改信号物理值；
 5. ARXML 的 `END-TO-END-PROTECTION-SET` 会自动解析为 E2E 组；
@@ -60,7 +93,7 @@ ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / 
    `CYC_SET` 调度。
 
 注意：当前只有一路物理 CAN-FD；ARXML 的 ZCU/Chassis/Safety 等逻辑通道
-都映射到 CAN-FD 1。
+都映射到 CAN-FD 1。逻辑 channel 与物理 endpoint 是两种身份，不可互相替代。
 
 ## 快速开始（不需要任何硬件）
 
@@ -86,14 +119,25 @@ python -m BusSpyTool.tools.uitest --seconds 10 --tab 1 --autograph 6 \
 
 `--autograph` 会自动往波形页加曲线，`--shot out.png` 可截图。
 
+## 上位机可执行文件
+
+Windows / Linux 用 PyInstaller 打 onedir 包：
+
+```bash
+python tools/build_exe.py
+```
+
+产物在 `release/host/<platform>/BusSpyTool/`，版本来自 `HOST_VERSION`；
+Release 压缩包为 `release/host/BusSpyTool-<version>-<platform>.zip`。
+
 ## 界面
 
 | 页签 | 内容 |
 |---|---|
-| **Trace** | 实时帧流。**固定模式**按 ID 聚合（行数不随时间增长，高负载不卡）、**滚动模式**看时序细节。行可展开看信号解码 |
+| **Trace** | 实时帧流。固定模式按物理通道/ID/IDE 聚合，滚动模式看时序细节；显示 CAN/CAN-FD、BRS/ESI 和方向。行可展开看信号解码 |
 | **波形** | 信号曲线，Canvas 自绘。阶梯渲染、各自缩放 / 共用 Y 轴、游标、时间窗口 1s–5min |
 | **发送** | 单帧与周期发送。**周期发送下发到固件本地调度**，不是 PC 定时器 |
-| **信号** | 信号当前值监控，只解码被监视的报文 |
+| **信号** | 只显示主动选择的信号，按被监视报文解码 |
 | **统计** | 设备侧（固件 STAT）与上位机侧计数**分开显示** —— 两边对不上就是链路丢包 |
 | **以太网** | 裸 UDP / SOME/IP（界面先行，待固件） |
 | **日志** | 程序日志 |
@@ -104,10 +148,10 @@ DBC 解析/编解码已有可选 C++ 原生后端（`native/`，C ABI + ctypes�
 cantools。ARXML 的通道/节点/路由元数据已走原生 C++（Phase 2a），信号解析
 和编解码仍用 cantools；Phase 2b 再原生化信号树。
 
-ARXML 额外支持多通道与模拟节点选择：加载后先选 `ZCU_CANFD1` / `ChassisCANFD1` /
-`SafetyCANFD13` 等其中一个通道，再勾选要模拟的 ECU。勾选 ADCU 表示发送 ADCU 报文，
-勾选 BCM/PSCM/FLR 等表示向 ADCU 发送这些节点的报文；发送面板只列出当前模拟节点的
-TX 报文，Trace/信号/波形仍解码当前通道全部报文。加载大 ARXML 时显示进度条。
+ARXML 额外支持逻辑通道与模拟节点选择：加载后选择 `ZCU_CANFD1` / `ChassisCANFD1` /
+`SafetyCANFD13` 等通道，再选择要模拟的 ECU。发送面板只列当前模拟节点的 TX 报文；
+Trace 解码匹配当前物理端点/逻辑通道的报文，信号页和波形页只处理用户主动加入的监视项。
+加载大 ARXML 时显示进度条。
 
 ## 命令行（无界面，可在无 X 的机器上跑）
 

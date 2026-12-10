@@ -204,18 +204,44 @@ class GraphPage(tb.Frame):
     # ---------- 工程序列化 ----------
 
     def to_config(self) -> list:
-        return [{"message": s.message.name, "signal": s.signal.name,
-                 "color": s.color}
-                for s in self.series.values()]
+        items = []
+        for series in self.series.values():
+            message = series.message
+            database = self.owner.databases.database_for_message(message)
+            items.append({
+                "message": message.name,
+                "signal": series.signal.name,
+                "color": series.color,
+                "chn": message.chn,
+                "channel": message.channel,
+                "frame_id": message.frame_id,
+                "is_extended": message.is_extended,
+                "database": database.path if database else None,
+            })
+        return items
 
     def from_config(self, items) -> None:
         self.legend.delete(*self.legend.get_children())
         self.series.clear()
         self._rebuild_watch()
-        by_name = {m.name: m for m in self.owner.databases.all_messages()}
         picks = []
         for entry in items or []:
-            message = by_name.get(entry.get("message"))
+            name = entry.get("message")
+            if not name:
+                continue
+            if all(key in entry for key in
+                   ("chn", "frame_id", "is_extended")):
+                matches = self.owner.databases.messages_for_identity(
+                    name, entry.get("frame_id", 0),
+                    bool(entry.get("is_extended", False)),
+                    int(entry.get("chn", 0)), entry.get("channel"),
+                    entry.get("database"))
+                message = matches[0] if matches else None
+            else:
+                # v1 project: no endpoint identity, best-effort by name.
+                message = next(
+                    (m for m in self.owner.databases.all_messages()
+                     if m.name == name), None)
             if message is None:
                 continue
             signal = next((s for s in message.signals

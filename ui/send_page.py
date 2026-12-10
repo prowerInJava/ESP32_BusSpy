@@ -10,6 +10,7 @@
 
 可以直接填 hex 数据，也可以从已加载的数据库里挑报文自动带出长度与名称。
 """
+import os
 import threading
 from dataclasses import replace
 import tkinter as tk
@@ -25,6 +26,9 @@ from BusSpyTool.ui import ui_px
 from BusSpyTool.ui.dialogs import messagebox, simpledialog
 from BusSpyTool.ui.signal_editor import SignalEditorDialog
 from BusSpyTool.ui.trace_page import CHN_NAMES
+from BusSpyTool.utils.logger import logger
+
+_E2E_IDENTITY_ERROR = object()
 
 
 class SendEntry:
@@ -35,11 +39,14 @@ class SendEntry:
     """
 
     def __init__(self, frame: Frame, period_ms: float = 0.0, name: str = "",
-                 message_name: str = ""):
+                 message_name: str = "", database_path: str = "",
+                 message_channel: Optional[str] = None):
         self.frame = frame
         self.period_ms = period_ms
         self.name = name
         self.message_name = message_name
+        self.database_path = database_path
+        self.message_channel = message_channel
         self.slot_id: Optional[int] = None
         self.host_stop: Optional[threading.Event] = None
         self.host_thread: Optional[threading.Thread] = None
@@ -62,6 +69,8 @@ class SendEntry:
             "data": frame.data_text(),
             "period_ms": self.period_ms,
             "message": self.message_name,
+            "database": self.database_path,
+            "channel": self.message_channel,
         }
 
     @classmethod
@@ -80,7 +89,9 @@ class SendEntry:
             ide=bool(item.get("ext", False)),
             tx=True)
         return cls(frame, float(item.get("period_ms", 0) or 0),
-                   str(item.get("name", "")), str(item.get("message", "")))
+                   str(item.get("name", "")), str(item.get("message", "")),
+                   str(item.get("database", "") or ""),
+                   item.get("channel"))
 
 
 class SendPage(tb.Frame):
@@ -100,7 +111,9 @@ class SendPage(tb.Frame):
         self.owner = owner
         self.entries: Dict[str, SendEntry] = {}
         self._current_message = None
+        self._manual_e2e_configs = {}
         self._filter_job = None
+        self.capabilities = None
         self.msg_filter_var = tk.StringVar()
         self.chn_filter_var = tk.StringVar(value="ALL")
         self.state_filter_var = tk.StringVar(value="ALL")
@@ -141,14 +154,14 @@ class SendPage(tb.Frame):
         self.chn_box.pack(side=LEFT, padx=(4, 12))
 
         tb.Label(row, text="ID(hex)").pack(side=LEFT)
-        self.id_var = tk.StringVar(value="123")
+        self.id_var = tk.StringVar(value="")
         tb.Entry(row, textvariable=self.id_var, width=10).pack(side=LEFT, padx=(4, 12))
 
         self.ext_var = tk.BooleanVar(value=False)
         tb.Checkbutton(row, text="扩展帧", variable=self.ext_var).pack(side=LEFT, padx=4)
-        self.fd_var = tk.BooleanVar(value=True)
+        self.fd_var = tk.BooleanVar(value=False)
         tb.Checkbutton(row, text="FD", variable=self.fd_var).pack(side=LEFT, padx=4)
-        self.brs_var = tk.BooleanVar(value=True)
+        self.brs_var = tk.BooleanVar(value=False)
         tb.Checkbutton(row, text="BRS", variable=self.brs_var).pack(side=LEFT, padx=4)
         self.sync_var = tk.BooleanVar(value=False)
         tb.Checkbutton(row, text="同步", variable=self.sync_var,
@@ -167,7 +180,7 @@ class SendPage(tb.Frame):
         self.name_var = tk.StringVar()
         tb.Entry(row2, textvariable=self.name_var, width=18).pack(side=LEFT, padx=(4, 12))
         tb.Label(row2, text="数据(hex)").pack(side=LEFT)
-        self.data_var = tk.StringVar(value="00 11 22 33 44 55 66 77")
+        self.data_var = tk.StringVar(value="")
         tb.Entry(row2, textvariable=self.data_var).pack(side=LEFT, fill=X,
                                                         expand=True, padx=(4, 12))
         tb.Button(row2, text="从数据库选…", bootstyle="secondary-outline",
@@ -179,7 +192,9 @@ class SendPage(tb.Frame):
         row3.pack(fill=X, pady=(8, 0))
         tb.Button(row3, text="加入列表", bootstyle="primary",
                   command=self._add_entry).pack(side=LEFT, padx=2)
-        tb.Button(row3, text="立即发送一次", bootstyle="success",
+        tb.Separator(row3, orient="vertical").pack(
+            side=LEFT, fill=Y, padx=8, pady=2)
+        tb.Button(row3, text="单次发送", bootstyle="warning-outline",
                   command=self._send_once_from_editor).pack(side=LEFT, padx=2)
 
         listbox = tb.Labelframe(self, text="发送列表（周期发送由固件本地调度）",
@@ -257,11 +272,11 @@ class SendPage(tb.Frame):
 
     # ---------- 编辑区 ----------
 
-    def _chn_value(self) -> int:
+    def _chn_value(self) -> Optional[int]:
         for key, name in CHN_NAMES.items():
             if name == self.chn_var.get():
-                return key
-        return Chn.CANFD
+                return key if self._endpoint_ok(key) else None
+        return None
 
     def _parse_data(self) -> Optional[bytes]:
         text = self.data_var.get().replace(",", " ").strip()
@@ -291,8 +306,19 @@ class SendPage(tb.Frame):
         except ValueError:
             messagebox.showerror("ID 格式错误", "ID 应为十六进制，如 123 或 1A0")
             return None
+        limit = 0x1FFFFFFF if self.ext_var.get() else 0x7FF
+        if not 0 <= can_id <= limit:
+            messagebox.showerror("ID 越界",
+                                 f"{'扩展' if self.ext_var.get() else '标准'} "
+                                 f"帧 ID 最大 0x{limit:X}")
+            return None
+        chn = self._chn_value()
+        if chn is None:
+            messagebox.showwarning("通道未装配",
+                                   "当前选择的物理端点未装配或不可发送。")
+            return None
         return Frame(
-            can_id=can_id, data=data, chn=self._chn_value(),
+            can_id=can_id, data=data, chn=chn,
             fd=self.fd_var.get(), brs=self.brs_var.get() and self.fd_var.get(),
             ide=self.ext_var.get(), tx=True)
 
@@ -352,9 +378,36 @@ class SendPage(tb.Frame):
         self._update_e2e_label()
 
     def _bind_physical_channel(self):
-        # ARXML names a logical cluster; the prototype has one physical CAN-FD
-        # port, so logical selection always maps onto CAN-FD 1.
-        self.chn_var.set(CHN_NAMES[Chn.CANFD_1])
+        # ARXML names a logical cluster; map it onto the first negotiated
+        # present CAN endpoint instead of assuming CAN-FD 1.
+        self.chn_var.set(CHN_NAMES.get(self._first_can_endpoint(),
+                                       CHN_NAMES[Chn.CANFD_1]))
+
+    def apply_capabilities(self, capabilities) -> None:
+        """Gate the physical channel list to present endpoints."""
+        self.capabilities = capabilities
+        if capabilities is None:
+            self.chn_box.configure(values=list(CHN_NAMES.values()))
+            return
+        labels = [CHN_NAMES[chn] for chn in capabilities.available_channels
+                  if chn in CHN_NAMES and capabilities.can_tx(chn)]
+        if not labels:
+            labels = []
+        self.chn_box.configure(values=labels)
+        if self.chn_var.get() not in labels:
+            self.chn_var.set(labels[0] if labels else "")
+
+    def _first_can_endpoint(self) -> int:
+        caps = getattr(self, "capabilities", None)
+        if caps is not None:
+            for chn in caps.available_channels:
+                if caps.can_tx(chn):
+                    return chn
+        return Chn.CANFD_1
+
+    def _endpoint_ok(self, chn: int) -> bool:
+        caps = getattr(self, "capabilities", None)
+        return caps is None or caps.can_tx(chn)
 
     def _pick_for_signal(self):
         messages = self.owner.databases.all_messages(tx_only=True)
@@ -368,7 +421,7 @@ class SendPage(tb.Frame):
         initial = self._parse_data() or b""
         if self._current_message is not info:
             initial = b""
-        e2e = self.owner.e2e_configs.get(info.name)
+        e2e = self._e2e_config_for_message(info)
         SignalEditorDialog(self, self.owner, info, initial, e2e,
                            lambda data: self._apply_signal_data(info, data))
 
@@ -386,13 +439,18 @@ class SendPage(tb.Frame):
         self._update_e2e_label()
 
     def _update_e2e_label(self):
-        name = self._current_message.name if self._current_message else ""
-        config = self.owner.e2e_configs.get(name)
+        config = (self._e2e_config_for_message(self._current_message)
+                  if self._current_message else None)
         if config:
+            profiles = sorted({group.profile for group in config.groups})
             self.e2e_label.configure(
-                text=f"E2E: {config.message_name} ({len(config.groups)} 组)")
+                text=f"E2E: {config.message_name} ({len(config.groups)} 组, "
+                     f"Profile {'/'.join(profiles)})")
         else:
-            self.e2e_label.configure(text="E2E: 未配置")
+            parsed = len(getattr(self.owner, "e2e_configs", {}) or {})
+            self.e2e_label.configure(
+                text=(f"E2E: 该报文未配置（ARXML 已解析 {parsed} 条）"
+                      if parsed else "E2E: 未配置"))
         network_dbs = [db for db in self.owner.databases.databases
                        if db.network]
         if network_dbs:
@@ -401,6 +459,42 @@ class SendPage(tb.Frame):
                 text=f"模拟节点: {', '.join(nodes) if nodes else '-'}")
         else:
             self.sim_label.configure(text="模拟节点: raw / 无 ARXML")
+
+    def _e2e_config_for_message(self, info):
+        config = self.owner.databases.e2e_config_for_message(info)
+        if config is not None:
+            return config
+        return self._manual_e2e_configs.get(info.name)
+
+    def _e2e_config_for_entry(self, entry):
+        if not entry.message_name:
+            return None
+        matches = self.owner.databases.messages_for_identity(
+            name=entry.message_name,
+            frame_id=entry.frame.can_id,
+            is_extended=entry.frame.ide,
+            chn=entry.frame.chn,
+            channel=entry.message_channel,
+            database_path=entry.database_path or None)
+        if len(matches) > 1:
+            logger.warning(
+                "发送项匹配到多个数据库定义，E2E 已禁用：%s / %s",
+                entry.message_name, entry.frame.id_text())
+            return _E2E_IDENTITY_ERROR
+        if matches:
+            return self._e2e_config_for_message(matches[0])
+        if entry.database_path:
+            logger.warning(
+                "发送项数据库定义未找到，E2E 未应用：%s / %s",
+                entry.message_name, entry.frame.id_text())
+            return _E2E_IDENTITY_ERROR
+        return self._manual_e2e_configs.get(entry.message_name)
+
+    @staticmethod
+    def _message_matches_frame(info, frame) -> bool:
+        return (info.frame_id == frame.can_id
+                and info.is_extended == frame.ide
+                and info.chn == frame.chn)
 
     def _load_e2e(self):
         paths = filedialog.askopenfilenames(
@@ -416,6 +510,7 @@ class SendPage(tb.Frame):
         except Exception as error:
             messagebox.showerror("E2E 配置加载失败", str(error))
             return
+        self._manual_e2e_configs.update(configs)
         self.owner.e2e_configs.update(configs)
         self.e2e_label.configure(text=f"E2E: 已加载 {len(configs)} 条报文")
         messagebox.showinfo("E2E 配置", f"已加载 {len(configs)} 条报文的 E2E 组")
@@ -424,6 +519,7 @@ class SendPage(tb.Frame):
         channel = self.ds_channel_var.get()
         if channel and channel != self.owner.current_arxml_channel():
             self.owner.set_arxml_channel(channel)
+            self._current_message = None
         self._bind_physical_channel()
         self._update_e2e_label()
 
@@ -443,6 +539,29 @@ class SendPage(tb.Frame):
 
     # ---------- 列表操作 ----------
 
+    def add_message_infos(self, infos) -> int:
+        """Add database messages to the send list with zeroed payload."""
+        added = 0
+        for info in infos:
+            length = max(1, min(64, int(info.length or 8)))
+            fd = bool(info.is_fd or length > 8)
+            frame = Frame(can_id=info.frame_id, data=bytes(length),
+                          chn=info.chn, ide=info.is_extended,
+                          fd=fd, brs=fd, tx=True)
+            database = self.owner.databases.database_for_message(info)
+            entry = SendEntry(
+                frame, float(info.cycle_ms or 0), info.name, info.name,
+                os.path.abspath(database.path) if database else "",
+                info.channel)
+            iid = self.tree.insert("", END, values=self._values(entry))
+            self.entries[iid] = entry
+            added += 1
+        if added:
+            self._update_e2e_label()
+            self._apply_filter()
+            self.owner.mark_project_dirty()
+        return added
+
     def _add_entry(self):
         frame = self._build_frame()
         if frame is None:
@@ -456,9 +575,16 @@ class SendPage(tb.Frame):
             # 没起名就用数据库里的报文名兜底，再不行用 ID
             info = self.owner.lookup_message(frame)
             name = info.name if info else frame.id_text()
-        message_name = (self._current_message.name
-                        if self._current_message else "")
-        entry = SendEntry(frame, period, name, message_name)
+        info = self._current_message
+        if info is None or not self._message_matches_frame(info, frame):
+            info = None
+        message_name = info.name if info else ""
+        database = (self.owner.databases.database_for_message(info)
+                    if info else None)
+        entry = SendEntry(
+            frame, period, name, message_name,
+            os.path.abspath(database.path) if database else "",
+            info.channel if info else None)
         iid = self.tree.insert("", END, values=self._values(entry))
         self.entries[iid] = entry
         self._update_e2e_label()
@@ -478,7 +604,8 @@ class SendPage(tb.Frame):
         for item in items or []:
             try:
                 entry = SendEntry.from_config(item)
-            except (ValueError, TypeError):
+            except (ValueError, TypeError) as error:
+                logger.warning("跳过无效发送项配置：%s (%s)", item, error)
                 continue
             iid = self.tree.insert("", END, values=self._values(entry))
             self.entries[iid] = entry
@@ -514,8 +641,15 @@ class SendPage(tb.Frame):
             return
         if not self.owner.require_device():
             return
-        name = self._current_message.name if self._current_message else ""
-        config = self.owner.e2e_configs.get(name)
+        info = self._current_message
+        config = None
+        if info and self._message_matches_frame(info, frame):
+            config = self._e2e_config_for_message(info)
+        elif info and self._e2e_config_for_message(info):
+            messagebox.showwarning(
+                "E2E 未应用",
+                "当前 ID、帧格式或物理通道与所选数据库报文不一致；"
+                "本次将按原始数据发送。")
         if config:
             frame = replace(frame, data=config.apply(frame.data))
             self.data_var.set(" ".join(f"{byte:02X}" for byte in frame.data))
@@ -525,9 +659,17 @@ class SendPage(tb.Frame):
         if not self.owner.require_device():
             return
         plain = []
+        identity_errors = []
+        blocked = []
         for iid in self._selected():
             entry = self.entries[iid]
-            config = self.owner.e2e_configs.get(entry.message_name)
+            if not self._endpoint_ok(entry.frame.chn):
+                blocked.append(entry.name)
+                continue
+            config = self._e2e_config_for_entry(entry)
+            if config is _E2E_IDENTITY_ERROR:
+                identity_errors.append(entry.name)
+                continue
             if config:
                 frame = replace(entry.frame,
                                 data=config.apply(entry.frame.data))
@@ -537,6 +679,16 @@ class SendPage(tb.Frame):
                 plain.append(entry.frame)
         if plain:
             self.owner.device.send_frames(plain)
+        if identity_errors:
+            messagebox.showerror(
+                "发送项数据库身份错误",
+                "以下发送项的数据库定义不唯一或已不存在，未发送：\n" +
+                "\n".join(identity_errors))
+        if blocked:
+            messagebox.showwarning(
+                "端点未装配",
+                "以下发送项的物理端点未装配或不可发送：\n" +
+                "\n".join(blocked))
 
     def _start_selected(self):
         if not self.owner.require_device():
@@ -548,7 +700,17 @@ class SendPage(tb.Frame):
         entry = self.entries[iid]
         if entry.running or entry.period_ms <= 0:
             return
-        if self.owner.e2e_configs.get(entry.message_name):
+        if not self._endpoint_ok(entry.frame.chn):
+            messagebox.showwarning(
+                "端点未装配", f"{entry.name} 的物理端点未装配或不可发送。")
+            return
+        config = self._e2e_config_for_entry(entry)
+        if config is _E2E_IDENTITY_ERROR:
+            messagebox.showerror(
+                "发送项数据库身份错误",
+                f"无法唯一确认 {entry.name} 的数据库定义，未启动周期发送。")
+            return
+        if config:
             self._start_e2e(iid)
             return
         slot = self.owner.device.add_cyc(
@@ -560,7 +722,10 @@ class SendPage(tb.Frame):
 
     def _start_e2e(self, iid):
         entry = self.entries[iid]
-        config = self.owner.e2e_configs[entry.message_name]
+        config = self._e2e_config_for_entry(entry)
+        if config is None or config is _E2E_IDENTITY_ERROR:
+            logger.error("E2E 周期发送配置丢失：%s", entry.message_name)
+            return
         stop = threading.Event()
         entry.host_stop = stop
 
@@ -616,6 +781,7 @@ class SendPage(tb.Frame):
 
     def on_disconnect(self):
         """断开时固件侧的槽位已失效，本地状态要跟着复位。"""
+        self.apply_capabilities(None)
         for iid, entry in self.entries.items():
             if entry.host_stop is not None:
                 entry.host_stop.set()

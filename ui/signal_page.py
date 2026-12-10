@@ -9,34 +9,41 @@
 **只解码被监视的那些报文**，不是全量解码 —— 这是性能的关键。
 监视 20 个信号就只解 20 个信号所属的那几条报文，和总线上跑了多少帧无关。
 """
+import os
 import tkinter as tk
 from typing import Dict, List, Optional, Tuple
 
 import ttkbootstrap as tb
 from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, X, Y
 
+from BusSpyTool.core.bstp import CHANNEL_NAMES
 from BusSpyTool.core.database import MessageInfo, SignalInfo
 from BusSpyTool.ui import ui_px
 from BusSpyTool.ui.dialogs import messagebox, simpledialog
+from BusSpyTool.utils.logger import logger
 
 
 class WatchItem:
-    def __init__(self, message: MessageInfo, signal: SignalInfo):
+    def __init__(self, message: MessageInfo, signal: SignalInfo,
+                 database_path: str = ""):
         self.message = message
         self.signal = signal
+        self.database_path = database_path
         self.value = None
         self.raw = None
         self.updates = 0
         self.direction = "-"
 
     @property
-    def key(self) -> Tuple[Optional[str], int, bool, str]:
-        return (self.message.channel, self.message.frame_id,
-                self.message.is_extended, self.signal.name)
+    def key(self) -> Tuple[str, int, Optional[str], int, bool, str]:
+        return (self.database_path, self.message.chn, self.message.channel,
+                self.message.frame_id, self.message.is_extended,
+                self.signal.name)
 
 
 class SignalPage(tb.Frame):
     COLUMNS = (
+        ("chn", "物理通道", 130),
         ("message", "报文", 190),
         ("id", "ID", 80),
         ("dir", "方向", 50),
@@ -53,7 +60,7 @@ class SignalPage(tb.Frame):
         self.owner = owner
         self.items: Dict[str, WatchItem] = {}
         self.channel_var = tk.StringVar()
-        self._auto_loaded_channel = None
+        self.capabilities = None
         self._filter_job = None
         self.msg_filter_var = tk.StringVar()
         self.sig_filter_var = tk.StringVar()
@@ -71,14 +78,18 @@ class SignalPage(tb.Frame):
                               lambda _e: self._select_channel())
         tb.Button(bar, text="添加信号…", bootstyle="primary",
                   command=self._add_dialog).pack(side=LEFT, padx=2)
-        tb.Button(bar, text="加载当前通道全部信号", bootstyle="info-outline",
-                  command=self._load_channel_rx).pack(side=LEFT, padx=2)
+        tb.Button(bar, text="选择当前通道 RX 信号…",
+                  bootstyle="info-outline",
+                  command=self._pick_channel_rx).pack(side=LEFT, padx=2)
+        tb.Separator(bar, orient="vertical").pack(
+            side=LEFT, fill=Y, padx=6)
         tb.Button(bar, text="删除选中", bootstyle="danger-outline",
                   command=self._remove_selected).pack(side=LEFT, padx=2)
-        tb.Button(bar, text="全部清空", bootstyle="warning-outline",
+        tb.Button(bar, text="清空监视", bootstyle="warning-outline",
                   command=self.clear).pack(side=LEFT, padx=2)
-        self.hint = tb.Label(bar, bootstyle="secondary",
-                             text="只解码被监视的报文，与总线帧率无关")
+        self.hint = tb.Label(
+            bar, bootstyle="secondary",
+            text="仅显示已选信号；从“添加信号”开始监视")
         self.hint.pack(side=RIGHT)
         self.node_label = tb.Label(bar, text="模拟节点: -",
                                    bootstyle="secondary")
@@ -98,12 +109,62 @@ class SignalPage(tb.Frame):
         vsb.pack(side=RIGHT, fill=Y)
         self.tree.pack(side=LEFT, fill=BOTH, expand=True)
         self.tree.bind("<Button-1>", self._on_header_click, add="+")
+        self.tree.bind("<Double-1>", self._on_value_double)
+
+    def _on_value_double(self, event):
+        if self.tree.identify_region(event.x, event.y) != "cell":
+            return
+        if self.tree.identify_column(event.x) != "#6":
+            return
+        iid = self.tree.identify_row(event.y)
+        item = self.items.get(iid)
+        if item is None:
+            return
+        frame = None
+        for agg in self.owner.buffer.aggregates():
+            if (agg.chn, agg.can_id, agg.ide) == (
+                    item.message.chn, item.message.frame_id,
+                    item.message.is_extended) and agg.last is not None:
+                frame = agg.last
+                break
+        if frame is None:
+            self.bell()
+            logger.warning("没有收到过 %s，无法注入信号", item.message.name)
+            return
+        bbox = self.tree.bbox(iid, "#6")
+        if not bbox:
+            return
+        editor = tb.Entry(self.tree)
+        editor.place(x=bbox[0], y=bbox[1], width=bbox[2], height=bbox[3])
+        editor.insert(0, "" if item.value is None else f"{item.value:g}")
+        editor.select_range(0, END)
+        editor.focus_set()
+        done = {"value": False}
+
+        def finish(commit):
+            if done["value"]:
+                return
+            done["value"] = True
+            text = editor.get()
+            editor.destroy()
+            if not commit:
+                return
+            ok, message = self.owner.apply_signal_edit(
+                item.message, item.signal, frame, text)
+            if not ok:
+                self.bell()
+                logger.warning("信号修改被拒绝：%s", message)
+
+        editor.bind("<Return>", lambda _e: finish(True))
+        editor.bind("<Escape>", lambda _e: finish(False))
+        editor.bind("<FocusOut>", lambda _e: finish(False))
+        return "break"
 
     def _on_header_click(self, event):
         if self.tree.identify_region(event.x, event.y) != "heading":
             return
         column = self.tree.identify_column(event.x)
-        if column == "#3":  # direction
+        if column == "#4":  # direction
             menu = tk.Menu(self, tearoff=0)
             for label in ("ALL", "TX", "RX"):
                 menu.add_radiobutton(label=label, value=label,
@@ -111,7 +172,7 @@ class SignalPage(tb.Frame):
                                      command=self._apply_filter)
             menu.tk_popup(event.x_root, event.y_root)
             return
-        if column in ("#1", "#2"):
+        if column in ("#2", "#3"):
             value = simpledialog.askstring(
                 "过滤报文/ID", "输入报文名或 ID 包含的文本（空=全部）",
                 initialvalue=self.msg_filter_var.get(), parent=self)
@@ -119,7 +180,7 @@ class SignalPage(tb.Frame):
                 self.msg_filter_var.set(value.strip())
                 self._apply_filter()
             return
-        if column == "#4":
+        if column == "#5":
             value = simpledialog.askstring(
                 "过滤信号", "输入信号名包含的文本（空=全部）",
                 initialvalue=self.sig_filter_var.get(), parent=self)
@@ -142,9 +203,9 @@ class SignalPage(tb.Frame):
 
     def _direction_for(self, message):
         for database in self.owner.databases.databases:
-            if message.name not in database._by_name:
+            if not any(candidate is message
+                       for candidate in database._messages.values()):
                 continue
-            # DBC 也按被模拟节点判断方向；没选节点时全部按 TX（可发送）。
             return "TX" if database.message_is_tx(message) else "RX"
         return "-"
 
@@ -168,27 +229,50 @@ class SignalPage(tb.Frame):
         channel = self.channel_var.get()
         if channel and channel != self.owner.current_arxml_channel():
             self.owner.set_arxml_channel(channel)
-        self._auto_loaded_channel = None
         self.clear()
-        self._load_channel_rx()
 
-    def _load_channel_rx(self, quiet: bool = False):
+    def apply_capabilities(self, capabilities) -> None:
+        """Only offer signals from present endpoints; keep existing rows."""
+        self.capabilities = capabilities
+        if self.owner is not None and hasattr(self.owner, "databases"):
+            self.refresh()
+
+    def _endpoint_present(self, chn: int) -> bool:
+        caps = getattr(self, "capabilities", None)
+        return caps is None or caps.is_present(chn)
+
+    def _current_rx_messages(self) -> List[MessageInfo]:
+        channel = self.owner.current_arxml_channel()
+        if not channel:
+            return []
         messages = []
         for database in self.owner.databases.databases:
+            if not database.network or database.active_channel != channel:
+                continue
             for info in database.messages:
-                if info.signals:
+                if (database.message_is_rx(info) and info.signals and
+                        self._endpoint_present(info.chn)):
                     messages.append(info)
-        if not messages:
-            if not quiet:
-                messagebox.showinfo("没有信号",
-                                    "当前通道没有可监视的 RX 报文信号")
+        return messages
+
+    def _pick_channel_rx(self):
+        channel = self.owner.current_arxml_channel()
+        if not channel:
+            messagebox.showinfo(
+                "没有 ARXML 通道",
+                "请先加载 ARXML 并选择逻辑通道；DBC 信号请用“添加信号”选择。")
             return
-        picks = [(info, signal) for info in messages for signal in info.signals]
-        self._add_items(picks)
-        self.owner.mark_project_dirty()
+        messages = self._current_rx_messages()
+        if not messages:
+            messagebox.showinfo(
+                "没有 RX 信号",
+                f"ARXML 通道 {channel} 没有当前模拟节点接收的信号。")
+            return
+        SignalPickDialog(self, messages, self._add_items)
 
     def _add_dialog(self):
-        messages = self.owner.databases.all_messages()
+        messages = [info for info in self.owner.databases.all_messages()
+                    if self._endpoint_present(info.chn)]
         if not messages:
             messagebox.showinfo("没有数据库",
                                 "请先通过「数据库 -> 加载 DBC/ARXML」载入数据库")
@@ -230,58 +314,113 @@ class SignalPage(tb.Frame):
                 continue
             self.tree.reattach(iid, "", END)
 
-    def _add_items(self, picks: List[Tuple[MessageInfo, SignalInfo]]):
+    def add_pairs(self, picks) -> int:
+        before = len(self.items)
+        self._add_items(list(picks), mark_dirty=True)
+        return len(self.items) - before
+
+    def _add_items(self, picks: List[Tuple[MessageInfo, SignalInfo]],
+                   mark_dirty: bool = True):
+        added = False
         for message, signal in picks:
-            item = WatchItem(message, signal)
+            database = self.owner.databases.database_for_message(message)
+            database_path = (os.path.normcase(os.path.abspath(database.path))
+                             if database else "")
+            item = WatchItem(message, signal, database_path)
             if any(existing.key == item.key for existing in self.items.values()):
                 continue
             direction = self._direction_for(message)
             iid = self.tree.insert("", END, values=(
+                CHANNEL_NAMES.get(message.chn, str(message.chn)),
                 message.name, message.id_text(), direction, signal.name,
                 "-", signal.unit, signal.range_text, "0", "-"))
             item.direction = direction
             self.items[iid] = item
+            added = True
         self._apply_filter()
+        if added and mark_dirty:
+            self.owner.mark_project_dirty()
 
     def _remove_selected(self):
-        for iid in self.tree.selection():
+        selected = self.tree.selection()
+        for iid in selected:
             self.tree.delete(iid)
             self.items.pop(iid, None)
+        if selected:
+            self.owner.mark_project_dirty()
 
-    def clear(self):
+    def clear(self, mark_dirty: bool = True):
+        had_items = bool(self.items)
         self.tree.delete(*self.tree.get_children())
         self.items.clear()
         self._apply_filter()
+        if had_items and mark_dirty:
+            self.owner.mark_project_dirty()
 
     # ---------- 工程序列化 ----------
 
     def to_config(self) -> list:
-        return [{"message": item.message.name, "signal": item.signal.name}
-                for item in self.items.values()]
+        entries = []
+        for item in self.items.values():
+            entries.append({
+                "message": item.message.name,
+                "signal": item.signal.name,
+                "database": item.database_path,
+                "channel": item.message.channel,
+                "chn": item.message.chn,
+                "frame_id": item.message.frame_id,
+                "is_extended": item.message.is_extended,
+            })
+        return entries
 
     def from_config(self, items) -> None:
-        self.clear()
-        by_name = {m.name: m for m in self.owner.databases.all_messages()}
+        self.clear(mark_dirty=False)
         picks = []
         for entry in items or []:
-            message = by_name.get(entry.get("message"))
+            candidates = [
+                message
+                for database in self.owner.databases.databases
+                for message in database.messages
+                if message.name == entry.get("message")
+                and (not entry.get("database")
+                     or os.path.normcase(os.path.abspath(database.path))
+                     == os.path.normcase(os.path.abspath(
+                         entry.get("database"))))
+                and (entry.get("channel") is None
+                     or message.channel == entry.get("channel"))
+                and (entry.get("chn") is None
+                     or message.chn == entry.get("chn"))
+                and (entry.get("frame_id") is None
+                     or message.frame_id == entry.get("frame_id"))
+                and (entry.get("is_extended") is None
+                     or message.is_extended == entry.get("is_extended"))
+            ]
+            if len(candidates) > 1:
+                logger.warning(
+                    "工程监视项匹配到多个数据库定义，需重新选择后保存：%s / %s",
+                    entry.get("message"), entry.get("signal"))
+                continue
+            message = candidates[0] if candidates else None
             if message is None:
+                logger.warning(
+                    "工程监视项未找到报文定义，已跳过：%s / %s",
+                    entry.get("message"), entry.get("signal"))
                 continue
             signal = next((s for s in message.signals
                            if s.name == entry.get("signal")), None)
             if signal is not None:
                 picks.append((message, signal))
+            else:
+                logger.warning(
+                    "工程监视项未找到信号定义，已跳过：%s / %s",
+                    entry.get("message"), entry.get("signal"))
         if picks:
-            self._add_items(picks)
+            self._add_items(picks, mark_dirty=False)
 
     # ---------- 刷新 ----------
 
     def refresh(self):
         self._sync_channel()
-        current = self.owner.current_arxml_channel()
-        if current and not self.items and self._auto_loaded_channel != current:
-            self._auto_loaded_channel = current
-            self._load_channel_rx(quiet=True)
         if not self.items:
             return
         # 模拟节点变化后，方向列要跟着更新（DBC 也支持按节点判断 TX/RX）
@@ -291,35 +430,47 @@ class SignalPage(tb.Frame):
             if direction != item.direction:
                 item.direction = direction
                 direction_changed = True
-                if self.tree.exists(iid):
-                    self.tree.set(iid, "dir", direction)
+            if self.tree.exists(iid):
+                self.tree.set(
+                    iid, "chn",
+                    CHANNEL_NAMES.get(item.message.chn,
+                                      str(item.message.chn)))
+                self.tree.set(iid, "dir", direction)
         if direction_changed and self.dir_filter_var.get() != "ALL":
             self._apply_filter()
         # 先按报文分组，一条报文只解码一次，供其所有被监视信号共享
-        wanted: Dict[Tuple[int, bool], List[str]] = {}
+        wanted: Dict[Tuple[int, Optional[str], int, bool], List[str]] = {}
         for iid, item in self.items.items():
-            key = (item.message.frame_id, item.message.is_extended)
+            key = (item.message.chn, item.message.channel,
+                   item.message.frame_id, item.message.is_extended)
             wanted.setdefault(key, []).append(iid)
 
-        decoded_cache: Dict[Tuple[int, bool], Optional[dict]] = {}
-        last_cache: Dict[Tuple[int, bool], object] = {}
-        e2e_cache: Dict[Tuple[str, int, bool], str] = {}
-        for agg in self.owner.buffer.aggregates():
-            key = (agg.can_id, agg.ide)
-            if key not in wanted or agg.last is None:
-                continue
-            last_cache[key] = agg.last
-            if key not in decoded_cache:
-                _info, decoded = self.owner.decode_frame(agg.last)
-                decoded_cache[key] = decoded
+        decoded_cache: Dict[Tuple[int, int, bytes], Optional[dict]] = {}
+        frame_cache: Dict[Tuple[int, Optional[str], int, bool], object] = {}
+        latest_frames = {
+            (agg.chn, agg.can_id, agg.ide): agg.last
+            for agg in self.owner.buffer.aggregates()
+            if agg.last is not None
+        }
+        for key in wanted:
+            frame_cache[key] = latest_frames.get((key[0], key[2], key[3]))
 
+        e2e_cache: Dict[int, str] = {}
         for key, iids in wanted.items():
-            decoded = decoded_cache.get(key)
-            if not decoded:
-                continue
             for iid in iids:
                 item = self.items.get(iid)
                 if item is None or not self.tree.exists(iid):
+                    continue
+                frame = frame_cache.get(key)
+                if frame is None:
+                    continue
+                decode_key = (id(item.message), frame.ts_us, frame.data)
+                if decode_key not in decoded_cache:
+                    decoded_cache[decode_key] = \
+                        self.owner.databases.decode_message(item.message,
+                                                            frame.data)
+                decoded = decoded_cache[decode_key]
+                if not decoded:
                     continue
                 value = decoded.get(item.signal.name)
                 if value is None:
@@ -333,18 +484,19 @@ class SignalPage(tb.Frame):
                     shown = f"{shown} ({choice})"
                 self.tree.set(iid, "value", shown)
                 self.tree.set(iid, "updates", str(item.updates))
-                config = self.owner.e2e_configs.get(item.message.name)
-                frame = last_cache.get((item.message.frame_id,
-                                        item.message.is_extended))
+                config = self.owner.databases.e2e_config_for_message(
+                    item.message)
                 if config is not None and frame is not None:
-                    cache_key = (item.message.name, item.message.frame_id,
-                                 item.message.is_extended)
+                    cache_key = id(item.message)
                     status = e2e_cache.get(cache_key)
                     if status is None:
                         results = config.check(frame.data)
                         status = "OK" if all(r[1] for r in results) else "FAIL"
                         e2e_cache[cache_key] = status
-                    self.tree.set(iid, "e2e", status)
+                    profiles = sorted({group.profile
+                                       for group in config.groups})
+                    self.tree.set(iid, "e2e",
+                                  f"{'/'.join(profiles)} {status}")
 
 
 class SignalPickDialog(tb.Toplevel):
@@ -371,7 +523,8 @@ class SignalPickDialog(tb.Toplevel):
 
         left = tb.Labelframe(panes, text="报文", padding=4)
         left.pack(side=LEFT, fill=BOTH, expand=True, padx=(0, 4))
-        self.msg_list = tk.Listbox(left, exportselection=False)
+        self.msg_list = tk.Listbox(left, exportselection=False,
+                                   selectmode="extended")
         self.msg_list.pack(fill=BOTH, expand=True)
         self.msg_list.bind("<<ListboxSelect>>", lambda _e: self._reload_signals())
 
@@ -379,6 +532,7 @@ class SignalPickDialog(tb.Toplevel):
         right.pack(side=LEFT, fill=BOTH, expand=True, padx=(4, 0))
         self.sig_list = tk.Listbox(right, selectmode="extended", exportselection=False)
         self.sig_list.pack(fill=BOTH, expand=True)
+        self._sig_pairs = []
 
         tb.Button(self, text="添加", bootstyle="primary",
                   command=self._confirm).pack(pady=10)
@@ -402,19 +556,24 @@ class SignalPickDialog(tb.Toplevel):
     def _reload_signals(self):
         selection = self.msg_list.curselection()
         self.sig_list.delete(0, END)
+        self._sig_pairs = []
         if not selection:
-            self._current = None
             return
-        self._current = self._shown[selection[0]]
-        for signal in self._current.signals:
-            unit = f"  [{signal.unit}]" if signal.unit else ""
-            self.sig_list.insert(END, f"{signal.name}{unit}")
+        multi = len(selection) > 1
+        for index in selection:
+            if index >= len(self._shown):
+                continue
+            message = self._shown[index]
+            for signal in message.signals:
+                unit = f"  [{signal.unit}]" if signal.unit else ""
+                label = (f"{message.name} / {signal.name}{unit}" if multi
+                         else f"{signal.name}{unit}")
+                self.sig_list.insert(END, label)
+                self._sig_pairs.append((message, signal))
 
     def _confirm(self):
-        if self._current is None:
-            return
-        picks = [(self._current, self._current.signals[i])
-                 for i in self.sig_list.curselection()]
+        picks = [self._sig_pairs[i] for i in self.sig_list.curselection()
+                 if i < len(self._sig_pairs)]
         if picks:
             self.on_pick(picks)
         self.destroy()

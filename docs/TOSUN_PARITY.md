@@ -64,9 +64,9 @@
 
 | # | TOSUN 能力 | 证据 | ESP32/BSTP 现状 | 目标 |
 |---|---|---|---|---|
-| A1 | 扫描设备、厂商/产品/序列号 | `tscan_scan_devices`、`tscan_get_device_info` | 🟡 `HELLO_ACK` 有序列号/FW，未实现扫描 | `HELLO_ACK` 带能力位、通道数、序列号；CLI `ports` |
+| A1 | 扫描设备、厂商/产品/序列号 | `tscan_scan_devices`、`tscan_get_device_info` | 🟡 `DEVICE_INFO` 上报型号/硬件版本/profile/序列号；扫描未实现 | `DEVICE_INFO` + CLI `ports` |
 | A2 | 按序列号连接指定设备 | `tscan_connect(serial)` | ❌ 仅按串口 | USB 多设备枚举 + `--serial` |
-| A3 | 设备明细/类型 | `tscan_get_device_info_detail`、`tscan_get_device_type` | ❌ | `HELLO_ACK` 扩展 |
+| A3 | 设备明细/类型 | `tscan_get_device_info_detail`、`tscan_get_device_type` | ✅ `DEVICE_INFO` 型号/硬件 profile/端点清单 | 已实现 |
 | A4 | CAN/LIN/FlexRay 通道计数 | `tscan_get_can_channel_count` 等 | 🟡 固定 6 端点 | 端点能力表（CAN 5 + ETH 1） |
 | A5 | 连接/断开事件回调 | `tscan_register_event_connected/disconnected` | 🟡 transport 检测 | 设备会话状态事件 |
 | A6 | 通道映射（应用通道→硬件通道） | `tsapp_set_mapping_verbose`（枚举注释） | ⛔ | 固定 endpoint ID 已够用 |
@@ -117,9 +117,9 @@
 |---|---|---|---|---|
 | E1 | 硬件时间戳 µs | `FTimeUs`；TBC | ✅ 设计 TBC + 64 位扩展 | P0/P1 验收 |
 | E2 | 绝对时间对齐 | IniMap: `FTimeUs + StartTime*1e6` | 🟡 上位机侧可换算 | 文档化时钟基准 |
-| E3 | ASC 日志开始/停止 | IniMap `tslog_write_start/end`，`FLogFile` 命令 | 🟡 设计为上位机写 ASC | 上位机 `AsyncASCLogger` 已具备 |
-| E4 | ASC 记录 CAN-FD / FlexRay | `tslog_write_can`、`tslog_write_flexray` | 🟡 CAN-FD 可；FR 不做 | P6 |
-| E5 | BLF 读取 | `tslog_blf_read_object` | ❌ | P6（可选） |
+| E3 | ASC 日志开始/停止 | IniMap `tslog_write_start/end`，`FLogFile` 命令 | 🟡 已决策上位机写 ASC；实时录制尚未实现，当前仅可导出内存 Trace CSV | 工具层后续实现 |
+| E4 | ASC 记录 CAN-FD / FlexRay | `tslog_write_can`、`tslog_write_flexray` | ❌ ASC 录制未实现；FlexRay 不做 | CAN/CAN-FD ASC 实现并验证；FR 不做 |
+| E5 | BLF 读取 | `tslog_blf_read_object` | ❌ 尚未决策/实现 | 先明确 BLF 读写范围，再评估依赖 |
 
 ### F. 统计与诊断
 
@@ -367,3 +367,43 @@ IniMap 给出的是工具层行为证据（E2E 位布局、命令语义、过滤
 
 > 说明：本文只定义「达到什么」。具体寄存器值、引脚与时序表在
 > `docs/HARDWARE_PINOUT.md` 与后续 `firmware/` 代码中落地。
+
+---
+
+## 6. 用 TC1034 做 CAN-FD 对端（Linux）
+
+Linux 下 TOSUN SDK 直接访问 `/dev/bus/usb/...`。默认节点是
+`root:root 0664`，普通用户调用 `tsapp_connect` 会返回 `2`（Connect failed）。
+安装仓库内的 udev 规则即可，不需要每次 `sudo`：
+
+```bash
+sudo install -m 0644 tools/udev/99-tosun.rules /etc/udev/rules.d/99-tosun.rules
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=usb
+# 规则只对重新枚举的设备生效：拔插一次；或临时放宽当前节点
+sudo chmod 666 /dev/bus/usb/001/117   # bus/device 号以 lsusb 为准
+```
+
+验证与对端操作：
+
+```bash
+python tools/tosun_peer.py --list                 # 打印序列号
+python tools/tosun_peer.py --mode listen --print --seconds 10
+python tools/tosun_peer.py --mode send --id 0x123 --count 100
+python tools/tosun_peer.py --mode send --id 0x322 --fd --brs --dlc 64
+```
+
+硬件验收脚本可直接把 TOSUN 当对端（替代 ZQWL，避免其偶发不 ACK）：
+
+```bash
+python -m BusSpyTool.tools.hw_acceptance_031 \
+  --usb /dev/ttyACM0 --peer tosun \
+  --tosun-serial 7035383B263B11BF \
+  --arb-kbps 500 --data-kbps 2000 \
+  --out docs/evidence/0.3.1/hw
+```
+
+`--peer tosun` 使用 `tools/tosun_peer.py` 的 `TosunPeer`（ctypes 直连 SDK，
+FIFO 接收，过滤错误帧），默认通道 0、500 kbps / 2 Mbps、ISO CAN-FD、
+内部 120 Ω 使能；`--no-iso`/`--no-120` 可关闭。`--mode listen` 只收不发，
+适合先确认总线物理层。

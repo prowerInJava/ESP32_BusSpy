@@ -103,6 +103,7 @@ def test_frame():
         Frame(can_id=0x301, data=bytes(8), fd=True, chn=Chn.CANFD_2),
         Frame(can_id=0x302, data=bytes(8), chn=Chn.CAN_CLASSIC_2),
         Frame(can_id=0x303, data=bytes(8), chn=Chn.CAN_CLASSIC_3),
+        Frame(can_id=0x123, data=b"", err=True, ts_us=4_000_000),
     ]
     for index, original in enumerate(cases):
         blob = original.encode()
@@ -116,7 +117,8 @@ def test_frame():
                 and back.chn == original.chn and back.ts_us == original.ts_us
                 and back.fd == original.fd and back.brs == original.brs
                 and back.esi == original.esi and back.tx == original.tx
-                and back.ide == original.ide and back.rtr == original.rtr)
+                and back.ide == original.ide and back.rtr == original.rtr
+                and back.err == original.err)
         check(f"case {index} round-trip", same, f"{original} -> {back}")
 
     small = Frame(can_id=1, data=bytes(8))
@@ -152,7 +154,7 @@ def test_stat():
                     rx_drop=1, tx_fail=2, cyc_slots_active=12, cyc_miss=0,
                     jitter_p99_us=41, bus_load_permille=372,
                     err_state=bstp.ErrState.PASSIVE, tec=8, rec=3,
-                    link_up=True, wifi_up=False)
+                    link_up=True, wifi_up=False, wifi_power_dbm=7)
     back = Stat.decode(original.encode())
     check("round-trip uptime", back.uptime_us == original.uptime_us)
     check("round-trip rx_frames", back.rx_frames == original.rx_frames)
@@ -162,6 +164,8 @@ def test_stat():
           f"{back.bus_load_percent}")
     check("err name", back.err_name == "PASSIVE", back.err_name)
     check("link flags", back.link_up is True and back.wifi_up is False)
+    check("wifi power", back.wifi_power_dbm == 7,
+          f"{back.wifi_power_dbm}")
 
 
 def test_cyc():
@@ -276,6 +280,16 @@ def test_device_seq_and_ctrl():
     check("old firmware has no RX_SEQ flag", not device._rx_seq_capable)
     device._dispatch(Packet(MsgType.HELLO_ACK, payload=b"\x01\x01"))
     check("new firmware advertises RX_SEQ", device._rx_seq_capable)
+    device._dispatch(Packet(MsgType.HELLO_ACK, payload=b"\x01\x05"))
+    check("firmware advertises DEVICE_INFO", device._device_info_capable)
+
+    endpoint = bstp.EndpointInfo(0, bstp.EndpointBus.CAN, True,
+                                 bstp.EndpointMode.FD, 1000, 8000, 0, "CAN")
+    info = bstp.DeviceInfo(model="M", endpoints={0: endpoint})
+    device._dispatch(Packet(MsgType.DEVICE_INFO, payload=info.encode()))
+    check("DEVICE_INFO dispatched",
+          device.device_info is not None and
+          device.device_info.model == "M")
 
     device._track_seq(0xFFFF)
     device._track_seq(0x0000)
@@ -333,6 +347,75 @@ def test_boundaries_and_channel_db():
           manager.lookup(0x123, False, 1).name == "B1")
     check("unknown channel does not borrow",
           manager.lookup(0x123, False, 9) is None)
+
+
+def test_trace_and_database_ownership():
+    print("trace aggregation / database ownership")
+    from BusSpyTool.core.database import (
+        CanDatabase, DatabaseManager, MessageInfo,
+    )
+    from BusSpyTool.core.tracebuf import TraceBuffer
+
+    frames = [
+        Frame(0x100, b"\x01", ts_us=1, chn=0),
+        Frame(0x100, b"\x02", ts_us=2, chn=0, tx=True),
+        Frame(0x100, b"\x03", ts_us=3, chn=1),
+        Frame(0x101, b"\x04", ts_us=4, chn=0),
+    ]
+    buffer = TraceBuffer(capacity=2)
+    buffer.extend(frames)
+    aggregates = {(item.chn, item.can_id): item
+                  for item in buffer.aggregates()}
+    mixed = aggregates[(0, 0x100)]
+    check("same ID on separate endpoints has separate aggregates",
+          (0, 0x100) in aggregates and (1, 0x100) in aggregates)
+    check("mixed RX/TX direction retained",
+          mixed.direction == "Tx/Rx"
+          and mixed.rx_count == 1 and mixed.tx_count == 1)
+    check("pending UI queue is capacity bounded",
+          buffer.pending_count() == 2
+          and [frame.ts_us for frame in buffer.drain_pending()] == [3, 4])
+    check("pending overflow is counted",
+          buffer.pending_dropped == 2, str(buffer.pending_dropped))
+    check("ring buffer reports dropped history",
+          buffer.dropped == 2 and len(buffer) == 2)
+
+    db0 = CanDatabase("first.dbc", 0)
+    db1 = CanDatabase("second.dbc", 1)
+    db2 = CanDatabase("third.dbc", 1)
+    message0 = MessageInfo("Duplicate", 0x222, 8, chn=0)
+    message1 = MessageInfo("Duplicate", 0x222, 8, chn=1)
+    message2 = MessageInfo("Duplicate", 0x222, 8, chn=1)
+    db0._messages[(None, 0x222, False)] = message0
+    db1._messages[(None, 0x222, False)] = message1
+    db2._messages[(None, 0x222, False)] = message2
+    db0.decode = lambda _info, _data: {"owner": 0}
+    db1.decode = lambda _info, _data: {"owner": 1}
+    db0.encode = lambda _name, _values: b"\x00"
+    db1.encode = lambda _name, _values: b"\x01"
+    db2.decode = lambda _info, _data: {"owner": 2}
+    db2.encode = lambda _name, _values: b"\x02"
+    manager = DatabaseManager()
+    manager._dbs = [db0, db1, db2]
+    check("message carries its physical endpoint",
+          message0.chn == 0 and message1.chn == 1)
+    check("duplicate names decode through owning database",
+          manager.decode_message(message1, b"") == {"owner": 1})
+    check("duplicate names encode through owning database",
+          manager.encode_message(message1, {}) == b"\x01")
+    check("saved database identity disambiguates same endpoint definitions",
+          manager.messages_for_identity(
+              "Duplicate", 0x222, False, 1,
+              database_path=db1.path) == [message1])
+    check("identity without database path remains explicitly ambiguous",
+          len(manager.messages_for_identity(
+              "Duplicate", 0x222, False, 1)) == 2)
+    check("unowned message does not borrow a same-name definition",
+          manager.decode_message(
+              MessageInfo("Duplicate", 0x222, 8, chn=3), b"") is None)
+    check("unowned message cannot encode by name",
+          manager.encode_message(
+              MessageInfo("Duplicate", 0x222, 8, chn=3), {}) is None)
 
 
 def test_arxml_network():
@@ -494,14 +577,24 @@ def test_project():
         project.databases = [{"path": db_path, "channel": 0}]
         project.transmit = [{"name": "测试请求", "chn": 0, "id": "0x7E0",
                              "fd": True, "brs": True,
-                             "data": "02 10 03", "period_ms": 0}]
-        project.watch = [{"message": "M", "signal": "S"}]
+                             "data": "02 10 03", "period_ms": 0,
+                             "database": db_path, "channel": "ZCU_CANFD1"}]
+        project.watch = [{"message": "M", "signal": "S",
+                          "database": db_path, "chn": 0}]
         check("save", project.save() is True)
 
         raw = json.load(open(project.path, encoding="utf-8"))
         stored = raw["databases"][0]["path"]
         check("db path stored relative", stored == "db/x.dbc", stored)
-        check("version written", raw["version"] == 1, str(raw.get("version")))
+        check("watch database path stored relative",
+              raw["watch"][0]["database"] == "db/x.dbc",
+              raw["watch"][0]["database"])
+        check("transmit database path stored relative",
+              raw["transmit"][0]["database"] == "db/x.dbc",
+              raw["transmit"][0]["database"])
+        from BusSpyTool.core.project import PROJECT_VERSION
+        check("version written", raw["version"] == PROJECT_VERSION,
+              str(raw.get("version")))
 
         back = Project.load(project.path)
         check("name round-trip", back.name == "冒烟", back.name)
@@ -509,7 +602,9 @@ def test_project():
               os.path.normcase(back.databases[0]["path"]) ==
               os.path.normcase(db_path), back.databases[0]["path"])
         check("transmit round-trip",
-              back.transmit[0]["name"] == "测试请求", str(back.transmit[0]))
+              back.transmit[0]["name"] == "测试请求"
+              and os.path.normcase(back.transmit[0]["database"])
+              == os.path.normcase(db_path), str(back.transmit[0]))
         check("watch round-trip", back.watch == project.watch)
         check("loaded project is clean", back.dirty is False)
 
@@ -522,8 +617,14 @@ def test_project():
               os.path.isabs(raw["databases"][0]["path"]),
               raw["databases"][0]["path"])
 
-    # SendEntry 的配置往返（不依赖 tk，只测数据类）
-    from BusSpyTool.ui.send_page import SendEntry
+    # SendEntry is UI-only; keep this core suite runnable without ttkbootstrap.
+    try:
+        from BusSpyTool.ui.send_page import SendEntry
+    except ModuleNotFoundError as error:
+        if error.name != "ttkbootstrap":
+            raise
+        print("  [skip] SendEntry config round-trip (ttkbootstrap unavailable)")
+        return
     entry = SendEntry.from_config({"name": "唤醒", "chn": 0, "id": "0x123",
                                    "fd": True, "brs": True, "ext": False,
                                    "data": "00 11 22", "period_ms": 10})
@@ -634,6 +735,140 @@ def test_e2e_standard():
     check("E2E continuity", results[0][1] and results[0][3], results)
 
 
+def test_device_info():
+    print("device info / endpoint capabilities")
+    from BusSpyTool.core.device import DeviceCapabilities
+
+    modes = bstp.EndpointMode.CLASSIC | bstp.EndpointMode.FD
+    ep0 = bstp.EndpointInfo(0, bstp.EndpointBus.CAN, True, modes,
+                            1000, 8000, 0x3F, "CAN-FD 1")
+    ep1 = bstp.EndpointInfo(1, bstp.EndpointBus.CAN, False,
+                            bstp.EndpointMode.CLASSIC, 1000, 0, 0,
+                            "CAN 2.0B 1")
+    info = bstp.DeviceInfo(model="BusSpy CAN-FD",
+                           hw_version="BSP-HW-0.1.0",
+                           hw_profile="ESP32-S3 + MCP2518FD",
+                           serial="AABBCCDDEEFF",
+                           firmware="0.3.1",
+                           endpoints={0: ep0, 1: ep1})
+    back = bstp.DeviceInfo.decode(info.encode())
+    check("DEVICE_INFO model", back.model == info.model)
+    check("DEVICE_INFO hw version", back.hw_version == "BSP-HW-0.1.0")
+    check("DEVICE_INFO firmware", back.firmware == "0.3.1")
+    check("DEVICE_INFO serial", back.serial == "AABBCCDDEEFF")
+    check("DEVICE_INFO endpoint count", len(back.endpoints) == 2)
+    check("DEVICE_INFO present only", [ep.endpoint_id for ep in
+                                       back.present_endpoints] == [0])
+    check("DEVICE_INFO label", back.endpoints[0].label == "CAN-FD 1")
+
+    # Unknown TLV types are ignored (forward compatibility).
+    payload = bytearray(info.encode())
+    payload[4:4] = struct.pack("<BB", 99, 2) + b"hi"
+    check("DEVICE_INFO unknown TLV skipped",
+          bstp.DeviceInfo.decode(bytes(payload)).serial == "AABBCCDDEEFF")
+
+    def endpoint_tlv(endpoint):
+        label = endpoint.label.encode()
+        value = struct.pack(bstp.ENDPOINT_FMT, endpoint.endpoint_id,
+                            endpoint.bus_type, 1 if endpoint.present else 0,
+                            endpoint.mode_bits, endpoint.max_arb_kbps,
+                            endpoint.max_data_kbps, endpoint.feature_bits,
+                            len(label), 0) + label
+        return struct.pack("<BB", 5, len(value)) + value
+
+    duplicate = struct.pack(bstp.DEVICE_INFO_HDR_FMT, 1, 2, 0) + \
+        endpoint_tlv(ep0) + endpoint_tlv(ep0)
+    try:
+        bstp.DeviceInfo.decode(duplicate)
+        duplicate_rejected = False
+    except bstp.BstpError:
+        duplicate_rejected = True
+    check("DEVICE_INFO duplicate endpoint rejected", duplicate_rejected)
+
+    count_mismatch = struct.pack(bstp.DEVICE_INFO_HDR_FMT, 1, 2, 0) + \
+        endpoint_tlv(ep0)
+    try:
+        bstp.DeviceInfo.decode(count_mismatch)
+        mismatch_rejected = False
+    except bstp.BstpError:
+        mismatch_rejected = True
+    check("DEVICE_INFO count mismatch rejected", mismatch_rejected)
+
+    try:
+        bstp.DeviceInfo.decode(struct.pack(bstp.DEVICE_INFO_HDR_FMT, 1, 1, 0) +
+                               b"\x05\x10\x00")
+        truncated_rejected = False
+    except bstp.BstpError:
+        truncated_rejected = True
+    check("DEVICE_INFO truncated descriptor rejected", truncated_rejected)
+
+    caps = DeviceCapabilities("device", True, back)
+    check("caps present endpoint", caps.is_present(0) and not caps.is_present(1))
+    check("caps only present channels", caps.available_channels == [0])
+    check("caps can_tx present", caps.can_tx(0))
+    check("caps rejects absent", not caps.can_tx(1) and
+          not caps.can_configure(1))
+
+    legacy = DeviceCapabilities("legacy", False, back)
+    check("legacy enables CAN-FD 1", legacy.is_present(0) and legacy.can_tx(0))
+    check("legacy rejects other endpoints", not legacy.is_present(1))
+    unknown = DeviceCapabilities()
+    check("unknown profile disables TX", not unknown.can_tx(0) and
+          unknown.available_channels == [])
+
+
+def test_project_errors():
+    print("project error inputs / v2 migration")
+    import tempfile
+    from BusSpyTool.core.project import Project, PROJECT_VERSION
+
+    with tempfile.TemporaryDirectory() as tmp:
+        bad = os.path.join(tmp, "bad.bsp")
+        with open(bad, "w", encoding="utf-8") as handle:
+            handle.write("{not json")
+        try:
+            Project.load(bad)
+            bad_json_rejected = False
+        except ValueError:
+            bad_json_rejected = True
+        check("project non-JSON rejected", bad_json_rejected)
+
+        wrong_top = os.path.join(tmp, "list.bsp")
+        with open(wrong_top, "w", encoding="utf-8") as handle:
+            handle.write("[]")
+        try:
+            Project.load(wrong_top)
+            wrong_top_rejected = False
+        except ValueError:
+            wrong_top_rejected = True
+        check("project wrong top-level rejected", wrong_top_rejected)
+
+        older = os.path.join(tmp, "v1.bsp")
+        with open(older, "w", encoding="utf-8") as handle:
+            json.dump({"version": 1, "name": "旧工程"}, handle)
+        project = Project.load(older)
+        check("project v1 migrates", project.name == "旧工程" and
+              project.hardware == {})
+        project.path = os.path.join(tmp, "v2.bsp")
+        project.hardware = {"profile": "BSP-HW-0.1.0",
+                            "endpoints": [0]}
+        check("project v2 save", project.save())
+        with open(project.path, encoding="utf-8") as handle:
+            saved = json.load(handle)
+        check("project v2 version", saved["version"] == PROJECT_VERSION)
+        reopened = Project.load(project.path)
+        check("project hardware round-trip",
+              reopened.hardware.get("profile") == "BSP-HW-0.1.0" and
+              reopened.hardware.get("endpoints") == [0])
+
+        future = os.path.join(tmp, "future.bsp")
+        with open(future, "w", encoding="utf-8") as handle:
+            json.dump({"version": PROJECT_VERSION + 1, "name": "future"},
+                      handle)
+        check("project higher version still opens",
+              Project.load(future).name == "future")
+
+
 def main():
     print("=" * 56)
     print("BusSpyTool core selftest")
@@ -641,8 +876,10 @@ def main():
     for test in (test_header, test_channel_ids, test_dlc, test_frame, test_batch, test_stat,
                  test_cyc, test_serial_resync, test_filter_and_ctrl,
                  test_device_seq_and_ctrl, test_boundaries_and_channel_db,
-                 test_arxml_network, test_native_dbc, test_native_arxml,
+                 test_trace_and_database_ownership, test_arxml_network,
+                 test_native_dbc, test_native_arxml,
                  test_e2e, test_e2e_standard, test_protocol_extensions,
+                 test_device_info, test_project_errors,
                  test_project, test_mock_device):
         test()
     print("=" * 56)

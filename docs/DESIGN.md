@@ -7,20 +7,20 @@
 >
 > 另一种树莓派 + SocketCAN 方案尚未实现；本文描述 MCU 固件路线，两者无代码共用。
 
-## 当前状态（2026-11-28）
+## 当前状态（当前固件 0.3.2）
 
 | 部分 | 状态 |
 |---|---|
-| BSTP 协议编解码 | ✅ 已实现并自测通过（`core/bstp.py`） |
-| 传输层 USB CDC / UDP | ✅ 已实现（`core/transport.py`），含字节流重同步 |
-| 设备会话 / 周期槽 / 统计 | ✅ 已实现（`core/device.py`） |
-| 模拟设备（无硬件可演示） | ✅ 已实现（`core/mock.py`），可按测试 DBC 产流量 |
-| DBC / ARXML 运行时加载 | ✅ 已实现（`core/database.py`，基于 cantools） |
-| 上位机 GUI | ✅ 已实现，Windows / Linux 双平台实测通过 |
-| 命令行模式 | ✅ 已实现（`cli.py`） |
-| **ESP32 固件** | 🧪 当前为 OLED / Wi-Fi 配网页 / BLE 状态 demo；BSTP 通道 ID/驱动接口骨架已建立，MCP2518FD 驱动与 BSTP 主固件尚未实现 |
-| 以太网侧信号收发 | ❌ 界面与流程先行，固件未实现 |
-| **工程文件（打开即用）** | ❌ **最大缺口**，配置全都不持久化（见 5.4） |
+| BSTP 协议编解码 | ✅ 已实现；核心协议回归由 `tools/selftest.py` 覆盖 |
+| USB CDC 传输 / 设备会话 | ✅ 已实现，含字节流重同步、统计、周期发送和控制应答 |
+| 模拟设备 | ✅ 已实现，可用 DBC 产生测试流量 |
+| DBC / ARXML | ✅ 运行时加载、信号编解码、ARXML 节点方向和 E2E 元数据 |
+| 上位机 GUI / CLI | ✅ 已实现；测试报告记录过 Windows/Linux GUI 与真实单路硬件验证 |
+| 工程文件 | ✅ `.bsp` 保存/加载已实现；详见 5.4 |
+| **ESP32 产品固件** | ✅ `firmware/VERSION` 为 0.3.2；单路 MCP2518FD、BSTP、配置、周期调度、E2E 与 `DEVICE_INFO` 端点清单已实现 |
+| **多物理 CAN 控制器** | ❌ 尚未实现；通道 ID 已预留，不能据此宣称多路并发可用 |
+| W5500 裸 UDP / SOME-IP | ❌ 固件侧尚未实现；上位机页面/协议规划不代表设备端可用 |
+| **正式验收目标** | ✅ 0.3.2 候选版；按 `TEST_PLAN_0.3.1.md` 执行并记录证据。0.3.0 历史结果不作为 0.3.1 验收证据 |
 
 > **CAN-FD 能力对齐基线（同星 TOSUN）**：见 [`TOSUN_PARITY.md`](TOSUN_PARITY.md)。
 > 该文列出设备层/控制器层/工具层全部 CAN-FD 能力、IniMap 反编译证据
@@ -31,8 +31,9 @@
 > 构建/烧录用 `tools/build_firmware.sh` / `tools/flash_firmware.sh`。
 > 详见 [`LINUX_WORKSTATION.md`](LINUX_WORKSTATION.md)。
 
-**版本号暂不启用** —— 等成品到一定规模再开始管理，届时上位机与固件
-**分开管理、互不绑定**（固件版本由设备在 `HELLO_ACK` 上报，不写死在上位机）。
+固件版本由 `firmware/VERSION` 管理，并由设备在 `HELLO_ACK` 与 `DEVICE_INFO` 上报；上位机版本独立管理，
+两者不绑定。当前源码版本仍为 0.3.0；按本轮决策，待新设计功能完成后将以 0.3.1 发布并正式测试。
+历史报告中的 0.3.0 结果不替代 0.3.1 验收，也不能把固件版本号本身当成测试通过证明。
 
 ## 命名规范
 
@@ -43,7 +44,7 @@
 |---|---|
 | 设备/项目全名 | `ESP32-BusSpyTool` |
 | 项目根 | `BusSpyTool/` |
-| 固件 | `firmware/`（BusSpy 产品固件，当前为启动骨架）；`demo/fireware/` 为 OLED / Wi-Fi 配网 / BLE demo |
+| 固件 | `firmware/`（BusSpy 产品固件）；`demo/fireware/` 为独立 OLED / Wi-Fi 配网 / BLE demo，不纳入本产品固件能力 |
 | GUI 入口 | `BusSpyTool/app.py` |
 | CLI 入口 | `BusSpyTool/cli.py`，命令 `busspy` |
 | 协议名 | **BSTP** v1 = **B**us **S**py **T**ool **P**rotocol |
@@ -55,6 +56,10 @@ python -m BusSpyTool.cli monitor --usb COM5   # 命令行
 python -m BusSpyTool.tools.selftest           # core 自测，无需硬件
 python -m BusSpyTool.tools.uitest --seconds 8 # UI 冒烟，无需硬件
 ```
+
+0.3.1 的分层测试、人工验收、记录要求和多通道阻塞项见
+[`TEST_PLAN_0.3.1.md`](TEST_PLAN_0.3.1.md)。已有历史结果见各日期测试报告；
+计划中的待执行项不能标记为通过。
 
 ---
 
@@ -330,6 +335,7 @@ PC → 设备                          设备 → PC
 0x01 HELLO          握手            0x81 HELLO_ACK   设备信息(serial/fw_ver/能力位)
 0x02 CFG_SET        配置下发        0x82 CFG_ACK
 0x03 CFG_GET        配置读回        0x84 CFG_INFO    类型/模式/时序/过滤/能力
+0x04 GET_DEVICE_INFO 设备清单        0x85 DEVICE_INFO  型号/硬件 profile/端点/能力
 0x10 TX_FRAME       发帧(可批量)    0x90 RX_FRAME    收帧(批量)
 0x11 CYC_SET        周期表增删改    0x91 STAT        状态心跳 1Hz
 0x12 FILTER_SET     过滤表          0x92 TX_ACK      同步发送结果
@@ -513,6 +519,58 @@ CAN-FD 1 保留当前联调 GPIO：SPI2 使用 GPIO 12/11/13，CS GPIO 10，INT 
 [OLED 接线说明](./OLED接线说明.md)。新款资料标注 SSD1315，控制器兼容性与当前 I2C 地址仍需上电测试/扫描后确定固件配置。
 
 **产品边界：3 路经典 CAN + 2 路 CAN-FD + W5500。** 按实施阶段先交付 CAN-FD 1；上位机和固件已固定六个 BSTP endpoint ID，并提供 CAN 控制器与 Ethernet 分离的接口骨架。产品引脚按完整系统分配，CAN-FD 1 保留当前接线；最终 PCB 仍需核对板级版本、器件电气要求和总线并发性能。
+
+#### 设备硬件身份、版本与端点能力发现
+
+固件版本和硬件版本是两个独立标识：固件版本按软件发布递增；硬件版本描述产品板的外部接口与端点拓扑，不随普通固件升级变化。硬件版本采用：
+
+```text
+BSP-HW-MAJOR.MINOR.PATCH
+```
+
+版本规则：
+
+- **MAJOR**：不兼容变更，包括连接器针脚定义、电气/供电/隔离要求、已有 endpoint ID 的含义或已有端口的物理映射发生变化。
+- **MINOR**：向后兼容的硬件扩展，例如新增端点或能力，同时保留已有端点 ID、针脚和电气行为。
+- **PATCH**：不改变外部接口和端点能力的制造修正或等效器件替代。
+- BOM 修订号、生产批次号与 PCB 丝印分别管理；等效替料只更新 BOM，不因批次变化误增硬件版本。供应商开发板丝印（例如 `V1.4`）不是 BusSpy 产品硬件版本。
+
+当前 ESP32-S3 开发板加单路 MCP2518FD 模块属于开发原型，标识为 **`BSP-HW-0.1.0`**，由 0.3.1 固件的 `DEVICE_INFO` 上报；仅描述当前原型配置，不代表已冻结的产品 PCB。首版产品 PCB 从 **`BSP-HW-1.0.0`** 开始；产品定版前须冻结原理图、PCB、BOM、端点清单和针脚映射。
+
+BSTP endpoint ID 是稳定的物理端点标识。当前规划的 0–5 见 [`HARDWARE_PINOUT.md`](HARDWARE_PINOUT.md)；ID 被保留不表示端口已装配或驱动已实现，已发布 ID 不因 PCB 修订重新编号。设备能力发现需在后续协议版本增加可选、带版本/长度的 `GET_DEVICE_INFO` / `DEVICE_INFO` 消息（或等价 TLV），至少报告：
+
+| 字段 | 含义 |
+|---|---|
+| 产品型号、硬件版本、硬件 profile、序列号、固件版本 | 标识设备及其板级配置；固件版本同时在 `HELLO_ACK` 与 `DEVICE_INFO` 上报，便于一次查询 |
+| `endpoint_id`、总线类型、`present` 状态 | 描述固定 ID 对应的实际装配端点；未装配的预留端点须明确报告为不存在 |
+| 支持模式与端点能力 | CAN Classic、CAN FD、ISO/non-ISO、BRS、速率上限、过滤/时间戳等按端点报告 |
+
+端点数量应由清单中 `present=true` 的物理端点计算，不以独立的 CAN-FD/CAN2.0 数字重复计数：一个 MCP2518FD 物理端口可同时支持 Classic CAN 与 CAN FD，它仍是一路端点，运行模式是能力属性；W5500 则是独立 Ethernet 端点。控制器当前配置能力（现有 `CFG_INFO.capabilities`）不能替代硬件清单。
+
+若硬件没有可读的板卡 ID/EEPROM/strap，固件不得声称自动探测了实际装配情况；按硬件 SKU 编译对应的静态 profile。需要同一固件支持多个硬件版本时，必须增加可靠的板级识别机制，否则应提供匹配硬件版本的固件构建。
+
+#### 上位机握手与版本兼容策略
+
+上位机不通过 `firmware_version >= 某版本` 推断某项硬件或功能是否存在。固件版本用于诊断、最低支持版本检查和升级提示；功能适配依据 BSTP 协议版本、显式功能位和 `DEVICE_INFO` 清单。`HELLO_ACK` 的 `DEVICE_INFO` 能力位指示是否支持 `GET_DEVICE_INFO`；清单包含型号、硬件版本/profile、序列号和逐端点能力。
+
+未来连接流程：
+
+1. 发送 `HELLO`，解析 `HELLO_ACK`；检查 BSTP 包头协议版本和基础功能位，记录固件版本。
+2. 发送可选 `GET_DEVICE_INFO`，解析版本化的型号、硬件 profile 和 endpoint 描述符列表。超时/不支持时进入旧版兼容分支，而不是假定新硬件。
+3. 由清单构造上位机 `DeviceCapabilities`：仅将 `present=true` 的 endpoint 标记为可用；未知总线类型或未知 endpoint ID 不开放收发；逐端点能力用于决定 UI 操作和参数范围。
+4. 对已存在且为 CAN 的 endpoint，按 endpoint ID 执行 `CFG_GET` 获取当前控制器配置。配置能力属于运行状态，不能覆盖设备清单中的硬件能力。
+5. 页面和发送/接收 API 均使用已协商的 endpoint ID；按 endpoint 显示 Trace、通道状态并路由发送请求。
+
+兼容规则：
+
+- **已知旧固件**不支持 `GET_DEVICE_INFO` 时，只启用该旧版已验证的单路 CAN-FD 1 profile，并显示“硬件能力来自兼容配置，未由设备确认”；不展示预留端点为可用。
+- **未知旧固件/硬件 profile**无法安全确定端点时，显示固件信息并允许查看诊断，但禁用不能确认路由的发送/配置操作，要求用户更新固件或明确选择匹配 profile。
+- **协议主版本不兼容**时拒绝常规收发；可保留只读诊断。协议次版本新增可选字段时，忽略未知 TLV；未知 endpoint 一律不启用。
+- 固件版本字符串不得代替协议协商；只在兼容清单中标记已知旧版本的降级规则，避免版本号大小比较成为功能检测。
+
+项目绑定以 endpoint 为主键，分别保存“物理 endpoint → 数据库来源/ARXML 逻辑 channel → 模拟节点”，并记录创建绑定时的硬件 profile。打开项目时比较设备当前 endpoint 清单和 profile：已不存在的 endpoint 阻止自动路由并提示重绑；兼容扩展保留现有绑定、让新增 endpoint 待配置；不兼容 profile 不静默恢复旧映射。收发、信号解码、周期发送和过滤必须沿同一绑定解析。
+
+能力发现的验收至少覆盖：固件报告与该硬件 profile/BOM 一致；每个 RX/TX、配置、过滤和周期发送请求使用正确 endpoint ID；未装配或未知 endpoint 明确拒绝；旧固件兼容；工程在相同硬件 profile 上恢复绑定；不同 endpoint 的同 ID 报文互不串用。在多路板卡和固件实现完成前，这些项目保持 BLOCKED。
 
 ### 3.5 SPI 资源分配
 
@@ -712,10 +770,26 @@ RC=0x0F 哨兵）。各 Profile 的位布局、CRC 参数与参考向量见
 参考实现由主机写 ASC。ESP32 无文件系统容量做长稳 trace
 （16 MB flash 扣掉固件后不足，且写 flash 会干扰时序）。
 
-**决策：ASC 落盘放上位机。** 固件只负责带上准确的 `ts_us`，
-上位机复用 `usbcan_server.py` 里的 `AsyncASCLogger` 写文件。
-BSTP 刻意**不设**日志标志字段——
-记不记录是上位机单方面的决定，不该占用线上带宽。
+**架构决策：ASC 落盘放上位机。** 固件只负责提供准确的 `ts_us`；
+BSTP 不设日志开关字段，记录与否由主机决定，不占用线上带宽。
+
+**实现状态：尚未实现实时 ASC/BLF 录制。** 当前“工程 → 导出 Trace 为 CSV”只是把
+`TraceBuffer` 中有限容量的最近帧导出，不是长时间录制；代码中也没有
+`AsyncASCLogger`。旧版 TOSUN 对齐表把它写成“已具备”属于过时信息，见
+[`TOSUN_PARITY.md`](TOSUN_PARITY.md)。
+
+**下一步建议：先实现 ASC 写入，再评估 BLF。** ASC 是已确定的文本日志目标；设计要求：
+
+1. 在上位机接收回调处复制帧到独立写入队列，不能依赖 Trace 页是否可见、
+   Trace 是否清空、或当前内存环形缓冲是否已覆盖旧数据。
+2. 记录开始/停止由显式 UI 命令控制，开始前选路径；显示录制状态、已写帧数和错误。
+   关闭程序时需提示正在录制，写入失败必须明确报告。
+3. 记录设备 `ts_us`、物理端点、方向、ID/IDE、CAN/CAN-FD、BRS/ESI、长度和数据；
+   时间原点、时钟回绕/重连行为、ASC CAN-FD 扩展语法需在实现前固定并用独立解析器验证。
+4. 写盘放在后台线程；队列必须有界并暴露丢弃计数，不能以无限内存队列掩盖磁盘变慢。
+   正常 Stop 要 flush/close；I/O 错误不得返回成功状态。
+5. 当前范围建议只承诺 CAN/CAN-FD ASC 写出。BLF 是独立的二进制读写兼容目标；
+   先明确要“写 BLF”还是“读 BLF”，再决定库、依赖和兼容版本，不把 BLF 支持含混地列为已实现。
 
 ---
 
@@ -794,7 +868,7 @@ BusSpyTool/
 ├── app.py              GUI 入口（薄壳）：无参开界面，带参转 cli
 ├── cli.py              命令行：ports / monitor / send / cyc / stat / selftest
 ├── paths.py            路径解析唯一出口（含 PyInstaller _MEIPASS）
-├── config/app_meta.py  元信息。版本号暂不启用
+├── config/app_meta.py  上位机版本元信息（与固件版本分开管理）
 ├── core/               不碰界面，无 X 的机器上也能用
 │   ├── bstp.py         BSTP v1 编解码（Packet / Frame / CycSlot / Stat）
 │   ├── transport.py    Transport 抽象 + UdpTransport + SerialTransport
@@ -900,13 +974,25 @@ cantools 全量解码          ~75 us/帧    → 4000 帧/s 约占 30% CPU  ← 
 #### 已采取的四条架构措施
 
 1. **Trace 固定模式（按 ID 聚合）是默认**。行数 = 总线上唯一报文数（几十到几百），
-   **不随时间增长**。滚动模式限 5,000 行 —— Treeview 过万行会明显迟钝，这是控件的限制。
+   **不随时间增长**。聚合键必须包含物理端点、CAN ID 和 IDE；RX/TX 各自计数，
+   同 ID 双向出现时方向显示为 `Tx/Rx`。Trace 同时显示 CAN/CAN-FD、BRS、ESI 等帧标记。
+   滚动模式限 5,000 行 —— Treeview 过万行会明显迟钝，这是控件的限制。
 2. **惰性解码**。只解码「展开的 Trace 行」「被监视的信号」「波形图订阅的报文」。
-   监视 20 个信号就只解那几条报文，与总线帧率无关。
+   信号页默认空白，仅显示用户主动加入的监视项；ARXML 批量加载入口只取当前逻辑通道、
+   当前模拟节点的 RX 信号。监视 20 个信号就只解那几条报文，与总线帧率无关。
 3. **批量 UI 刷新**。`main_window._tick()` 100 ms 一次，一次最多渲染 2,000 行（`drain_pending` 的刹车），
-   且**只刷新当前可见页**，隐藏页不渲染。
+   pending 队列有容量上限，且**只刷新当前可见页**，隐藏页不渲染。
 4. **波形按像素降采样**。60 秒窗口 × 10 ms 周期 = 6,000 点，画布才 ~900 像素，
    每像素取一个点即可。
+
+#### 通道身份与数据库归属
+
+- `Frame.chn` / `MessageInfo.chn` 是 BSTP 的**物理端点 ID**；同 ID/IDE 在不同端点上是不同报文。
+- `MessageInfo.channel` 是 ARXML 的**逻辑网络/Cluster 名称**，不是物理端点编号。
+- 数据库选择、信号监视缓存、Trace 聚合与工程 watch 项均需保留物理端点；
+  ARXML watch 项还需保留逻辑 channel。解码/编码按 `MessageInfo` 对象所属数据库处理，
+  不允许只凭报文名在重复名称间猜测。
+- 多个物理控制器尚未接入固件。现有隔离规则是多路扩展基础，不代表多路硬件已经验收。
 
 #### 实测结果
 
@@ -930,13 +1016,15 @@ cantools 全量解码          ~75 us/帧    → 4000 帧/s 约占 30% CPU  ← 
 > 技术栈上没有障碍：项目中已有 ELF 解析器说明「C/C++ 编译成 .so 给 Python 调」可行。
 > **在拿到实测瓶颈数据之前不要动手写 C++ 扩展。**
 
-### 5.4 工程文件：打开即用（**待实现，优先级高**）
+### 5.4 工程文件：打开即用（已实现，格式版本 1）
 
 仿 CANoe 的 **Configuration** —— 用户把总线网络、数据库、常用收发项配好存成一个工程，
 下次双击打开就能干活，不用重配一遍。
 
-**这是当前最大的缺口**：现在数据库、发送列表、波形曲线、监控信号全都不持久化，
-关掉程序就没了。
+工程读写、相对路径处理和 GUI 的新建/打开/保存/另存为已实现，核心实现位于
+`core/project.py`，窗口集成位于 `ui/main_window.py`。核心自测覆盖工程保存、
+数据库路径往返、发送项和 watch 项往返。后续新增配置字段时必须同时更新
+序列化、迁移策略和测试；工程文件测试仍是 0.3.1 验收项。
 
 #### 核心设计原则：工具只提供机制，业务含义由用户配置表达
 
@@ -970,7 +1058,10 @@ cantools 全量解码          ~75 us/帧    → 4000 帧/s 约占 30% CPU  ← 
      "data": "02 10 03 00 00 00 00 00", "period_ms": 0, "enabled": false},
     {"name": "唤醒帧", "chn": 0, "id": "0x123", "period_ms": 10, "enabled": true}
   ],
-  "watch":  [{"message": "<Message_Name>", "signal": "<Signal_Name>"}],
+  "watch":  [{"database": "path/to/your/test.dbc",
+              "message": "<Message_Name>", "signal": "<Signal_Name>",
+              "chn": 0, "channel": "LogicalCluster",
+              "frame_id": 291, "is_extended": false}],
   "graph":  [{"message": "...", "signal": "<Signal_Name>", "color": "#2e86de"}],
   "trace":  {"mode": "fixed", "filter_id": "", "autoscroll": true},
   "layout": {"active_tab": 0, "window_geometry": "1280x800+100+60"}
@@ -989,7 +1080,7 @@ cantools 全量解码          ~75 us/帧    → 4000 帧/s 约占 30% CPU  ← 
 ```
 工程 -> 新建工程 / 打开工程 / 保存 / 另存为 / 最近打开
 标题栏显示当前工程名与「已修改」星号
-启动时自动加载上次工程（settings.json 记路径）
+默认以 raw 模式启动；用户可选择记住上次工程并在启动时自动加载（settings.json 记路径）
 命令行： python -m BusSpyTool.app --project xxx.bsp
          python -m BusSpyTool.cli --project xxx.bsp send --name "测试请求"
 ```
@@ -1001,7 +1092,7 @@ CLI 也吃工程文件 —— 这样台架脚本可以直接 `send --name "测�
 
 ```
 core/project.py     Project 数据类 + load/save/migrate（version 字段留给格式升级）
-ui/main_window.py   文件菜单、标题栏脏标记、启动自动加载
+ui/main_window.py   文件菜单、标题栏脏标记、可选启动自动加载
 各 page            from_config() / to_config()，各自负责自己那段
 ```
 
@@ -1065,11 +1156,12 @@ server    service offer, event notification and subscription
 
 SOME/IP 栈包含 SD、E2E、TCP/UDP 与多播；本工具当前不依赖或导入该实现。
 
-### 6.3 为什么固件侧本期不做 SOME/IP
+### 6.3 为什么固件侧当前不做 SOME/IP
 
 1. ESP32-S3 内存（512 KB SRAM + 8 MB PSRAM）与 W5500 吞吐（~10 Mbps）
    撑不住 SOME/IP 事件组的大流量通知。
-2. 固件当前仍是 OLED / Wi-Fi 配网 / BLE 状态 demo；先完成 CAN-FD 1 主干（P0–P2），以太网应用层后续实现。
+2. 产品固件已实现单路 MCP2518FD 主干；W5500 裸 UDP 和 SOME/IP 固件侧尚未实现，
+   与独立的 OLED / Wi-Fi 配网 / BLE demo 不能混为一谈。
 3. SOME/IP 的价值在**协议栈行为的正确性测试**（构造畸形包、改 SD 时序、注入 E2E 错误），
    这些在 PC 上做更灵活；固件侧更适合做「稳定的仿真节点」而非「测试仪」。
 
@@ -1124,19 +1216,23 @@ SD 需要多播 `224.244.224.245:30490`（lwIP 的 IGMP 支持，W5500 可用）
 | **H4** GUI | Trace / 波形 / 发送 / 信号 / 统计 / 以太网 / 日志 | ✅ Windows 300 帧/s、Linux 360 帧/s 实测流畅 |
 | **H5** CLI | `cli.py` | ✅ 只 import core，无 X 机器可用 |
 
-### 固件（P 阶段；主功能待做）
+### 固件（P 阶段；单路 CAN-FD 主干已实现，多控制器待做）
 
-已创建一个独立的 OLED / Wi-Fi 配网 / BLE 状态 demo（`demo/fireware/`），同时控制板载 `RGB@IO48` WS2812；它尚不包含 BSTP 或总线功能。产品固件工程位于 `firmware/`，已实现 MCP2518FD 500k/2M FD 驱动、BSTP over UART0 + 原生 USB CDC、TDC 配置/扫参、周期引擎和 OLED 状态页；固件侧 pre-TX E2E 尚未实现，但上位机已支持 ARXML E2E 的 TX Protect / RX Check。以下 P 阶段是产品固件工作，不包含 demo 功能：
+独立的 OLED / Wi-Fi 配网 / BLE demo 位于 `demo/fireware/`，不包含 BSTP 或总线功能。
+产品固件工程位于 `firmware/`；当前 `VERSION` 为 0.3.0。历史报告记录了单路
+MCP2518FD、BSTP over UART0 + 原生 USB CDC、TDC 配置/扫参、周期引擎、OLED 状态页
+和 P01/P11 pre-TX E2E 的实现及测试。该历史记录不替代 0.3.1 正式验收；
+详细验收步骤见 [`TEST_PLAN_0.3.1.md`](TEST_PLAN_0.3.1.md)。
 
 | 阶段 | 内容 | 验收判据 |
 |---|---|---|
-| **P0** 硬件打通 | SPI 通 MCP2518FD，回环自收自发 | 读 `CiCON` 符合预期；500k/2M 回环 1000 帧零丢 |
-| **P1** CAN-FD + BSTP over USB | 2.2 节协议 + TinyUSB CDC | `BusSpyTool.cli monitor --usb` 能收到带 `ts_us` 的帧；批量包解析正确 |
-| **P2** 周期引擎 + E2E | 4.3 / 4.5 节 | 10 ms 周期帧连跑 1 小时：**抖动 p99 < 500 µs，`cyc_miss` = 0，无时基漂移** |
-| **P3** CAN2.0B #1（TWAI） | `BUSSPY_CH_CAN_CLASSIC_1` | 与 CAN-FD 1 同时收发 |
-| **P4** W5500 + 裸 UDP 帧 | 6.4 节，复用周期引擎 | 与被测 ECU 对通，`chn=2` 的帧正确上报 |
-| **P5** 其余 3 路 CAN 控制器 | CAN-FD 2、CAN2.0B #2/#3 的既有 ID 和接口 | 多通道并发压测，验证 USB/W5500 吞吐与丢帧 |
-| **P6**（可选）SOME/IP 端点 | 6.5 节 | 通用抓包工具能识别 OfferService |
+| **P0** 硬件打通 | SPI 通 MCP2518FD，回环自收自发 | 已有单路产品固件；按新测试计划复验 500k/2M 与异常恢复 |
+| **P1** CAN-FD + BSTP over USB | 2.2 节协议 + TinyUSB CDC | 已实现；按新测试计划验证帧、时间戳、批量与错误处理 |
+| **P2** 周期引擎 + E2E | 4.3 / 4.5 节 | 已实现；硬件长稳与负载验收仍需正式记录，不能只凭历史报告判定 |
+| **P3** CAN2.0B #1（TWAI） | `BUSSPY_CH_CAN_CLASSIC_1` | 尚未实现 |
+| **P4** W5500 + 裸 UDP 帧 | 6.4 节，复用周期引擎 | 尚未实现 |
+| **P5** 其余 3 路 CAN 控制器 | CAN-FD 2、CAN2.0B #2/#3 的既有 ID 和接口 | 尚未实现；多通道并发和端点隔离须实机验证 |
+| **P6**（可选）SOME/IP 端点 | 6.5 节 | 尚未实现 |
 
 **分阶段硬件依赖：** USB CDC 是 S3 原生外设，不需要 W5500；P0–P2 可先用现有 ESP32-S3 和 MCP2518FD 开发板联调推进：
 

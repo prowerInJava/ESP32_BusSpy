@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional
 from BusSpyTool.utils.logger import logger
 
 PROJECT_SUFFIX = ".bsp"
-PROJECT_VERSION = 1
+PROJECT_VERSION = 2
 
 
 @dataclass
@@ -36,6 +36,7 @@ class Project:
 
     name: str = "未命名工程"
     databases: List[Dict[str, Any]] = field(default_factory=list)
+    hardware: Dict[str, Any] = field(default_factory=dict)
     device: Dict[str, Any] = field(default_factory=dict)
     transmit: List[Dict[str, Any]] = field(default_factory=list)
     watch: List[Dict[str, Any]] = field(default_factory=list)
@@ -89,13 +90,22 @@ class Project:
         data = {
             "version": PROJECT_VERSION,
             "name": self.name,
+            "hardware": self.hardware,
             "databases": [
                 {**item, "path": self.to_relative(item.get("path", ""))}
                 for item in self.databases
             ],
             "device": self.device,
-            "transmit": self.transmit,
-            "watch": self.watch,
+            "transmit": [
+                ({**item, "database": self.to_relative(item["database"])}
+                 if item.get("database") else item)
+                for item in self.transmit
+            ],
+            "watch": [
+                ({**item, "database": self.to_relative(item["database"])}
+                 if item.get("database") else item)
+                for item in self.watch
+            ],
             "graph": self.graph,
             "trace": self.trace,
             "layout": self.layout,
@@ -122,8 +132,11 @@ class Project:
 
     @classmethod
     def load(cls, path: str) -> "Project":
-        with open(path, encoding="utf-8") as handle:
-            data = json.load(handle)
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"工程 JSON 解析失败: {error}") from error
         if not isinstance(data, dict):
             raise ValueError("工程文件格式不对：顶层不是对象")
 
@@ -136,6 +149,7 @@ class Project:
         project = cls(
             name=data.get("name") or os.path.splitext(os.path.basename(path))[0],
             databases=list(data.get("databases") or []),
+            hardware=dict(data.get("hardware") or {}),
             device=dict(data.get("device") or {}),
             transmit=list(data.get("transmit") or []),
             watch=list(data.get("watch") or []),
@@ -147,6 +161,12 @@ class Project:
         # 路径转回绝对，后续各层只跟绝对路径打交道
         for item in project.databases:
             item["path"] = project.to_absolute(item.get("path", ""))
+        for item in project.watch:
+            if item.get("database"):
+                item["database"] = project.to_absolute(item["database"])
+        for item in project.transmit:
+            if item.get("database"):
+                item["database"] = project.to_absolute(item["database"])
         project.dirty = False
         logger.info("已打开工程 %s（%d 个数据库 / %d 条发送项）",
                     project.path, len(project.databases), len(project.transmit))

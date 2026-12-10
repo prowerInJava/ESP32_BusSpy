@@ -83,6 +83,7 @@ class UdpTransport(Transport):
         self.local_port = local_port if local_port is not None else port + 1
         self._sock: Optional[socket.socket] = None
         self.bad_packets = 0
+        self.version_error: Optional[int] = None
 
     @property
     def description(self) -> str:
@@ -132,6 +133,9 @@ class UdpTransport(Transport):
                 break
             try:
                 out.append(Packet.decode(raw))
+            except bstp.PacketVersionError as error:
+                self.version_error = error.version
+                self.bad_packets += 1
             except bstp.BstpError:
                 # 整包丢弃并计数，不做部分解析
                 self.bad_packets += 1
@@ -158,6 +162,7 @@ class SerialTransport(Transport):
         self._buf = bytearray()
         self.bad_packets = 0
         self.resync_bytes = 0
+        self.version_error: Optional[int] = None
 
     @property
     def description(self) -> str:
@@ -201,7 +206,15 @@ class SerialTransport(Transport):
             self._ser = serial.Serial(self.port, self.baudrate, timeout=0.05,
                                       write_timeout=1.0)
         except Exception as error:
-            logger.error("打开串口 %s 失败: %s", self.port, error)
+            errno_value = getattr(error, "errno", None)
+            if errno_value == 16:
+                logger.error("串口 %s 被其他程序占用：请关闭另一个 BusSpy 窗口/"
+                             "测试脚本后重试（%s）", self.port, error)
+            elif errno_value == 13:
+                logger.error("串口 %s 权限不足：把用户加入 dialout 组或检查"
+                             "udev 规则（%s）", self.port, error)
+            else:
+                logger.error("打开串口 %s 失败: %s", self.port, error)
             return False
         self._buf.clear()
         return True
@@ -283,6 +296,9 @@ class SerialTransport(Transport):
             del self._buf[:total]
             try:
                 out.append(Packet.decode(raw))
+            except bstp.PacketVersionError as error:
+                self.version_error = error.version
+                self.bad_packets += 1
             except bstp.BstpError:
                 self.bad_packets += 1
         return out

@@ -41,6 +41,73 @@ class Counters:
     seq_gaps: int = 0
 
 
+@dataclass
+class DeviceCapabilities:
+    """Hardware endpoint manifest negotiated from DEVICE_INFO.
+
+    ``source`` is part of the contract:
+      - ``device``  : device answered GET_DEVICE_INFO (confirmed)
+      - ``legacy``  : old firmware without the feature; only the verified
+                      single CAN-FD 1 profile is enabled, marked unconfirmed
+      - ``unknown`` : feature advertised but no valid answer; diagnostics only,
+                      transmit/configure must stay disabled
+    """
+    source: str = "unknown"
+    confirmed: bool = False
+    info: Optional[bstp.DeviceInfo] = None
+
+    @property
+    def present_endpoints(self) -> List[bstp.EndpointInfo]:
+        return self.info.present_endpoints if self.info else []
+
+    @property
+    def available_channels(self) -> List[int]:
+        if self.source == "legacy":
+            return [Chn.CANFD_1]
+        return [endpoint.endpoint_id for endpoint in self.present_endpoints]
+
+    def is_present(self, chn: int) -> bool:
+        if self.source == "legacy":
+            return chn == Chn.CANFD_1
+        if self.source != "device" or self.info is None:
+            return False
+        endpoint = self.info.endpoint(chn)
+        return bool(endpoint and endpoint.present)
+
+    def is_can(self, chn: int) -> bool:
+        if self.source == "legacy":
+            return chn == Chn.CANFD_1
+        endpoint = self.info.endpoint(chn) if self.info else None
+        return bool(endpoint and endpoint.present and
+                    endpoint.bus_type == bstp.EndpointBus.CAN)
+
+    def can_tx(self, chn: int) -> bool:
+        return self.source != "unknown" and self.is_can(chn)
+
+    def can_configure(self, chn: int) -> bool:
+        return self.can_tx(chn)
+
+    def label(self, chn: int) -> str:
+        endpoint = self.info.endpoint(chn) if self.info else None
+        if endpoint and endpoint.label:
+            return endpoint.label
+        return bstp.CHANNEL_NAMES.get(chn, str(chn))
+
+    @property
+    def hardware_text(self) -> str:
+        if self.info and self.info.hw_version:
+            return self.info.hw_version
+        return "-"
+
+    @property
+    def source_text(self) -> str:
+        if self.source == "device":
+            return "设备确认"
+        if self.source == "legacy":
+            return "兼容模式（未由设备确认）"
+        return "未知 profile（仅诊断）"
+
+
 class Device:
     """一台 ESP32-BusSpyTool 的会话。
 
@@ -70,6 +137,7 @@ class Device:
         self._cfg_info_event = threading.Event()
         self._cfg_info_listeners: List[Callable[[bstp.CfgInfo], None]] = []
         self.cfg_info: Optional[bstp.CfgInfo] = None
+        self._device_info_listeners: List[Callable[[bstp.DeviceInfo], None]] = []
         self._tx_ack_event = threading.Event()
         self._tx_ack_lock = threading.Lock()
         self._tx_acks: Dict[int, bstp.TxAck] = {}
@@ -86,6 +154,10 @@ class Device:
         self._last_stat_rx = 0
         self._last_stat_tx = 0
         self._hello_event = threading.Event()
+        self._device_info_event = threading.Event()
+        self._device_info_capable = False
+        self.device_info: Optional[bstp.DeviceInfo] = None
+        self.capabilities = DeviceCapabilities()
         self._rx_seq_capable = False
         self._tx_echo_capable = False
         self.firmware_version: Optional[str] = None
@@ -119,6 +191,9 @@ class Device:
         self._last_rx_seq = None
         self._rx_seq_capable = False
         self._tx_echo_capable = False
+        self._device_info_capable = False
+        self.device_info = None
+        self.capabilities = DeviceCapabilities()
         self.last_ctrl_ack = None
         self._hello_event.clear()
         self.connected = True
@@ -130,7 +205,12 @@ class Device:
 
         self._send(Packet(MsgType.HELLO, self._take_seq()))
         if not self._hello_event.wait(1.5):
-            logger.error("设备未响应 HELLO：%s", self.transport.description)
+            version = getattr(self.transport, "version_error", None)
+            if version is not None:
+                logger.error("协议主版本不兼容：设备 BSTP v%s，本程序 v%s（%s）",
+                             version, bstp.VERSION, self.transport.description)
+            else:
+                logger.error("设备未响应 HELLO：%s", self.transport.description)
             self._stop.set()
             self.connected = False
             for thread in (self._rx_thread, self._stat_thread):
@@ -138,8 +218,44 @@ class Device:
                     thread.join(timeout=0.5)
             self.transport.close()
             return False
+        self._resolve_capabilities()
         logger.info("已连接 %s", self.transport.description)
         return True
+
+    def _legacy_capabilities(self) -> DeviceCapabilities:
+        info = bstp.DeviceInfo(
+            model="BusSpy (legacy)",
+            hw_profile="legacy single CAN-FD profile",
+            endpoints={Chn.CANFD_1: bstp.EndpointInfo(
+                endpoint_id=Chn.CANFD_1, bus_type=bstp.EndpointBus.CAN,
+                present=True,
+                mode_bits=(bstp.EndpointMode.CLASSIC | bstp.EndpointMode.FD |
+                           bstp.EndpointMode.BRS),
+                max_arb_kbps=1000, max_data_kbps=8000,
+                feature_bits=(bstp.EndpointFeature.HW_FILTER |
+                              bstp.EndpointFeature.TIMESTAMP),
+                label=bstp.CHANNEL_NAMES[Chn.CANFD_1])})
+        return DeviceCapabilities(source="legacy", confirmed=False, info=info)
+
+    def _resolve_capabilities(self):
+        self.device_info = None
+        if not self._device_info_capable:
+            self.capabilities = self._legacy_capabilities()
+            logger.warning("设备未上报 DEVICE_INFO，按单路 CAN-FD 兼容配置运行"
+                           "（硬件能力未由设备确认）")
+            return
+        info = self.get_device_info(timeout=1.0)
+        if info is None:
+            self.capabilities = DeviceCapabilities(source="unknown")
+            logger.error("设备声明 DEVICE_INFO 能力但未返回有效清单；"
+                         "发送/配置已禁用，仅保留诊断")
+            return
+        self.device_info = info
+        self.capabilities = DeviceCapabilities(source="device", confirmed=True,
+                                               info=info)
+        logger.info("设备能力：%s / %s / %d 个 present 端点",
+                    info.model or "?", info.hw_version or "?",
+                    len(info.present_endpoints))
 
     def disconnect(self):
         if not self.connected:
@@ -166,11 +282,18 @@ class Device:
     def add_cfg_info_listener(self, callback: Callable[[bstp.CfgInfo], None]):
         self._cfg_info_listeners.append(callback)
 
+    def add_device_info_listener(
+            self, callback: Callable[[bstp.DeviceInfo], None]):
+        self._device_info_listeners.append(callback)
+
     # ---------- CAN-FD / TDC 配置 ----------
 
     def set_canfd_config(self, config: bstp.CanFdConfig,
                          timeout: float = 2.0) -> Optional[bstp.ConfigAck]:
         """下发 CFG_SET 并等待 CFG_ACK。超时返回 None。"""
+        if not self._endpoint_allowed(config.channel):
+            logger.warning("endpoint %d 未装配，拒绝配置", config.channel)
+            return None
         self._config_event.clear()
         self._config_ack = None
         self._send(Packet(MsgType.CFG_SET, self._take_seq(),
@@ -189,6 +312,16 @@ class Device:
                           payload=config.encode()))
         if self._config_event.wait(timeout):
             return self._config_ack
+        return None
+
+    def get_device_info(self,
+                        timeout: float = 1.0) -> Optional[bstp.DeviceInfo]:
+        """GET_DEVICE_INFO：读取型号/硬件 profile/序列号/端点清单。"""
+        self.device_info = None
+        self._device_info_event.clear()
+        self._send(bstp.device_info_packet(self._take_seq()))
+        if self._device_info_event.wait(timeout):
+            return self.device_info
         return None
 
     def get_config(self, channel: int = 0,
@@ -212,6 +345,21 @@ class Device:
         with self._send_lock:
             return self.transport.send(packet)
 
+    def _endpoint_allowed(self, chn: int) -> bool:
+        """Reject absent endpoints once a manifest has been negotiated.
+
+        Before connect() resolves capabilities the source is ``unknown`` and
+        direct API users (tests/legacy tools) keep the old behaviour.
+        """
+        if self.capabilities.source == "unknown":
+            return True
+        return self.capabilities.can_tx(chn)
+
+    @staticmethod
+    def _valid_can_id(frame: Frame) -> bool:
+        limit = 0x1FFFFFFF if frame.ide else 0x7FF
+        return 0 <= frame.can_id <= limit
+
     def send_frames(self, frames: List[Frame], sync: bool = False,
                     timeout: float = 1.0) -> bool:
         """批量发帧。按 MTU 自动切包。
@@ -221,6 +369,14 @@ class Device:
         """
         if not frames:
             return True
+        for frame in frames:
+            if not self._valid_can_id(frame):
+                logger.warning("非法 CAN ID 0x%X（ide=%s），拒绝发送",
+                               frame.can_id, frame.ide)
+                return False
+            if not self._endpoint_allowed(frame.chn):
+                logger.warning("endpoint %d 未装配或不可发送，拒绝发送", frame.chn)
+                return False
         seqs = []
         ok = True
         packets = bstp.pack_frames(
@@ -283,6 +439,12 @@ class Device:
         ``no_compensation=True`` 对齐 TOSUN ``wo_compensation``：每帧从实际
         发送时刻重新起算周期，误差会累积；默认使用绝对时间补偿。
         """
+        if not self._valid_can_id(frame):
+            logger.warning("非法 CAN ID 0x%X，拒绝周期槽", frame.can_id)
+            return -1
+        if not self._endpoint_allowed(frame.chn):
+            logger.warning("endpoint %d 未装配或不可发送，拒绝周期槽", frame.chn)
+            return -1
         slot_id = self._next_slot
         self._next_slot += 1
         mode_flags = (bstp.CYC_FLAG_NO_COMPENSATION
@@ -357,8 +519,12 @@ class Device:
 
     def set_filters(self, entries: List[bstp.FilterEntry],
                     target: int = bstp.FilterTarget.HARDWARE,
-                    action: int = bstp.FilterAction.ADD) -> bool:
+                    action: int = bstp.FilterAction.ADD,
+                    channel: int = 0) -> bool:
         """下发过滤表。硬件路径写 MCP2518FD，软件路径由主机在分发前过滤。"""
+        if not self._endpoint_allowed(channel):
+            logger.warning("endpoint %d 未装配，拒绝过滤配置", channel)
+            return False
         if target == bstp.FilterTarget.SOFTWARE:
             if action == bstp.FilterAction.CLEAR:
                 self._sw_filters.clear()
@@ -369,7 +535,7 @@ class Device:
             else:
                 self._sw_filters.extend(entries)
         return self._send(bstp.filters_packet(entries, action, target,
-                                              self._take_seq()))
+                                              self._take_seq(), channel))
 
     def clear_software_filters(self) -> bool:
         self._sw_filters.clear()
@@ -407,6 +573,16 @@ class Device:
 
     def reset(self):
         return self.control(Ctrl.RESET)
+
+    def set_wifi_enabled(self, enabled: bool) -> bool:
+        return self.control(Ctrl.WIFI_ON if enabled else Ctrl.WIFI_OFF)
+
+    def set_wifi_power(self, dbm: int) -> bool:
+        return self.control(Ctrl.WIFI_POWER, int(dbm))
+
+    def enter_download_mode(self) -> bool:
+        """Ask firmware to reboot into the ROM USB download mode."""
+        return self.control(Ctrl.DOWNLOAD)
 
     # ---------- 接收 ----------
 
@@ -469,6 +645,9 @@ class Device:
             self._tx_echo_capable = (
                 len(payload) >= 2 and
                 bool(payload[1] & bstp.HelloFlags.TX_ECHO))
+            self._device_info_capable = (
+                len(payload) >= 2 and
+                bool(payload[1] & bstp.HelloFlags.DEVICE_INFO))
             if len(payload) > 4:
                 raw = bytes(payload[4:]).split(b"\x00", 1)[0]
                 if raw:
@@ -497,6 +676,20 @@ class Device:
                     callback(ack)
                 except Exception as error:
                     logger.debug("配置监听回调异常: %s", error)
+        elif packet.msg_type == MsgType.DEVICE_INFO:
+            try:
+                info = bstp.DeviceInfo.decode(packet.payload)
+            except bstp.BstpError as error:
+                logger.warning("DEVICE_INFO 解析失败: %s", error)
+                self.counters.bad_packets += 1
+                return
+            self.device_info = info
+            self._device_info_event.set()
+            for callback in self._device_info_listeners:
+                try:
+                    callback(info)
+                except Exception as error:
+                    logger.debug("设备信息回调异常: %s", error)
         elif packet.msg_type == MsgType.CFG_INFO:
             try:
                 info = bstp.CfgInfo.decode(packet.payload)

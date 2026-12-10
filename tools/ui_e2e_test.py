@@ -104,12 +104,12 @@ def main(argv=None) -> int:
           send.chn_var.get())
     shot(window, outdir, "01_send_channels.png")
 
-    # Signal receive page: channel changes auto-load RX signals.
+    # Signal receive page starts empty; the test adds only the signal it uses.
     window.notebook.select(3)
     pump(window, 1.5)
     signal_page = window._pages["signal"]
     signal_page.refresh()
-    check("信号页自动加载 RX", len(signal_page.items) > 0,
+    check("信号页默认空白", len(signal_page.items) == 0,
           f"{len(signal_page.items)} signals")
     shot(window, outdir, "02_signal_live.png")
 
@@ -129,6 +129,8 @@ def main(argv=None) -> int:
             if raw is None:
                 continue
             protected = cfg.apply(raw)
+            if injected == 0 and info.signals:
+                signal_page._add_items([(info, info.signals[0])])
             window.buffer.extend([Frame(
                 can_id=info.frame_id, data=protected, chn=Chn.CANFD,
                 fd=info.is_fd, brs=info.is_fd, ide=info.is_extended,

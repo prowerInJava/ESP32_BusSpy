@@ -223,7 +223,8 @@ class E2EGroup:
     data_length_bits: int = 0
     crc_offset_bits: int = 0
     counter_offset_bits: int = 8
-    data_id_mode: int = 0
+    # -1 = unspecified: Profile 1 defaults to DATAID_LOW (2), others BOTH (0).
+    data_id_mode: int = -1
     counter_mod: int = 0
     data_id_list: bytes = b""
     fault: str = "none"                 # none | crc | counter
@@ -231,6 +232,10 @@ class E2EGroup:
 
     def __post_init__(self):
         self.profile = normalise_profile(self.profile)
+        if self.data_id_mode < 0:
+            # User-facing default: Profile 1 uses DATAID_LOW (2); Profile 11
+            # keeps BOTH (0). Explicit 0 still selects BOTH.
+            self.data_id_mode = 2 if self.profile == "1" else 0
         if self.counter_mod <= 0:
             self.counter_mod = COUNTER_MOD.get(self.profile, 15)
         if not self.data_id_list:
