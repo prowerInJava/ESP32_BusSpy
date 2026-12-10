@@ -125,3 +125,12 @@ CAN 总线端（DB9）见 [`CAN-DB9-接线图.svg`](images/CAN-DB9-接线图.svg
 > 排针编号会随插拔/USB 口变化（`ttyACM1` 可能变成 `ttyACM2`）。
 > 烧录用 `tools/flash_firmware.sh` 按 VID 自动选口，或使用
 > `/dev/serial/by-id/usb-1a86_USB_Single_Serial_*-if00`。
+
+## 洞洞板布局参考
+
+双 MCP2518FD CAN-FD、OLED 和 YIXIN W5500 模块的最终洞洞板布局与接线，
+见 [W5500_MCP2518FD_PERFORATED_LAYOUT_CN.md](W5500_MCP2518FD_PERFORATED_LAYOUT_CN.md)
+及配套 SVG：
+
+- [洞洞板布局图](images/W5500-MCP2518FD-dongdongban-layout.svg)
+- [双 CANFD + W5500 接线图](images/W5500-MCP2518FD-dongdongban-wiring.svg)
