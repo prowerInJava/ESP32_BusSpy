@@ -1,0 +1,16 @@
+# BusSpy demo / product-adjacent partition layout (ESP32-S3 N16R8, 16 MB flash).
+#
+# Deliberately keeps the vendor image's NVS offset/size (0x9000 / 0x5000) so
+# Wi-Fi and device configuration already stored on the board survives firmware
+# updates. DO NOT erase the full flash: see docs/DESIGN.md.
+#
+# The app slots match the layout read from the original 16 MB flash backup
+# (app0 0x10000/0x140000, app1 0x150000/0x140000). 0x140000 = 1.25 MiB per
+# slot. A later product firmware with more features will need a 16 MB layout
+# with larger OTA slots; that is a separate, deliberate partition-table change.
+#
+# Name,     Type, SubType, Offset,   Size
+nvs,        data, nvs,     0x9000,   0x5000,
+otadata,    data, ota,     0xe000,   0x2000,
+ota_0,      app,  ota_0,   0x10000,  0x140000,
+ota_1,      app,  ota_1,   0x150000, 0x140000,

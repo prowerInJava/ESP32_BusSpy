@@ -39,6 +39,8 @@ except ImportError:
 
 _MAGIC_LE = struct.pack("<I", MAGIC)
 MAX_PAYLOAD = 2048
+# Hard cap for a byte stream waiting for a forged/oversized length.
+MAX_STREAM_BUFFER = 64 * 1024
 
 
 class Transport(abc.ABC):
@@ -148,7 +150,7 @@ class SerialTransport(Transport):
 
     name = "usb"
 
-    def __init__(self, port: str, baudrate: int = 921600):
+    def __init__(self, port: str, baudrate: int = 115200):
         self.port = port
         # CDC-ACM 的波特率是摆设（USB 不是真串口），但 pyserial 要求给值
         self.baudrate = baudrate
@@ -163,21 +165,32 @@ class SerialTransport(Transport):
 
     @staticmethod
     def list_candidates() -> List[Tuple[str, str]]:
-        """列出可能是 ESP32-S3 的串口，返回 [(device, description)]。
+        """列出可能是 ESP32-S3 的串口，返回 [(device, display)]。
 
-        ESP32-S3 原生 USB 的 VID 是 Espressif 的 0x303A，排在最前。
-        也把 CH340/CP210x 列出来 —— DevKit 上那颗 UART 桥也能跑 BSTP。
+        Only USB-UART bridges used by ESP32 boards are shown; /dev/ttyS*
+        motherboard ports and the USBCANFD (VID 3562) are hidden.
         """
         if not HAVE_SERIAL:
             return []
         out = []
+        usb_vids = {0x303A, 0x1A86, 0x10C4, 0x0403}
         for info in list_ports.comports():
             vid = getattr(info, "vid", None)
-            text = f"{info.device}  {info.description or ''}".strip()
-            if vid == 0x303A:
-                out.insert(0, (info.device, text + "  [ESP32 native USB]"))
+            pid = getattr(info, "pid", None)
+            if vid not in usb_vids:
+                continue
+            desc = (info.description or info.device).strip()
+            port_name = info.device.rsplit("/", 1)[-1]
+            if vid == 0x1A86 and pid == 0x55D3:
+                display = f"BusSpy UART ({port_name})"
+            elif vid == 0x303A:
+                display = f"BusSpy USB ({port_name})"
             else:
-                out.append((info.device, text))
+                display = f"{desc} ({port_name})"
+            if vid == 0x303A:
+                out.insert(0, (info.device, display))
+            else:
+                out.append((info.device, display))
         return out
 
     def open(self) -> bool:
@@ -212,13 +225,20 @@ class SerialTransport(Transport):
             return False
 
     def recv(self, timeout: float = 0.2) -> List[Packet]:
-        if not self._ser:
+        ser = self._ser
+        if ser is None or not getattr(ser, "is_open", False):
             return []
         try:
-            self._ser.timeout = timeout
-            chunk = self._ser.read(4096)
+            # A disconnect can race this call; keep the handle local and use a
+            # concrete default instead of passing None into pyserial.
+            ser.timeout = 0.2 if timeout is None else timeout
+            chunk = ser.read(4096)
         except Exception as error:
-            logger.warning("串口读取失败: %s", error)
+            # A closed/cable-pulled port is an expected disconnect, not a
+            # useful "NoneType object..." traceback in the UI log.
+            if not getattr(ser, "is_open", False) or self._ser is None:
+                return []
+            logger.warning("串口读取失败（%s）：%s", type(error).__name__, error)
             return []
         if chunk:
             self._buf.extend(chunk)
@@ -232,6 +252,11 @@ class SerialTransport(Transport):
         printf 混进 CDC 都会产生，不该当成错误包）。
         """
         out: List[Packet] = []
+        if len(self._buf) > MAX_STREAM_BUFFER:
+            drop = len(self._buf) - MAX_STREAM_BUFFER
+            self.resync_bytes += drop
+            self.bad_packets += 1
+            del self._buf[:drop]
         while True:
             index = self._buf.find(_MAGIC_LE)
             if index < 0:

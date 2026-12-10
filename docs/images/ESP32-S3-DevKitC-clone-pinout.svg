@@ -1,0 +1,261 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="2140" viewBox="0 0 1800 2140" font-family="DejaVu Sans, Arial, sans-serif">
+<rect width="100%" height="100%" fill="#f7f9fb"/>
+<text x="900.0" y="48.0" font-size="30" fill="#17202a" text-anchor="middle" font-weight="bold">ESP32-S3 N16R8 DevKitC 兼容板 · 实测引脚图</text>
+<text x="900.0" y="82.0" font-size="16" fill="#5d6d7e" text-anchor="middle" font-weight="normal">GPIO1,2,4–18,21,38,47 已用 GND 短接实测；其余按背面丝印。2026-12-01</text>
+<text x="900.0" y="110.0" font-size="16" fill="#5d6d7e" text-anchor="middle" font-weight="normal">USB 朝上；J2 在左（TX/RX），J1 在右（3V3/5V）</text>
+<rect x="560" y="150" width="680" height="1820" rx="28" fill="#11181d" stroke="#34495e" stroke-width="3"/>
+<rect x="650" y="112" width="170" height="38" rx="16" fill="#95a5a6" stroke="#2c3e50" stroke-width="2"/>
+<rect x="980" y="112" width="170" height="38" rx="16" fill="#95a5a6" stroke="#2c3e50" stroke-width="2"/>
+<text x="735.0" y="136.0" font-size="14" fill="#1b2631" text-anchor="middle" font-weight="bold">COM / CH343P</text>
+<text x="1065.0" y="136.0" font-size="14" fill="#1b2631" text-anchor="middle" font-weight="bold">USB / 原生</text>
+<text x="620.0" y="192.0" font-size="18" fill="#f7dc6f" text-anchor="start" font-weight="bold">J2（左，TX/RX）</text>
+<text x="1180.0" y="192.0" font-size="18" fill="#f7dc6f" text-anchor="end" font-weight="bold">J1（右，3V3/5V）</text>
+<rect x="520" y="226" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="590" y="218" width="300" height="44" rx="7" fill="#2c3e50" opacity="0.96"/>
+<text x="880.0" y="246.0" font-size="16" fill="#ffffff" text-anchor="end" font-weight="bold">GND</text>
+<text x="506.0" y="246.0" font-size="16" fill="#f4d03f" text-anchor="end" font-weight="bold">1</text>
+<rect x="520" y="296" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="590" y="288" width="300" height="44" rx="7" fill="#7d6608" opacity="0.96"/>
+<text x="880.0" y="316.0" font-size="16" fill="#ffffff" text-anchor="end" font-weight="bold">GPIO43  UART0 TX / CH343P</text>
+<text x="506.0" y="316.0" font-size="16" fill="#f4d03f" text-anchor="end" font-weight="bold">2</text>
+<rect x="520" y="366" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="590" y="358" width="300" height="44" rx="7" fill="#7d6608" opacity="0.96"/>
+<text x="880.0" y="386.0" font-size="16" fill="#ffffff" text-anchor="end" font-weight="bold">GPIO44  UART0 RX / CH343P</text>
+<text x="506.0" y="386.0" font-size="16" fill="#f4d03f" text-anchor="end" font-weight="bold">3</text>
+<rect x="520" y="436" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="590" y="428" width="300" height="44" rx="7" fill="#b9770e" opacity="0.96"/>
+<text x="880.0" y="456.0" font-size="16" fill="#ffffff" text-anchor="end" font-weight="bold">GPIO1  TWAI TX</text>
+<circle cx="600" cy="437" r="5" fill="#2ecc71"/>
+<text x="506.0" y="456.0" font-size="16" fill="#f4d03f" text-anchor="end" font-weight="bold">4</text>
+<rect x="520" y="506" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="590" y="498" width="300" height="44" rx="7" fill="#b9770e" opacity="0.96"/>
+<text x="880.0" y="526.0" font-size="16" fill="#ffffff" text-anchor="end" font-weight="bold">GPIO2  TWAI RX</text>
+<circle cx="600" cy="507" r="5" fill="#2ecc71"/>
+<text x="506.0" y="526.0" font-size="16" fill="#f4d03f" text-anchor="end" font-weight="bold">5</text>
+<rect x="520" y="576" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="590" y="568" width="300" height="44" rx="7" fill="#616a6b" opacity="0.96"/>
+<text x="880.0" y="596.0" font-size="16" fill="#ffffff" text-anchor="end" font-weight="bold">GPIO42  JTAG MTMS</text>
+<text x="506.0" y="596.0" font-size="16" fill="#f4d03f" text-anchor="end" font-weight="bold">6</text>
+<rect x="520" y="646" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="590" y="638" width="300" height="44" rx="7" fill="#616a6b" opacity="0.96"/>
+<text x="880.0" y="666.0" font-size="16" fill="#ffffff" text-anchor="end" font-weight="bold">GPIO41  JTAG MTDI</text>
+<text x="506.0" y="666.0" font-size="16" fill="#f4d03f" text-anchor="end" font-weight="bold">7</text>
+<rect x="520" y="716" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="590" y="708" width="300" height="44" rx="7" fill="#616a6b" opacity="0.96"/>
+<text x="880.0" y="736.0" font-size="16" fill="#ffffff" text-anchor="end" font-weight="bold">GPIO40  JTAG MTDO</text>
+<text x="506.0" y="736.0" font-size="16" fill="#f4d03f" text-anchor="end" font-weight="bold">8</text>
+<rect x="520" y="786" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="590" y="778" width="300" height="44" rx="7" fill="#616a6b" opacity="0.96"/>
+<text x="880.0" y="806.0" font-size="16" fill="#ffffff" text-anchor="end" font-weight="bold">GPIO39  JTAG MTCK</text>
+<text x="506.0" y="806.0" font-size="16" fill="#f4d03f" text-anchor="end" font-weight="bold">9</text>
+<rect x="520" y="856" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="590" y="848" width="300" height="44" rx="7" fill="#117a65" opacity="0.96"/>
+<text x="880.0" y="876.0" font-size="16" fill="#ffffff" text-anchor="end" font-weight="bold">GPIO38  W5500 INT</text>
+<circle cx="600" cy="857" r="5" fill="#2ecc71"/>
+<text x="506.0" y="876.0" font-size="16" fill="#f4d03f" text-anchor="end" font-weight="bold">10</text>
+<rect x="520" y="926" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="590" y="918" width="300" height="44" rx="7" fill="#616a6b" opacity="0.96"/>
+<text x="880.0" y="946.0" font-size="16" fill="#ffffff" text-anchor="end" font-weight="bold">GPIO37  Octal PSRAM，禁用</text>
+<text x="506.0" y="946.0" font-size="16" fill="#f4d03f" text-anchor="end" font-weight="bold">11</text>
+<rect x="520" y="996" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="590" y="988" width="300" height="44" rx="7" fill="#616a6b" opacity="0.96"/>
+<text x="880.0" y="1016.0" font-size="16" fill="#ffffff" text-anchor="end" font-weight="bold">GPIO36  Octal PSRAM，禁用</text>
+<text x="506.0" y="1016.0" font-size="16" fill="#f4d03f" text-anchor="end" font-weight="bold">12</text>
+<rect x="520" y="1066" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="590" y="1058" width="300" height="44" rx="7" fill="#616a6b" opacity="0.96"/>
+<text x="880.0" y="1086.0" font-size="16" fill="#ffffff" text-anchor="end" font-weight="bold">GPIO35  Octal PSRAM，禁用</text>
+<text x="506.0" y="1086.0" font-size="16" fill="#f4d03f" text-anchor="end" font-weight="bold">13</text>
+<rect x="520" y="1136" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="590" y="1128" width="300" height="44" rx="7" fill="#566573" opacity="0.96"/>
+<text x="880.0" y="1156.0" font-size="16" fill="#ffffff" text-anchor="end" font-weight="bold">GPIO0  BOOT 按键</text>
+<text x="506.0" y="1156.0" font-size="16" fill="#f4d03f" text-anchor="end" font-weight="bold">14</text>
+<rect x="520" y="1206" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="590" y="1198" width="300" height="44" rx="7" fill="#566573" opacity="0.96"/>
+<text x="880.0" y="1226.0" font-size="16" fill="#ffffff" text-anchor="end" font-weight="bold">GPIO45  绑带</text>
+<text x="506.0" y="1226.0" font-size="16" fill="#f4d03f" text-anchor="end" font-weight="bold">15</text>
+<rect x="520" y="1276" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="590" y="1268" width="300" height="44" rx="7" fill="#616a6b" opacity="0.96"/>
+<text x="880.0" y="1296.0" font-size="16" fill="#ffffff" text-anchor="end" font-weight="bold">GPIO48  板载 RGB</text>
+<text x="506.0" y="1296.0" font-size="16" fill="#f4d03f" text-anchor="end" font-weight="bold">16</text>
+<rect x="520" y="1346" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="590" y="1338" width="300" height="44" rx="7" fill="#117a65" opacity="0.96"/>
+<text x="880.0" y="1366.0" font-size="16" fill="#ffffff" text-anchor="end" font-weight="bold">GPIO47  W5500 CS</text>
+<circle cx="600" cy="1347" r="5" fill="#2ecc71"/>
+<text x="506.0" y="1366.0" font-size="16" fill="#f4d03f" text-anchor="end" font-weight="bold">17</text>
+<rect x="520" y="1416" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="590" y="1408" width="300" height="44" rx="7" fill="#7e5109" opacity="0.96"/>
+<text x="880.0" y="1436.0" font-size="16" fill="#ffffff" text-anchor="end" font-weight="bold">GPIO21  CAN2.0B3 INT（P5）</text>
+<circle cx="600" cy="1417" r="5" fill="#2ecc71"/>
+<text x="506.0" y="1436.0" font-size="16" fill="#f4d03f" text-anchor="end" font-weight="bold">18</text>
+<rect x="520" y="1486" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="590" y="1478" width="300" height="44" rx="7" fill="#7d6608" opacity="0.96"/>
+<text x="880.0" y="1506.0" font-size="16" fill="#ffffff" text-anchor="end" font-weight="bold">GPIO20  原生 USB D+</text>
+<text x="506.0" y="1506.0" font-size="16" fill="#f4d03f" text-anchor="end" font-weight="bold">19</text>
+<rect x="520" y="1556" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="590" y="1548" width="300" height="44" rx="7" fill="#7d6608" opacity="0.96"/>
+<text x="880.0" y="1576.0" font-size="16" fill="#ffffff" text-anchor="end" font-weight="bold">GPIO19  原生 USB D−</text>
+<text x="506.0" y="1576.0" font-size="16" fill="#f4d03f" text-anchor="end" font-weight="bold">20</text>
+<rect x="520" y="1626" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="590" y="1618" width="300" height="44" rx="7" fill="#2c3e50" opacity="0.96"/>
+<text x="880.0" y="1646.0" font-size="16" fill="#ffffff" text-anchor="end" font-weight="bold">GND</text>
+<text x="506.0" y="1646.0" font-size="16" fill="#f4d03f" text-anchor="end" font-weight="bold">21</text>
+<rect x="520" y="1696" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="590" y="1688" width="300" height="44" rx="7" fill="#2c3e50" opacity="0.96"/>
+<text x="880.0" y="1716.0" font-size="16" fill="#ffffff" text-anchor="end" font-weight="bold">GND</text>
+<text x="506.0" y="1716.0" font-size="16" fill="#f4d03f" text-anchor="end" font-weight="bold">22</text>
+<rect x="1230" y="226" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="910" y="218" width="300" height="44" rx="7" fill="#b03a2e" opacity="0.96"/>
+<text x="920.0" y="246.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">3V3</text>
+<text x="1264.0" y="246.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">1</text>
+<rect x="1230" y="296" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="910" y="288" width="300" height="44" rx="7" fill="#b03a2e" opacity="0.96"/>
+<text x="920.0" y="316.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">3V3</text>
+<text x="1264.0" y="316.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">2</text>
+<rect x="1230" y="366" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="910" y="358" width="300" height="44" rx="7" fill="#566573" opacity="0.96"/>
+<text x="920.0" y="386.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">EN/RST</text>
+<text x="1264.0" y="386.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">3</text>
+<rect x="1230" y="436" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="910" y="428" width="300" height="44" rx="7" fill="#7e5109" opacity="0.96"/>
+<text x="920.0" y="456.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">GPIO4  CAN2.0B3 CS（P5）</text>
+<circle cx="1200" cy="437" r="5" fill="#2ecc71"/>
+<text x="1264.0" y="456.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">4</text>
+<rect x="1230" y="506" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="910" y="498" width="300" height="44" rx="7" fill="#7e5109" opacity="0.96"/>
+<text x="920.0" y="526.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">GPIO5  CAN-FD2 INT（P5）</text>
+<circle cx="1200" cy="507" r="5" fill="#2ecc71"/>
+<text x="1264.0" y="526.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">5</text>
+<rect x="1230" y="576" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="910" y="568" width="300" height="44" rx="7" fill="#7e5109" opacity="0.96"/>
+<text x="920.0" y="596.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">GPIO6  CAN-FD2 CS（P5）</text>
+<circle cx="1200" cy="577" r="5" fill="#2ecc71"/>
+<text x="1264.0" y="596.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">6</text>
+<rect x="1230" y="646" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="910" y="638" width="300" height="44" rx="7" fill="#1e8449" opacity="0.96"/>
+<text x="920.0" y="666.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">GPIO7  OLED SDA</text>
+<circle cx="1200" cy="647" r="5" fill="#2ecc71"/>
+<text x="1264.0" y="666.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">7</text>
+<rect x="1230" y="716" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="910" y="708" width="300" height="44" rx="7" fill="#7e5109" opacity="0.96"/>
+<text x="920.0" y="736.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">GPIO15  CAN2.0B2 CS（P3）</text>
+<circle cx="1200" cy="717" r="5" fill="#2ecc71"/>
+<text x="1264.0" y="736.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">8</text>
+<rect x="1230" y="786" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="910" y="778" width="300" height="44" rx="7" fill="#6c3483" opacity="0.96"/>
+<text x="920.0" y="806.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">GPIO16  SPI3 MISO</text>
+<circle cx="1200" cy="787" r="5" fill="#2ecc71"/>
+<text x="1264.0" y="806.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">9</text>
+<rect x="1230" y="856" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="910" y="848" width="300" height="44" rx="7" fill="#6c3483" opacity="0.96"/>
+<text x="920.0" y="876.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">GPIO17  SPI3 MOSI</text>
+<circle cx="1200" cy="857" r="5" fill="#2ecc71"/>
+<text x="1264.0" y="876.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">10</text>
+<rect x="1230" y="926" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="910" y="918" width="300" height="44" rx="7" fill="#6c3483" opacity="0.96"/>
+<text x="920.0" y="946.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">GPIO18  SPI3 SCK</text>
+<circle cx="1200" cy="927" r="5" fill="#2ecc71"/>
+<text x="1264.0" y="946.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">11</text>
+<rect x="1230" y="996" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="910" y="988" width="300" height="44" rx="7" fill="#1e8449" opacity="0.96"/>
+<text x="920.0" y="1016.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">GPIO8  OLED SCL</text>
+<circle cx="1200" cy="997" r="5" fill="#2ecc71"/>
+<text x="1264.0" y="1016.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">12</text>
+<rect x="1230" y="1066" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="910" y="1058" width="300" height="44" rx="7" fill="#566573" opacity="0.96"/>
+<text x="920.0" y="1086.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">GPIO3  绑带/JTAG</text>
+<text x="1264.0" y="1086.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">13</text>
+<rect x="1230" y="1136" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="910" y="1128" width="300" height="44" rx="7" fill="#566573" opacity="0.96"/>
+<text x="920.0" y="1156.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">GPIO46  绑带</text>
+<text x="1264.0" y="1156.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">14</text>
+<rect x="1230" y="1206" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="910" y="1198" width="300" height="44" rx="7" fill="#1f618d" opacity="0.96"/>
+<text x="920.0" y="1226.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">GPIO9  CAN-FD1 INT</text>
+<circle cx="1200" cy="1207" r="5" fill="#2ecc71"/>
+<text x="1264.0" y="1226.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">15</text>
+<rect x="1230" y="1276" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="910" y="1268" width="300" height="44" rx="7" fill="#1f618d" opacity="0.96"/>
+<text x="920.0" y="1296.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">GPIO10  CAN-FD1 CS</text>
+<circle cx="1200" cy="1277" r="5" fill="#2ecc71"/>
+<text x="1264.0" y="1296.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">16</text>
+<rect x="1230" y="1346" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="910" y="1338" width="300" height="44" rx="7" fill="#1f618d" opacity="0.96"/>
+<text x="920.0" y="1366.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">GPIO11  CAN-FD1 MOSI</text>
+<circle cx="1200" cy="1347" r="5" fill="#2ecc71"/>
+<text x="1264.0" y="1366.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">17</text>
+<rect x="1230" y="1416" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="910" y="1408" width="300" height="44" rx="7" fill="#1f618d" opacity="0.96"/>
+<text x="920.0" y="1436.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">GPIO12  CAN-FD1 SCK</text>
+<circle cx="1200" cy="1417" r="5" fill="#2ecc71"/>
+<text x="1264.0" y="1436.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">18</text>
+<rect x="1230" y="1486" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="910" y="1478" width="300" height="44" rx="7" fill="#1f618d" opacity="0.96"/>
+<text x="920.0" y="1506.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">GPIO13  CAN-FD1 MISO</text>
+<circle cx="1200" cy="1487" r="5" fill="#2ecc71"/>
+<text x="1264.0" y="1506.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">19</text>
+<rect x="1230" y="1556" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="910" y="1548" width="300" height="44" rx="7" fill="#7e5109" opacity="0.96"/>
+<text x="920.0" y="1576.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">GPIO14  CAN2.0B2 INT / CLKO 参考（临时）</text>
+<circle cx="1200" cy="1557" r="5" fill="#2ecc71"/>
+<text x="1264.0" y="1576.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">20</text>
+<rect x="1230" y="1626" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="910" y="1618" width="300" height="44" rx="7" fill="#b03a2e" opacity="0.96"/>
+<text x="920.0" y="1646.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">5V</text>
+<text x="1264.0" y="1646.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">21</text>
+<rect x="1230" y="1696" width="20" height="28" rx="3" fill="#f4d03f" stroke="#9a7d0a" stroke-width="1.5"/>
+<rect x="910" y="1688" width="300" height="44" rx="7" fill="#2c3e50" opacity="0.96"/>
+<text x="920.0" y="1716.0" font-size="16" fill="#ffffff" text-anchor="start" font-weight="bold">GND</text>
+<text x="1264.0" y="1716.0" font-size="16" fill="#f4d03f" text-anchor="start" font-weight="bold">22</text>
+<rect x="670" y="1805" width="460" height="120" rx="8" fill="#bdc3c7" stroke="#7f8c8d" stroke-width="2"/>
+<text x="900.0" y="1855.0" font-size="22" fill="#1b2631" text-anchor="middle" font-weight="bold">ESP32-S3-N16R8</text>
+<text x="900.0" y="1885.0" font-size="15" fill="#2c3e50" text-anchor="middle" font-weight="normal">16 MB Flash + 8 MB Octal PSRAM</text>
+<text x="60.0" y="208.0" font-size="20" fill="#17202a" text-anchor="start" font-weight="bold">图例</text>
+<rect x="60" y="212" width="30" height="22" rx="3" fill="#b03a2e"/>
+<text x="102.0" y="230.0" font-size="15" fill="#17202a" text-anchor="start" font-weight="normal">电源 3V3 / 5V</text>
+<rect x="60" y="250" width="30" height="22" rx="3" fill="#2c3e50"/>
+<text x="102.0" y="268.0" font-size="15" fill="#17202a" text-anchor="start" font-weight="normal">GND</text>
+<rect x="60" y="288" width="30" height="22" rx="3" fill="#1f618d"/>
+<text x="102.0" y="306.0" font-size="15" fill="#17202a" text-anchor="start" font-weight="normal">CAN-FD 1（P0）</text>
+<rect x="60" y="326" width="30" height="22" rx="3" fill="#1e8449"/>
+<text x="102.0" y="344.0" font-size="15" fill="#17202a" text-anchor="start" font-weight="normal">OLED / I2C</text>
+<rect x="60" y="364" width="30" height="22" rx="3" fill="#6c3483"/>
+<text x="102.0" y="382.0" font-size="15" fill="#17202a" text-anchor="start" font-weight="normal">SPI3（P3/P5）</text>
+<rect x="60" y="402" width="30" height="22" rx="3" fill="#b9770e"/>
+<text x="102.0" y="420.0" font-size="15" fill="#17202a" text-anchor="start" font-weight="normal">TWAI（P3）</text>
+<rect x="60" y="440" width="30" height="22" rx="3" fill="#7e5109"/>
+<text x="102.0" y="458.0" font-size="15" fill="#17202a" text-anchor="start" font-weight="normal">经典 CAN（P3/P5）</text>
+<rect x="60" y="478" width="30" height="22" rx="3" fill="#117a65"/>
+<text x="102.0" y="496.0" font-size="15" fill="#17202a" text-anchor="start" font-weight="normal">W5500（P4）</text>
+<rect x="60" y="516" width="30" height="22" rx="3" fill="#7d6608"/>
+<text x="102.0" y="534.0" font-size="15" fill="#17202a" text-anchor="start" font-weight="normal">UART0 / CH343P</text>
+<rect x="60" y="554" width="30" height="22" rx="3" fill="#7d6608"/>
+<text x="102.0" y="572.0" font-size="15" fill="#17202a" text-anchor="start" font-weight="normal">原生 USB</text>
+<rect x="60" y="592" width="30" height="22" rx="3" fill="#616a6b"/>
+<text x="102.0" y="610.0" font-size="15" fill="#17202a" text-anchor="start" font-weight="normal">PSRAM/JTAG/RGB，禁用</text>
+<rect x="60" y="630" width="30" height="22" rx="3" fill="#566573"/>
+<text x="102.0" y="648.0" font-size="15" fill="#17202a" text-anchor="start" font-weight="normal">绑带/复位</text>
+<text x="1290.0" y="250.0" font-size="20" fill="#17202a" text-anchor="start" font-weight="bold">P0 接线（MCP2518FD）</text>
+<text x="1290.0" y="280.0" font-size="16" fill="#1f618d" text-anchor="start" font-weight="normal">INT   = GPIO9  = J1.15</text>
+<text x="1290.0" y="310.0" font-size="16" fill="#1f618d" text-anchor="start" font-weight="normal">CS    = GPIO10 = J1.16</text>
+<text x="1290.0" y="340.0" font-size="16" fill="#1f618d" text-anchor="start" font-weight="normal">MOSI  = GPIO11 = J1.17</text>
+<text x="1290.0" y="370.0" font-size="16" fill="#1f618d" text-anchor="start" font-weight="normal">SCK   = GPIO12 = J1.18</text>
+<text x="1290.0" y="400.0" font-size="16" fill="#1f618d" text-anchor="start" font-weight="normal">MISO  = GPIO13 = J1.19</text>
+<text x="1290.0" y="430.0" font-size="16" fill="#b03a2e" text-anchor="start" font-weight="normal">3V3   = J1.1 / J1.2</text>
+<text x="1290.0" y="460.0" font-size="16" fill="#b03a2e" text-anchor="start" font-weight="normal">5V    = J1.21</text>
+<text x="1290.0" y="490.0" font-size="16" fill="#2c3e50" text-anchor="start" font-weight="normal">GND   = J1.22</text>
+<text x="1290.0" y="520.0" font-size="12" fill="#000" text-anchor="start" font-weight="normal"></text>
+<text x="1290.0" y="550.0" font-size="18" fill="#17202a" text-anchor="start" font-weight="bold">OLED（3.3 V）</text>
+<text x="1290.0" y="580.0" font-size="16" fill="#1e8449" text-anchor="start" font-weight="normal">SCL = GPIO8  = J1.12</text>
+<text x="1290.0" y="610.0" font-size="16" fill="#1e8449" text-anchor="start" font-weight="normal">SDA = GPIO7  = J1.7</text>
+<text x="1290.0" y="640.0" font-size="16" fill="#1e8449" text-anchor="start" font-weight="normal">VCC = 3V3（J1.1/2）</text>
+<text x="1290.0" y="670.0" font-size="16" fill="#1e8449" text-anchor="start" font-weight="normal">GND = J1.22</text>
+<text x="1290.0" y="700.0" font-size="12" fill="#000" text-anchor="start" font-weight="normal"></text>
+<text x="1290.0" y="730.0" font-size="18" fill="#17202a" text-anchor="start" font-weight="bold">禁用/保留</text>
+<text x="1290.0" y="760.0" font-size="15" fill="#616a6b" text-anchor="start" font-weight="normal">GPIO35–37  Octal PSRAM</text>
+<text x="1290.0" y="790.0" font-size="15" fill="#7d6608" text-anchor="start" font-weight="normal">GPIO19/20  原生 USB</text>
+<text x="1290.0" y="820.0" font-size="15" fill="#7d6608" text-anchor="start" font-weight="normal">GPIO43/44  UART0</text>
+<text x="1290.0" y="850.0" font-size="15" fill="#616a6b" text-anchor="start" font-weight="normal">GPIO39–42  JTAG</text>
+<text x="1290.0" y="880.0" font-size="15" fill="#566573" text-anchor="start" font-weight="normal">GPIO0/3/45/46 绑带</text>
+<text x="1290.0" y="910.0" font-size="15" fill="#616a6b" text-anchor="start" font-weight="normal">GPIO48      板载 RGB</text>
+<text x="900.0" y="2116.0" font-size="15" fill="#5d6d7e" text-anchor="middle" font-weight="normal">绿色圆点 = 已用杜邦线短接 GND 实测；无圆点 = 按背面丝印。</text>
+</svg>

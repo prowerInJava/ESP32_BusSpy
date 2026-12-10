@@ -18,10 +18,12 @@ from typing import Dict, Optional, Tuple
 import ttkbootstrap as tb
 from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, X, Y
 
-from BusSpyTool.core.bstp import Chn
+from BusSpyTool.core.bstp import CHANNEL_NAMES, Chn
 from BusSpyTool.core.tracebuf import Aggregate, TraceBuffer
+from BusSpyTool.ui import ui_px
+from BusSpyTool.ui.dialogs import simpledialog
 
-CHN_NAMES = {Chn.CANFD: "CAN-FD", Chn.TWAI: "CAN", Chn.ETH: "ETH"}
+CHN_NAMES = CHANNEL_NAMES
 
 MODE_FIXED = "fixed"
 MODE_SCROLL = "scroll"
@@ -36,11 +38,12 @@ class TracePage(tb.Frame):
 
     COLUMNS = (
         ("time", "时间", 100),
-        ("chn", "通道", 74),
+        ("chn", "通道", 150),
         ("dir", "方向", 60),
         ("id", "ID", 86),
         ("name", "报文名", 180),
         ("dlc", "长度", 60),
+        ("type", "类型", 100),
         ("period", "周期ms", 74),
         ("count", "计数", 70),
         ("data", "数据", 440),
@@ -52,6 +55,9 @@ class TracePage(tb.Frame):
         self.buffer: TraceBuffer = owner.buffer
         self.mode = tk.StringVar(value=MODE_FIXED)
         self.autoscroll = tk.BooleanVar(value=True)
+        self.filter_var = tk.StringVar()
+        self.name_filter_var = tk.StringVar()
+        self.dir_filter_var = tk.StringVar(value="ALL")
         self._rows: Dict[Tuple[int, int, bool], str] = {}
         self._scroll_rows = 0
         self._expanded: set = set()
@@ -76,16 +82,6 @@ class TracePage(tb.Frame):
                        bootstyle="round-toggle").pack(side=LEFT, padx=4)
 
         tb.Separator(bar, orient="vertical").pack(side=LEFT, fill=Y, padx=6)
-        tb.Label(bar, text="过滤ID").pack(side=LEFT, padx=(0, 3))
-        self.filter_var = tk.StringVar()
-        entry = tb.Entry(bar, textvariable=self.filter_var, width=9)
-        entry.pack(side=LEFT)
-        entry.bind("<Return>", lambda _e: self.rebuild())
-        tb.Button(bar, text="应用", bootstyle="secondary-outline", width=4,
-                  command=self.rebuild).pack(side=LEFT, padx=3)
-        tb.Button(bar, text="清空", bootstyle="warning-outline", width=4,
-                  command=self.clear).pack(side=LEFT, padx=2)
-
         self.info = tb.Label(bar, text="", bootstyle="secondary")
         self.info.pack(side=RIGHT)
 
@@ -96,12 +92,12 @@ class TracePage(tb.Frame):
             holder, columns=[c[0] for c in self.COLUMNS],
             show="tree headings", bootstyle="info")
         # 第一列（#0）留给展开箭头，宽度给小一点
-        self.tree.column("#0", width=28, stretch=False)
+        self.tree.column("#0", width=ui_px(28, self), stretch=False)
         self.tree.heading("#0", text="")
         for key, title, width in self.COLUMNS:
             self.tree.heading(key, text=title)
             anchor = "w" if key in ("data", "name") else "center"
-            self.tree.column(key, width=width, anchor=anchor,
+            self.tree.column(key, width=ui_px(width, self), anchor=anchor,
                              stretch=(key == "data"))
 
         vsb = tb.Scrollbar(holder, orient="vertical", command=self.tree.yview,
@@ -112,10 +108,48 @@ class TracePage(tb.Frame):
 
         self.tree.bind("<<TreeviewOpen>>", self._on_open)
         self.tree.bind("<<TreeviewClose>>", self._on_close)
+        self.tree.bind("<Button-1>", self._on_header_click, add="+")
 
         self.tree.tag_configure("tx", foreground="#1f8fff")
         self.tree.tag_configure("err", foreground="#e74c3c")
         self.tree.tag_configure("signal", foreground="#7a8699")
+
+    def _on_header_click(self, event):
+        if self.tree.identify_region(event.x, event.y) != "heading":
+            return
+        column = self.tree.identify_column(event.x)
+        if column == "#3":  # direction
+            menu = tk.Menu(self, tearoff=0)
+            for label in ("ALL", "TX", "RX"):
+                menu.add_radiobutton(label=label, value=label,
+                                     variable=self.dir_filter_var,
+                                     command=self.rebuild)
+            menu.tk_popup(event.x_root, event.y_root)
+            return
+        if column == "#4":  # ID
+            value = simpledialog.askstring(
+                "过滤 ID", "输入十六进制 ID（空=全部）",
+                initialvalue=self.filter_var.get(), parent=self)
+            if value is not None:
+                self.filter_var.set(value.strip())
+                self.rebuild()
+            return
+        if column == "#5":  # message name
+            value = simpledialog.askstring(
+                "过滤报文名", "输入报文名包含的文本（空=全部）",
+                initialvalue=self.name_filter_var.get(), parent=self)
+            if value is not None:
+                self.name_filter_var.set(value.strip())
+                self.rebuild()
+
+    def _update_filter_headings(self):
+        self.tree.heading("dir", text="方向▾" +
+                          (" [" + self.dir_filter_var.get() + "]"
+                           if self.dir_filter_var.get() != "ALL" else ""))
+        self.tree.heading("id", text="ID▾" +
+                          (" *" if self.filter_var.get() else ""))
+        self.tree.heading("name", text="报文名▾" +
+                          (" *" if self.name_filter_var.get() else ""))
 
     # ---------- 模式 ----------
 
@@ -124,6 +158,7 @@ class TracePage(tb.Frame):
 
     def rebuild(self):
         """清空控件并按当前模式与过滤条件重建。"""
+        self._update_filter_headings()
         self.tree.delete(*self.tree.get_children())
         self._rows.clear()
         self._expanded.clear()
@@ -144,6 +179,8 @@ class TracePage(tb.Frame):
     def to_config(self) -> dict:
         return {"mode": self.mode.get(),
                 "filter_id": self.filter_var.get(),
+                "filter_name": self.name_filter_var.get(),
+                "filter_dir": self.dir_filter_var.get(),
                 "autoscroll": self.autoscroll.get()}
 
     def from_config(self, config) -> None:
@@ -152,6 +189,8 @@ class TracePage(tb.Frame):
         if config.get("mode") in (MODE_FIXED, MODE_SCROLL):
             self.mode.set(config["mode"])
         self.filter_var.set(config.get("filter_id", "") or "")
+        self.name_filter_var.set(config.get("filter_name", "") or "")
+        self.dir_filter_var.set(config.get("filter_dir", "ALL") or "ALL")
         self.autoscroll.set(bool(config.get("autoscroll", True)))
         self.rebuild()
 
@@ -177,37 +216,69 @@ class TracePage(tb.Frame):
         text = f"缓冲 {len(self.buffer):,} 帧 / 共收 {self.buffer.total_received:,}"
         if self.buffer.dropped:
             text += f" / 丢弃 {self.buffer.dropped:,}"
+        if self.buffer.pending_dropped:
+            text += f" / UI队列丢弃 {self.buffer.pending_dropped:,}"
         if pending > 500:
             text += f" / 积压 {pending:,}"
         self.info.configure(text=text)
 
     # ---------- 固定模式 ----------
 
-    def _passes_filter(self, can_id: int) -> bool:
+    def _passes_filter(self, frame, info=None, aggregate=None) -> bool:
         text = self.filter_var.get().strip()
-        if not text:
-            return True
-        try:
-            wanted = int(text, 16) if text.lower().startswith("0x") else int(text, 16)
-        except ValueError:
-            return True
-        return can_id == wanted
+        if text:
+            try:
+                wanted = int(text, 16)
+            except ValueError:
+                wanted = None
+            if wanted is not None and frame.can_id != wanted:
+                return False
+        wanted_name = self.name_filter_var.get().strip().lower()
+        if wanted_name:
+            haystack = ((info.name if info else "") + " " +
+                        frame.id_text()).lower()
+            if wanted_name not in haystack:
+                return False
+        direction = self.dir_filter_var.get()
+        tx_count = aggregate.tx_count if aggregate is not None else int(frame.tx)
+        rx_count = aggregate.rx_count if aggregate is not None else int(not frame.tx)
+        if direction == "TX" and not tx_count:
+            return False
+        if direction == "RX" and not rx_count:
+            return False
+        return True
+
+    @staticmethod
+    def _frame_type(frame) -> str:
+        if frame.err:
+            return "ERR"
+        if frame.rtr:
+            return "RTR"
+        if not frame.fd:
+            return "CAN"
+        flags = ["CAN-FD"]
+        if frame.brs:
+            flags.append("BRS")
+        if frame.esi:
+            flags.append("ESI")
+        return "/".join(flags)
 
     def _upsert_fixed(self, agg: Aggregate):
-        if not self._passes_filter(agg.can_id):
-            return
         key = (agg.chn, agg.can_id, agg.ide)
         frame = agg.last
         if frame is None:
             return
         info = self.owner.lookup_message(frame)
+        if not self._passes_filter(frame, info, agg):
+            return
         values = (
             f"{agg.last_ts_us / 1e6:.4f}",
             CHN_NAMES.get(agg.chn, str(agg.chn)),
-            "Tx" if agg.tx_count else "Rx",
+            agg.direction,
             frame.id_text(),
             info.name if info else "",
             str(len(frame.data)),
+            self._frame_type(frame),
             f"{agg.period_ms:.2f}" if agg.period_us else "",
             str(agg.count),
             frame.data_text(),
@@ -219,7 +290,7 @@ class TracePage(tb.Frame):
             self._rows[key] = iid
             if info and info.signals:
                 # 占位子节点，让展开箭头出现；真正内容在展开时才填
-                self.tree.insert(iid, END, values=("", "", "", "", "…", "", "", "", ""))
+                self.tree.insert(iid, END, values=("", "", "", "", "…", "", "", "", "", ""))
         else:
             # 固定模式的关键：只改值，不删不插 —— 这是不卡的原因
             self.tree.item(iid, values=values, tags=self._tags(frame))
@@ -227,9 +298,9 @@ class TracePage(tb.Frame):
     # ---------- 滚动模式 ----------
 
     def _append_scroll(self, frame):
-        if not self._passes_filter(frame.can_id):
-            return
         info = self.owner.lookup_message(frame)
+        if not self._passes_filter(frame, info):
+            return
         values = (
             f"{frame.ts_us / 1e6:.4f}",
             CHN_NAMES.get(frame.chn, str(frame.chn)),
@@ -237,6 +308,7 @@ class TracePage(tb.Frame):
             frame.id_text(),
             info.name if info else "",
             str(len(frame.data)),
+            self._frame_type(frame),
             "", "",
             frame.data_text(),
         )
@@ -294,7 +366,8 @@ class TracePage(tb.Frame):
         self.tree.delete(*self.tree.get_children(iid))
         if not info or not decoded:
             self.tree.insert(iid, END,
-                             values=("", "", "", "", "（无数据库匹配）", "", "", "", ""),
+                             values=("", "", "", "", "（无数据库匹配）",
+                                     "", "", "", "", ""),
                              tags=("signal",))
             return
         units = {s.name: s.unit for s in info.signals}
@@ -306,7 +379,7 @@ class TracePage(tb.Frame):
             unit = units.get(name, "")
             self.tree.insert(
                 iid, END,
-                values=("", "", "", "", name, "", "", "",
+                values=("", "", "", "", name, "", "", "", "",
                         f"{shown} {unit}".strip()),
                 tags=("signal",))
 

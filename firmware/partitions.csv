@@ -1,0 +1,16 @@
+# BusSpy product partition layout (ESP32-S3-N16R8, 16 MB flash).
+#
+# The NVS offset/size intentionally match the vendor image
+# (0x9000 / 0x5000), so Wi-Fi and device settings survive reflashing.
+# Do not use `idf.py erase-flash`: it would destroy that NVS partition.
+#
+# OTA slots are 3 MiB each, leaving room for the CAN-FD, USB, web, and
+# logging features planned for the product firmware. `storage` is reserved
+# for configuration snapshots and capture metadata (format TBD).
+#
+# Name,     Type, SubType, Offset,   Size
+nvs,        data, nvs,     0x9000,   0x5000,
+otadata,    data, ota,     0xe000,   0x2000,
+ota_0,      app,  ota_0,   0x10000,  0x300000,
+ota_1,      app,  ota_1,   0x310000, 0x300000,
+storage,    data, spiffs,  0x610000, 0x100000,

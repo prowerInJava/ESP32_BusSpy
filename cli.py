@@ -25,8 +25,17 @@ from BusSpyTool.core.bstp import Chn, Frame
 from BusSpyTool.core.device import Device
 from BusSpyTool.core.transport import SerialTransport
 
-CHN_ALIASES = {"canfd": Chn.CANFD, "can": Chn.TWAI, "twai": Chn.TWAI,
-               "eth": Chn.ETH}
+CHN_ALIASES = {
+    "canfd": Chn.CANFD_1,
+    "canfd1": Chn.CANFD_1,
+    "canfd2": Chn.CANFD_2,
+    "can": Chn.CAN_CLASSIC_1,
+    "can1": Chn.CAN_CLASSIC_1,
+    "twai": Chn.CAN_CLASSIC_1,
+    "can2": Chn.CAN_CLASSIC_2,
+    "can3": Chn.CAN_CLASSIC_3,
+    "eth": Chn.ETH,
+}
 
 
 def _parse_data(text: str) -> bytes:
@@ -104,7 +113,8 @@ def cmd_send(args) -> int:
                   chn=CHN_ALIASES.get(args.chn, Chn.CANFD),
                   fd=args.fd, brs=args.fd and not args.no_brs,
                   ide=args.ext, tx=True)
-    ok = device.send_frame(frame)
+    ok = device.send_frame(frame, sync=args.sync,
+                           timeout=max(1.0, args.timeout))
     device.disconnect()
     print("已发送" if ok else "发送失败")
     return 0 if ok else 1
@@ -138,6 +148,101 @@ def cmd_cyc(args) -> int:
     return 0
 
 
+def cmd_cfg(args) -> int:
+    from BusSpyTool.core import bstp
+    device = _build_device(args)
+    if device is None:
+        return 1
+    if not device.connect():
+        return 1
+    try:
+        if args.get:
+            info = device.get_config(timeout=2.0)
+            if info is None:
+                print("设备未返回 CFG_INFO")
+                return 1
+            print(f"能力        0x{info.capabilities:04X}")
+            print(f"类型/模式   {info.type_name} / {info.mode_name}")
+            print(f"时序        {info.arb_kbps}k / {info.data_kbps}k  采样点 {info.sample_point}%")
+            print(f"原始寄存器  NBTCFG=0x{info.arb_nbcfg:08X}  "
+                  f"DBTCFG=0x{info.data_nbcfg:08X}  模式={info.timing_mode}")
+            print(f"TDC         {bstp.TdcMode.name(info.tdc_mode)} "
+                  f"offset={info.tdc_offset}  过滤器={info.filter_count}")
+            print(f"选项        echo={bool(info.opt_flags & 1)} "
+                  f"stats={bool(info.opt_flags & 2)}")
+            return 0
+        config = bstp.CanFdConfig(
+            arb_kbps=args.arb, data_kbps=args.data,
+            sample_point=args.sample,
+            tdc_mode=[bstp.TdcMode.OFF, bstp.TdcMode.AUTO,
+                      bstp.TdcMode.MANUAL][args.tdc],
+            tdc_offset=args.tdco,
+            ctrl_type=[bstp.CtrlType.CLASSIC, bstp.CtrlType.ISO_FD,
+                       bstp.CtrlType.NON_ISO_FD][args.type],
+            ctrl_mode=[bstp.CtrlMode.NORMAL, bstp.CtrlMode.LISTEN_ONLY,
+                       bstp.CtrlMode.LOOPBACK][args.mode],
+            timing_mode=1 if args.raw else 0,
+            opt_flags=(0 if args.no_echo else 1) |
+                      (0 if args.no_stats else 2),
+            arb_nbcfg=args.raw_arb, data_nbcfg=args.raw_data)
+        ack = device.set_canfd_config(config, timeout=3.0)
+        if ack is None:
+            print("CFG_SET 超时")
+            return 1
+        if not ack.ok:
+            print(f"设备拒绝配置 status={ack.status}")
+            return 1
+        print(f"已应用 {ack.arb_kbps}k/{ack.data_kbps}k  "
+              f"{ack.type_name} / {ack.mode_name}  "
+              f"TDC={ack.tdc_name} TDCO={ack.tdc_offset}  "
+              f"NBTCFG=0x{ack.arb_nbcfg:08X} DBTCFG=0x{ack.data_nbcfg:08X}")
+        return 0
+    finally:
+        device.disconnect()
+
+
+def cmd_filter(args) -> int:
+    from BusSpyTool.core import bstp
+    device = _build_device(args)
+    if device is None:
+        return 1
+    if not device.connect():
+        return 1
+    try:
+        target = (bstp.FilterTarget.SOFTWARE if args.software
+                  else bstp.FilterTarget.HARDWARE)
+        if args.clear:
+            ok = device.set_filters([], target, bstp.FilterAction.CLEAR)
+        else:
+            entry = bstp.FilterEntry(can_id=int(args.id, 16),
+                                     mask=int(args.mask, 16),
+                                     extended=args.ext)
+            ok = device.set_filters([entry], target, bstp.FilterAction.ADD)
+        print("过滤表已下发" if ok else "过滤表下发失败")
+        return 0 if ok else 1
+    finally:
+        device.disconnect()
+
+
+def cmd_wait(args) -> int:
+    device = _build_device(args)
+    if device is None:
+        return 1
+    if not device.connect():
+        return 1
+    try:
+        frame = device.wait_for_frame(int(args.id, 16) if args.id else None,
+                                      timeout=args.timeout)
+        if frame is None:
+            print("等待超时")
+            return 1
+        print(f"{frame.ts_us / 1e6:12.4f}  {frame.id_text()}  "
+              f"[{len(frame.data):2d}]  {frame.data_text()}")
+        return 0
+    finally:
+        device.disconnect()
+
+
 def cmd_stat(args) -> int:
     device = _build_device(args)
     if device is None:
@@ -148,9 +253,15 @@ def cmd_stat(args) -> int:
     stat = device.stat
     device.disconnect()
     print(f"运行时长      {stat.uptime_us / 1e6:,.1f} s")
-    print(f"总线负载      {stat.bus_load_percent:.1f} %")
+    print(f"总线负载      {stat.bus_load_percent:.1f} %  "
+          f"峰值 {stat.peak_load_percent:.1f} %")
     print(f"错误状态      {stat.err_name}  TEC {stat.tec}  REC {stat.rec}")
-    print(f"设备收/发     {stat.rx_frames:,} / {stat.tx_frames:,}")
+    print(f"设备收/发     {stat.rx_frames:,} / {stat.tx_frames:,}  "
+          f"({device.rx_fps:.0f}/{device.tx_fps:.0f} fps)")
+    print(f"帧类型        标准 {stat.rx_standard:,}  扩展 {stat.rx_extended:,}  "
+          f"远程 {stat.rx_remote:,}  FD {stat.rx_fd:,}  经典 {stat.rx_classic:,}")
+    print(f"丢弃/过滤     RX drop {stat.rx_drop:,}  "
+          f"软件过滤 {device.filtered_frames:,}")
     print(f"周期槽/miss   {stat.cyc_slots_active} / {stat.cyc_miss}")
     print(f"周期抖动 p99  {stat.jitter_p99_us} us")
     return 0
@@ -192,12 +303,50 @@ def build_parser() -> argparse.ArgumentParser:
     monitor.set_defaults(func=cmd_monitor)
 
     send = subs.add_parser("send", parents=[common, frame_args], help="发单帧")
+    send.add_argument("--sync", action="store_true",
+                      help="等待固件 TX_ACK（同步发送）")
+    send.add_argument("--timeout", type=float, default=1.0,
+                      help="同步发送超时秒数")
     send.set_defaults(func=cmd_send)
 
     cyc = subs.add_parser("cyc", parents=[common, frame_args], help="周期发送")
     cyc.add_argument("--period", type=float, required=True, help="周期，毫秒")
     cyc.add_argument("--duration", type=float, default=0, help="持续秒数，0 为一直")
     cyc.set_defaults(func=cmd_cyc)
+
+    cfg = subs.add_parser("cfg", parents=[common], help="CAN-FD 控制器配置/读回")
+    cfg.add_argument("--get", action="store_true", help="只读回 CFG_INFO")
+    cfg.add_argument("--arb", type=int, default=500, help="仲裁 kbit/s")
+    cfg.add_argument("--data", type=int, default=2000, help="数据 kbit/s")
+    cfg.add_argument("--sample", type=int, default=80, help="采样点 %%")
+    cfg.add_argument("--tdc", type=int, default=0, choices=[0, 1, 2],
+                     help="TDC 0=Off 1=Auto 2=Manual")
+    cfg.add_argument("--tdco", type=int, default=0, help="TDCO -64..63")
+    cfg.add_argument("--type", type=int, default=1, choices=[0, 1, 2],
+                     help="0=Classic 1=ISO FD 2=non-ISO FD")
+    cfg.add_argument("--mode", type=int, default=0, choices=[0, 1, 2],
+                     help="0=Normal 1=Listen-only 2=Loopback")
+    cfg.add_argument("--raw", action="store_true", help="使用原始位时序寄存器")
+    cfg.add_argument("--raw-arb", type=lambda x: int(x, 0), default=0,
+                     help="NBTCFG 原始值")
+    cfg.add_argument("--raw-data", type=lambda x: int(x, 0), default=0,
+                     help="DBTCFG 原始值")
+    cfg.add_argument("--no-echo", action="store_true", help="关闭 TX 回显")
+    cfg.add_argument("--no-stats", action="store_true", help="关闭自动统计")
+    cfg.set_defaults(func=cmd_cfg)
+
+    filt = subs.add_parser("filter", parents=[common], help="硬件/软件过滤")
+    filt.add_argument("--id", default="0", help="CAN ID（十六进制）")
+    filt.add_argument("--mask", default="1FFFFFFF", help="掩码（十六进制）")
+    filt.add_argument("--ext", action="store_true", help="扩展帧")
+    filt.add_argument("--software", action="store_true", help="上位机软件过滤")
+    filt.add_argument("--clear", action="store_true", help="清空过滤表")
+    filt.set_defaults(func=cmd_filter)
+
+    wait = subs.add_parser("wait", parents=[common], help="等待指定报文")
+    wait.add_argument("--id", default="", help="CAN ID（十六进制），空为任意帧")
+    wait.add_argument("--timeout", type=float, default=5.0, help="超时秒数")
+    wait.set_defaults(func=cmd_wait)
 
     stat = subs.add_parser("stat", parents=[common], help="读设备状态")
     stat.set_defaults(func=cmd_stat)

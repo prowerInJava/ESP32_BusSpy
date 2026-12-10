@@ -15,11 +15,12 @@
 UI 刷新统一在一个 tick 里批量做（REFRESH_MS），**不在接收线程碰控件** ——
 Tk 不是线程安全的。core 层的 listener 只往 TraceBuffer 里塞数据。
 """
+import csv
 import json
 import os
 import sys
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import filedialog
 from typing import Optional
 
 import ttkbootstrap as tb
@@ -33,11 +34,18 @@ from BusSpyTool.core.mock import MockDevice
 from BusSpyTool.core.project import PROJECT_SUFFIX, Project
 from BusSpyTool.core.tracebuf import TraceBuffer
 from BusSpyTool.core.transport import SerialTransport
-from BusSpyTool.ui import (apply_titlebar_mode, apply_window_icon,
-                           show_centered, style_menus)
+from BusSpyTool.ui import (apply_titlebar_mode, apply_ui_scale,
+                           apply_window_icon, detect_ui_scale,
+                           set_physical_geometry, show_centered,
+                           style_menus, tk_scaling_for, virtual_screen,
+                           monitor_work_area)
+from BusSpyTool.ui.database_dialogs import (
+    NetworkDialog, load_database_with_progress,
+)
+from BusSpyTool.ui.dialogs import messagebox
 from BusSpyTool.ui.eth_page import EthPage
 from BusSpyTool.ui.graph_page import GraphPage
-from BusSpyTool.ui.log_page import LogPage
+from BusSpyTool.ui.log_page import LogDock, LogPage
 from BusSpyTool.ui.send_page import SendPage
 from BusSpyTool.ui.signal_page import SignalPage
 from BusSpyTool.ui.stat_page import StatPage
@@ -64,11 +72,31 @@ class MainWindow(tb.Window):
         theme = self.settings.get("theme", DEFAULT_THEME)
         if theme not in LIGHT_THEMES + DARK_THEMES:
             theme = DEFAULT_THEME
-        super().__init__(themename=theme)
+        # Pick the scale of the monitor the window will open on, not blindly
+        # the primary monitor. Saved geometry is the best hint we have before
+        # the Tk root exists.
+        self._ui_scale = self._startup_ui_scale()
+        self._manual_scale = self.settings.get("ui_scale") is not None
+        # On Linux, Tk already derives scaling from Xft.dpi. Only pass an
+        # explicit value when we have something meaningful to say (manual
+        # zoom or a detected non-default scale).
+        scaling = tk_scaling_for(self._ui_scale)
+        if (sys.platform != "win32" and not self._manual_scale and
+                abs(self._ui_scale - 1.0) < 0.01):
+            scaling = None
+        self._scale_job = None
+        self._applying_scale = False
+        self._scale_sync_enabled = False
+        self._last_px_w = 0
+        self._last_px_h = 0
+        self._last_work_area = None
+        super().__init__(themename=theme, scaling=scaling)
         self.withdraw()            # 先藏起来，搭完再定位显示，避免闪烁
 
         self.title(app_meta.DEVICE_NAME)
-        self.minsize(1100, 680)
+        self.minsize(
+            min(self._scaled_px(1100), max(800, self.winfo_screenwidth() - 80)),
+            min(self._scaled_px(680), max(600, self.winfo_screenheight() - 120)))
         self.bind_all("<Control-s>", lambda _e: self._save_project())
         self.bind_all("<Control-o>", lambda _e: self._open_project())
 
@@ -76,6 +104,7 @@ class MainWindow(tb.Window):
         self.databases = DatabaseManager()
         self.device = None
         self._pages = {}
+        self.e2e_configs = {}
         # 页面在 _build() 里创建时就会注册/标脏，必须先于 _build 初始化
         self._frame_listeners = []
         self.project = Project()
@@ -87,18 +116,93 @@ class MainWindow(tb.Window):
             self._apply_chrome()
             self._update_title()
         finally:
-            geometry = self.settings.get("window_geometry")
-            if geometry:
-                try:
-                    self.geometry(geometry)
-                    self.deiconify()
-                except tk.TclError:
-                    show_centered(self, 1280, 800)
-            else:
-                show_centered(self, 1280, 800)
+            self._restore_geometry()
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.bind("<Configure>", self._on_window_configure, add="+")
+        self.after(1500, self._enable_scale_sync)
+        self.after(1000, self._track_window_metrics)
         self.after(REFRESH_MS, self._tick)
+
+    def _startup_ui_scale(self) -> float:
+        """Use the manual zoom, else detect the monitor holding saved geometry.
+
+        The saved geometry's DPI is queried before Tk is created, so the first
+        frame is already at the right scale and never visibly jumps.
+        """
+        saved = self.settings.get("ui_scale")
+        try:
+            if saved is not None and 0.75 <= float(saved) <= 3.0:
+                return float(saved)
+        except (TypeError, ValueError):
+            pass
+        x = y = None
+        geometry = self.settings.get("window_geometry")
+        if geometry:
+            try:
+                _size, sx, sy = geometry.split("+", 2)
+                x, y = int(sx) + 40, int(sy) + 30
+            except (ValueError, TypeError):
+                pass
+        if x is None:
+            # No saved position: _restore_geometry centers on the primary
+            # monitor, so the primary monitor's scale is the correct one.
+            x, y = 1, 1
+        scale = detect_ui_scale(x, y)
+        logger.info("界面缩放：%.0f%%", scale * 100)
+        return scale
+
+    def _scaled_px(self, value: float) -> int:
+        return max(1, int(round(value * self._ui_scale)))
+
+    def _restore_geometry(self):
+        """Restore a normal window that keeps the title bar and Dock visible.
+
+        A saved rectangle is rejected when it is off the virtual desktop or
+        larger than the desktop. This prevents a window dragged to a
+        high-resolution secondary monitor from reopening huge on the primary
+        monitor.
+        """
+        screen_w = self.winfo_screenwidth()
+        screen_h = self.winfo_screenheight()
+        bounds = virtual_screen() or (0, 0, screen_w, screen_h)
+        vx, vy, vw, vh = bounds
+        max_w, max_h = vw - 80, vh - 120
+        geometry = self.settings.get("window_geometry")
+        if geometry:
+            try:
+                size, x, y = geometry.split("+", 2)
+                width, height = (int(v) for v in size.split("x"))
+                x, y = int(x), int(y)
+                saved_scale = self.settings.get("window_geometry_scale")
+                try:
+                    ratio = (self._ui_scale / float(saved_scale)
+                             if saved_scale else 1.0)
+                except (TypeError, ValueError, ZeroDivisionError):
+                    ratio = 1.0
+                width = max(640, int(width * ratio))
+                height = max(480, int(height * ratio))
+                fits = (
+                    width <= max_w and height <= max_h and
+                    vx <= x <= vx + vw - width and
+                    vy <= y <= vy + vh - height)
+                if fits:
+                    self.geometry(f"{width}x{height}+{x}+{y}")
+                    self.deiconify()
+                    return
+            except (ValueError, TypeError):
+                pass
+        # Saved geometry is unusable (screen changed or monitor removed).
+        # Center on the primary monitor and use its scale, not the scale of
+        # the monitor where the old geometry used to live.
+        if not self._manual_scale:
+            primary_scale = detect_ui_scale(screen_w // 2, screen_h // 2)
+            if abs(primary_scale - self._ui_scale) >= 0.01:
+                self._ui_scale = primary_scale
+                self.scale_var.set(f"{int(round(primary_scale * 100))}%")
+                apply_ui_scale(self, primary_scale)
+        show_centered(self, min(self._scaled_px(1500), screen_w - 80),
+                      min(self._scaled_px(900), screen_h - 120))
 
     # ---------- 布局 ----------
 
@@ -111,7 +215,7 @@ class MainWindow(tb.Window):
 
         left = tb.Labelframe(body, text="数据库", padding=4)
         self._build_db_tree(left)
-        body.add(left, weight=1)
+        body.add(left, weight=2)
 
         right = tb.Frame(body)
         self.notebook = tb.Notebook(right, bootstyle="info")
@@ -127,8 +231,10 @@ class MainWindow(tb.Window):
             page = factory(self.notebook, self)
             self.notebook.add(page, text=title)
             self._pages[key] = page
-        body.add(right, weight=4)
+        body.add(right, weight=5)
 
+        self.log_dock = LogDock(self, self)
+        self.log_dock.pack(fill=X, padx=8, pady=(0, 2))
         self._build_statusbar()
 
     def _build_menubar(self):
@@ -136,9 +242,12 @@ class MainWindow(tb.Window):
         bar.pack(fill=X)
         self._menus = []
 
-        file_menu = self._add_menu(bar, "文件")
+        file_menu = self._add_menu(bar, "工程")
         file_menu.add_command(label="新建工程", command=self._new_project)
         file_menu.add_command(label="打开工程…", command=self._open_project)
+        self._last_project_item = file_menu.add_command(
+            label="打开上次工程", command=self._open_last_project)
+        file_menu.add_separator()
         file_menu.add_command(label="保存工程", command=self._save_project)
         file_menu.add_command(label="工程另存为…", command=self._save_project_as)
         file_menu.add_separator()
@@ -158,6 +267,9 @@ class MainWindow(tb.Window):
         dev_menu.add_command(label="Bus On", command=lambda: self._bus(True))
         dev_menu.add_command(label="Bus Off", command=lambda: self._bus(False))
         dev_menu.add_command(label="复位设备", command=self._reset_device)
+        dev_menu.add_separator()
+        dev_menu.add_command(label="CAN-FD / TDC 配置…",
+                             command=self._open_canfd_config)
 
         theme_menu = self._add_menu(bar, "主题")
         self.theme_var = tk.StringVar(value=self.style.theme.name)
@@ -178,16 +290,40 @@ class MainWindow(tb.Window):
         theme_menu.add_cascade(label="深色", menu=dark)
         self._menus.extend([light, dark])
 
+        view_menu = self._add_menu(bar, "视图")
+        zoom_menu = tk.Menu(view_menu, tearoff=0)
+        self.scale_var = tk.StringVar(
+            value=f"{int(round(self._ui_scale * 100))}%")
+        for percent in (100, 125, 150, 175, 200):
+            zoom_menu.add_radiobutton(
+                label=f"{percent}%", value=f"{percent}%",
+                variable=self.scale_var,
+                command=lambda p=percent: self._set_ui_scale(p / 100.0))
+        view_menu.add_cascade(label="界面缩放", menu=zoom_menu)
+        view_menu.add_command(label="重新检测缩放",
+                              command=self._redetect_ui_scale)
+        self._menus.append(zoom_menu)
+
         help_menu = self._add_menu(bar, "帮助")
         help_menu.add_command(label="关于", command=self._about)
 
     def _add_menu(self, parent, text):
-        # Menubutton 不支持 "link"（那是 Button 的），用 light 做扁平菜单栏效果。
-        # padding 压小，否则菜单条会占掉 50+ 像素高
-        button = tb.Menubutton(parent, text=text, bootstyle="light", padding=(10, 2))
+        # Use a normal ttkbootstrap Button and post the classic Tk menu on
+        # click. ttk's Menubutton always draws an indicator arrow, which looks
+        # heavy in this flat toolbar.
+        button = tb.Button(parent, text=text, bootstyle="light",
+                           padding=(10, 2))
         button.pack(side=LEFT, padx=1)
         menu = tk.Menu(button, tearoff=0)
-        button["menu"] = menu
+
+        def post_menu(_event=None, anchor=button, popup=menu):
+            try:
+                popup.tk_popup(anchor.winfo_rootx(),
+                               anchor.winfo_rooty() + anchor.winfo_height())
+            finally:
+                popup.grab_release()
+
+        button.configure(command=post_menu)
         self._menus.append(menu)
         return menu
 
@@ -197,15 +333,19 @@ class MainWindow(tb.Window):
 
         tb.Label(bar, text="连接方式").pack(side=LEFT, padx=(0, 4))
         self.conn_mode = tk.StringVar(value=self.settings.get("conn_mode", CONN_USB))
-        combo = tb.Combobox(bar, textvariable=self.conn_mode, width=12,
-                            state="readonly",
-                            values=[CONN_USB, CONN_UDP, CONN_MOCK])
-        combo.pack(side=LEFT)
-        combo.bind("<<ComboboxSelected>>", lambda _e: self._on_conn_mode())
+        self.conn_combo = tb.Combobox(
+            bar, textvariable=self.conn_mode, width=11, state="readonly",
+            values=[CONN_USB, CONN_UDP, CONN_MOCK])
+        self.conn_combo.pack(side=LEFT)
+        self.conn_combo.bind("<<ComboboxSelected>>",
+                             lambda _e: self._on_conn_mode())
 
         self.target_var = tk.StringVar(value=self.settings.get("target", ""))
-        self.target_combo = tb.Combobox(bar, textvariable=self.target_var, width=22)
+        self.target_combo = tb.Combobox(bar, textvariable=self.target_var,
+                                        width=12)
         self.target_combo.pack(side=LEFT, padx=6)
+        self.target_var.trace_add("write",
+                                  lambda *_: self._fit_toolbar_combos())
         tb.Button(bar, text="刷新", bootstyle="secondary-outline", width=4,
                   command=self._refresh_targets).pack(side=LEFT)
 
@@ -230,11 +370,23 @@ class MainWindow(tb.Window):
 
     def _build_db_tree(self, parent):
         self.db_tree = tb.Treeview(parent, show="tree", bootstyle="info")
+        self.db_tree.column("#0", width=self._scaled_px(360),
+                            minwidth=self._scaled_px(260))
         vsb = tb.Scrollbar(parent, orient="vertical",
                            command=self.db_tree.yview, bootstyle="round")
         self.db_tree.configure(yscrollcommand=vsb.set)
         vsb.pack(side=RIGHT, fill=Y)
         self.db_tree.pack(side=LEFT, fill=BOTH, expand=True)
+        node_font = ("Consolas", 10)
+        self.db_tree.tag_configure("simulated", background="#c8e6c9",
+                                   foreground="#1b5e20", font=node_font)
+        self.db_tree.tag_configure("node", foreground="#2c3e50",
+                                   font=node_font)
+        self.db_tree.bind("<Double-1>", self._on_db_tree_double)
+        self.db_tree.bind("<Motion>", self._show_db_tooltip)
+        self.db_tree.bind("<Leave>", lambda _e: self._hide_db_tooltip())
+        self._db_tooltips = {}
+        self._db_tooltip = None
 
     def _build_statusbar(self):
         bar = tb.Frame(self, padding=(10, 4))
@@ -259,6 +411,25 @@ class MainWindow(tb.Window):
 
     # ---------- 连接 ----------
 
+    def _fit_toolbar_combos(self):
+        """Size the two toolbar combos to their contents, not fixed columns."""
+        def width_for(values, current, minimum, maximum=34):
+            texts = [str(value) for value in values if value is not None]
+            if current:
+                texts.append(str(current))
+            return max(minimum, min(maximum,
+                                    max((len(text) for text in texts),
+                                        default=minimum) + 2))
+
+        try:
+            self.conn_combo.configure(width=width_for(
+                self.conn_combo.cget("values"), self.conn_mode.get(), 11, 18))
+            self.target_combo.configure(width=width_for(
+                self.target_combo.cget("values"), self.target_var.get(),
+                12, 36))
+        except tk.TclError:
+            pass
+
     def _on_conn_mode(self):
         mode = self.conn_mode.get()
         if mode == CONN_MOCK:
@@ -267,21 +438,27 @@ class MainWindow(tb.Window):
         else:
             self.target_combo.configure(state="normal")
             self._refresh_targets()
+        self._fit_toolbar_combos()
 
     def _refresh_targets(self):
         mode = self.conn_mode.get()
         if mode == CONN_USB:
             candidates = SerialTransport.list_candidates()
-            values = [f"{dev}" for dev, _text in candidates]
+            self._port_map = {display: dev for dev, display in candidates}
+            values = list(self._port_map)
             self.target_combo.configure(values=values)
-            if values and not self.target_var.get().startswith(("COM", "/dev")):
+            if values and self.target_var.get() not in self._port_map:
                 self.target_var.set(values[0])
             if not values:
                 self.target_var.set("")
         elif mode == CONN_UDP:
+            self._port_map = {}
             self.target_combo.configure(values=["192.168.1.50:8000"])
             if ":" not in self.target_var.get():
                 self.target_var.set("192.168.1.50:8000")
+        else:
+            self._port_map = {}
+        self._fit_toolbar_combos()
 
     def connect(self):
         if self.device is not None:
@@ -291,12 +468,13 @@ class MainWindow(tb.Window):
             if mode == CONN_MOCK:
                 device = MockDevice(frame_rate=400)
             elif mode == CONN_USB:
-                port = self.target_var.get().strip()
-                if not port:
+                target = self.target_var.get().strip()
+                if not target:
                     messagebox.showwarning("没有串口",
                                            "未找到 ESP32 设备。请插好 USB 后点「刷新」。")
                     return
-                device = Device.over_usb(port)
+                port = getattr(self, "_port_map", {}).get(target, target)
+                device = Device.over_usb(port, baudrate=115200)
             else:
                 target = self.target_var.get().strip()
                 host, _, port_text = target.partition(":")
@@ -349,6 +527,12 @@ class MainWindow(tb.Window):
         if self.require_device():
             self.device.reset()
 
+    def _open_canfd_config(self):
+        if not self.require_device():
+            return
+        from BusSpyTool.ui.canfd_config import CanFdConfigDialog
+        CanFdConfigDialog(self, self)
+
     # ---------- 数据库 ----------
 
     def _load_database(self):
@@ -357,17 +541,23 @@ class MainWindow(tb.Window):
             filetypes=[("CAN 数据库", "*.dbc *.arxml *.kcd *.sym"),
                        ("DBC", "*.dbc"), ("ARXML", "*.arxml"),
                        ("所有文件", "*.*")])
+        loaded = 0
         for path in filenames:
             if not path.lower().endswith(SUPPORTED_SUFFIXES):
                 logger.warning("跳过不支持的文件：%s", path)
                 continue
-            database = self.databases.add(path)
+            database = load_database_with_progress(self, path)
+            if database is None:
+                continue                    # cancelled channel/node dialog
             if database.load_error:
                 messagebox.showerror(
                     "加载失败",
                     f"{os.path.basename(path)}\n\n{database.load_error}")
+                continue
+            self.databases.add_loaded(database)
+            loaded += 1
         self._reload_db_tree()
-        if filenames:
+        if loaded:
             self.mark_project_dirty()
 
     def _remove_database(self):
@@ -384,42 +574,193 @@ class MainWindow(tb.Window):
         self._reload_db_tree()
         self.mark_project_dirty()
 
+    def _sync_e2e_configs(self):
+        configs = {}
+        for database in self.databases.databases:
+            configs.update(getattr(database, "e2e_configs", {}) or {})
+        self.e2e_configs.clear()
+        self.e2e_configs.update(configs)
+
     def _reload_db_tree(self):
+        self._sync_e2e_configs()
         self.db_tree.delete(*self.db_tree.get_children())
         for database in self.databases.databases:
-            label = f"{database.name}  ({len(database.messages)})"
+            short_name = database.name
+            if len(short_name) > 30:
+                short_name = short_name[:27] + "..."
+            roles = ",".join(sorted(database.simulated_nodes)) or "-"
             if database.load_error:
-                label = f"{database.name}  [加载失败]"
+                label = f"[加载失败] {short_name}"
+            elif database.network:
+                label = (f"{database.active_channel} | 模拟 {roles} | "
+                         f"{short_name} ({len(database.messages)})")
+            elif database.simulated_nodes:
+                label = (f"模拟 {roles} | "
+                         f"{short_name} ({len(database.messages)})")
+            else:
+                label = f"{short_name} ({len(database.messages)})"
+            full_label = database.name
+            if database.network:
+                full_label = (f"{database.active_channel} | 模拟 {roles}" +
+                              chr(10) + database.name)
+            elif database.simulated_nodes:
+                full_label = f"模拟 {roles}" + chr(10) + database.name
             root = self.db_tree.insert("", END, iid=f"db::{database.path}",
-                                       text=label, open=False)
+                                       text=label, open=True)
+            self._db_tooltips[root] = full_label
             if database.load_error:
                 continue
+            node_names = (list(database.network.nodes)
+                          if database.network else database.nodes)
+            if node_names:
+                nodes_root = self.db_tree.insert(
+                    root, END, text=f"节点 ({len(node_names)})", open=True)
+                for node in node_names:
+                    selected = node in database.simulated_nodes
+                    if database.network:
+                        channel_infos = [info for info in
+                                         database.all_channel_messages
+                                         if info.channel ==
+                                         database.active_channel]
+                        tx = sum(1 for info in channel_infos
+                                 if database.message_is_tx(info, [node]))
+                        rx = len(channel_infos) - tx
+                    else:
+                        tx = sum(1 for info in database.messages
+                                 if node in info.senders)
+                        rx = sum(1 for info in database.messages
+                                 if node in info.receivers)
+                    marker = "●" if selected else "○"
+                    node_iid = f"node::{database.path}::{node}"
+                    self._db_tooltips[node_iid] = (
+                        f"双击切换模拟节点：{node}\n"
+                        f"模拟后该节点发送的报文记为 TX，其余记为 RX")
+                    self.db_tree.insert(
+                        nodes_root, END,
+                        iid=node_iid,
+                        text=f"{marker} {node:<10}   TX {tx:3d}   RX {rx:3d}",
+                        tags=("simulated",) if selected else ("node",))
             messages = self.db_tree.insert(root, END, text="报文", open=False)
             # 只挂前 500 条，几万条报文全挂进 Treeview 会卡住界面
             for info in database.messages[:500]:
+                direction = ("TX " if database.message_is_tx(info) else "RX ")
                 node = self.db_tree.insert(
-                    messages, END, text=f"{info.id_text()}  {info.name}")
+                    messages, END,
+                    text=f"{direction}{info.id_text()}  {info.name}")
                 for signal in info.signals[:200]:
                     unit = f"  [{signal.unit}]" if signal.unit else ""
                     self.db_tree.insert(node, END, text=f"{signal.name}{unit}")
             if len(database.messages) > 500:
                 self.db_tree.insert(messages, END,
                                     text=f"…另有 {len(database.messages) - 500} 条")
-            nodes = self.db_tree.insert(root, END, text="节点", open=False)
-            for name in database.nodes:
-                self.db_tree.insert(nodes, END, text=name)
-
         count = self.databases.message_count
         self.status_db.configure(
             text=f"{len(self.databases)} 个数据库 / {count} 条报文"
             if count else "无数据库")
 
+    def _show_db_tooltip(self, event):
+        iid = self.db_tree.identify_row(event.y)
+        text = self._db_tooltips.get(iid)
+        if not text:
+            self._hide_db_tooltip()
+            return
+        if (self._db_tooltip is not None and
+                getattr(self._db_tooltip, "_text", None) == text):
+            self._db_tooltip.geometry(f"+{event.x_root + 14}+{event.y_root + 12}")
+            return
+        self._hide_db_tooltip()
+        try:
+            tip = tk.Toplevel(self)
+            tip.overrideredirect(True)
+            tip.attributes("-topmost", True)
+            label = tk.Label(tip, text=text, justify="left", anchor="w",
+                             background="#ffffe0", relief="solid", borderwidth=1,
+                             padx=6, pady=3)
+            label.pack()
+            tip.geometry(f"+{event.x_root + 14}+{event.y_root + 12}")
+            tip._text = text
+            self._db_tooltip = tip
+        except tk.TclError:
+            self._db_tooltip = None
+
+    def _hide_db_tooltip(self):
+        if self._db_tooltip is not None:
+            try:
+                self._db_tooltip.destroy()
+            except tk.TclError:
+                pass
+            self._db_tooltip = None
+
+    def _on_db_tree_double(self, event):
+        iid = self.db_tree.identify_row(event.y)
+        if iid and iid.startswith("node::"):
+            _prefix, path, node = iid.split("::", 2)
+            database = next((db for db in self.databases.databases
+                             if db.path == path), None)
+            if database is None:
+                return
+            selected = set(database.simulated_nodes)
+            if node in selected:
+                # ARXML 至少保留一个模拟节点；DBC 允许清空（只监视不模拟）
+                if database.network and len(selected) <= 1:
+                    return
+                selected.remove(node)
+                action = "取消模拟"
+            else:
+                selected.add(node)
+                action = "模拟"
+            database.set_selection(database.active_channel, selected)
+            logger.info("%s节点: %s；当前模拟 %s", action, node,
+                        ", ".join(sorted(selected)))
+            self._reload_db_tree()
+            self.mark_project_dirty()
+            return
+        if not iid or not iid.startswith("db::"):
+            return
+        path = iid[4:]
+        database = next((db for db in self.databases.databases
+                         if db.path == path), None)
+        if database is None or not database.network:
+            return
+        picker = NetworkDialog(self, database)
+        self.wait_window(picker)
+        if picker.result is None:
+            return
+        database.set_selection(*picker.result)
+        self._reload_db_tree()
+        self.mark_project_dirty()
+
     # 给各页面用的查询接口
+    def arxml_channels(self):
+        channels = []
+        for database in self.databases.databases:
+            for channel in getattr(database, "channels", []) or []:
+                if channel not in channels:
+                    channels.append(channel)
+        return channels
+
+    def set_arxml_channel(self, channel: str):
+        old = self.current_arxml_channel()
+        for database in self.databases.databases:
+            if database.network and channel in database.channels:
+                database.set_selection(channel, database.simulated_nodes)
+        self._reload_db_tree()
+        self.mark_project_dirty()
+        if old != channel:
+            logger.info("切换 ARXML 通道: %s -> %s", old or "-", channel)
+
+    def current_arxml_channel(self):
+        for database in self.databases.databases:
+            if database.network and database.active_channel:
+                return database.active_channel
+        return None
+
     def lookup_message(self, frame):
-        return self.databases.lookup(frame.can_id, frame.ide)
+        return self.databases.lookup(frame.can_id, frame.ide, frame.chn)
 
     def decode_frame(self, frame):
-        return self.databases.decode(frame.can_id, frame.data, frame.ide)
+        return self.databases.decode(frame.can_id, frame.data, frame.ide,
+                                     frame.chn)
 
     def register_frame_listener(self, callback):
         """页面注册帧回调。连接前注册的，在 connect 时一并挂到设备上。
@@ -444,8 +785,14 @@ class MainWindow(tb.Window):
 
     def _collect_project(self) -> Project:
         project = self.project
-        project.databases = [{"path": db.path, "channel": db.chn}
-                             for db in self.databases.databases]
+        project.databases = []
+        for db in self.databases.databases:
+            item = {"path": db.path, "channel": db.chn}
+            if db.network:
+                item["arxml_channel"] = db.active_channel
+            if db.simulated_nodes:
+                item["nodes"] = sorted(db.simulated_nodes)
+            project.databases.append(item)
         project.device = {"mode": self.conn_mode.get(),
                           "target": self.target_var.get()}
         for key, attr in (("send", "transmit"), ("signal", "watch"),
@@ -470,9 +817,16 @@ class MainWindow(tb.Window):
                 if not path or not os.path.isfile(path):
                     logger.warning("工程里的数据库不存在，跳过：%s", path)
                     continue
-                database = self.databases.add(path, int(item.get("channel", 0)))
+                database = load_database_with_progress(
+                    self, path, int(item.get("channel", 0)),
+                    channel=item.get("arxml_channel"),
+                    nodes=item.get("nodes"), ask_selection=False)
+                if database is None:
+                    continue
                 if database.load_error:
                     logger.error("加载失败 %s: %s", path, database.load_error)
+                else:
+                    self.databases.add_loaded(database)
             self._reload_db_tree()
 
             device = project.device or {}
@@ -550,6 +904,18 @@ class MainWindow(tb.Window):
             return
         self._apply_project(project)
 
+    def _ask_auto_open(self) -> None:
+        auto = messagebox.askyesno(
+            "下次自动打开",
+            "下次启动时自动打开此工程？" + chr(10) +
+            "默认否，只有本次选择“是”才自动加载。",
+            parent=self)
+        self.settings["auto_open_project"] = bool(auto)
+        try:
+            self._save_settings()
+        except Exception:
+            pass
+
     def _save_project(self) -> bool:
         if not self.project.path:
             return self._save_project_as()
@@ -558,6 +924,7 @@ class MainWindow(tb.Window):
             messagebox.showerror("保存失败", "详见日志页")
             return False
         self._update_title()
+        self._ask_auto_open()
         return True
 
     def _save_project_as(self) -> bool:
@@ -573,6 +940,7 @@ class MainWindow(tb.Window):
             messagebox.showerror("保存失败", "详见日志页")
             return False
         self._update_title()
+        self._ask_auto_open()
         return True
 
     # ---------- 采集 ----------
@@ -598,13 +966,16 @@ class MainWindow(tb.Window):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         try:
             with open(path, "w", encoding="utf-8-sig", newline="") as handle:
-                handle.write("time_s,chn,dir,id,name,dlc,data\n")
+                writer = csv.writer(handle)
+                writer.writerow(("time_s", "chn", "dir", "id", "name",
+                                 "dlc", "type", "data"))
                 for frame in frames:
                     info = self.lookup_message(frame)
-                    handle.write(
-                        f"{frame.ts_us / 1e6:.6f},{frame.chn},{frame.direction},"
-                        f"{frame.id_text()},{info.name if info else ''},"
-                        f"{len(frame.data)},{frame.data_text()}\n")
+                    writer.writerow((
+                        f"{frame.ts_us / 1e6:.6f}", frame.chn,
+                        frame.direction, frame.id_text(),
+                        info.name if info else "", len(frame.data),
+                        TracePage._frame_type(frame), frame.data_text()))
         except OSError as error:
             messagebox.showerror("导出失败", str(error))
             return
@@ -623,6 +994,7 @@ class MainWindow(tb.Window):
                     page.refresh()
             if keys[current] != "log":
                 self._pages["log"].refresh()
+            self.log_dock.refresh()
             self._refresh_status()
         except Exception as error:
             logger.debug("UI tick 异常: %s", error)
@@ -634,14 +1006,124 @@ class MainWindow(tb.Window):
             return
         stat = self.device.stat
         counters = self.device.counters
-        self.status_load.configure(text=f"负载 {stat.bus_load_percent:.1f}%")
+        self.status_load.configure(text=f"负载(估算) {stat.bus_load_percent:.1f}%")
         self.status_frames.configure(
             text=f"Rx {counters.rx_frames:,}  Tx {counters.tx_frames:,}")
         ok = stat.err_name == "ACTIVE"
         self.status_err.configure(text=stat.err_name,
                                   bootstyle="success" if ok else "danger")
 
-    # ---------- 主题 / 关闭 ----------
+    # ---------- 主题 / 显示缩放 / 关闭 ----------
+
+    def _on_window_configure(self, event):
+        """Debounce monitor changes while the user drags the window."""
+        if sys.platform != "win32":
+            return
+        if not self._scale_sync_enabled:
+            return
+        if event.widget is not self or self.state() != "normal":
+            return
+        if self._applying_scale or self._manual_scale:
+            return
+        if self._scale_job is not None:
+            try:
+                self.after_cancel(self._scale_job)
+            except tk.TclError:
+                pass
+        self._scale_job = self.after(250, self._sync_scale_to_monitor)
+
+    def _sync_scale_to_monitor(self):
+        self._scale_job = None
+        if not self.winfo_exists() or self.state() != "normal":
+            return
+        center_x = self.winfo_rootx() + self.winfo_width() // 2
+        center_y = self.winfo_rooty() + self.winfo_height() // 2
+        new_scale = detect_ui_scale(center_x, center_y)
+        old_scale = self._ui_scale
+        if abs(new_scale - old_scale) < 0.01:
+            return
+        self._applying_scale = True
+        try:
+            # One uniform scale factor for both axes. Usually it is just the
+            # DPI ratio; if the layout needs more room, both dimensions grow
+            # together so the window remains a proportional replica.
+            ratio = new_scale / old_scale
+            base_w = (self._last_px_w if self._last_px_w > 1
+                      else self.winfo_width())
+            base_h = (self._last_px_h if self._last_px_h > 1
+                      else self.winfo_height())
+            self._ui_scale = new_scale
+            self.scale_var.set(f"{int(round(new_scale * 100))}%")
+            apply_ui_scale(self, new_scale)
+            self.update_idletasks()
+            scale = max(ratio,
+                        self.winfo_reqwidth() / float(base_w),
+                        self.winfo_reqheight() / float(base_h))
+            width = max(640, int(round(base_w * scale)))
+            height = max(480, int(round(base_h * scale)))
+            area = monitor_work_area(center_x, center_y)
+            if area:
+                ax, ay, aw, ah = area
+                fit = min(1.0, (aw - 20) / float(max(width, 1)),
+                          (ah - 40) / float(max(height, 1)))
+                width = max(640, int(width * fit))
+                height = max(480, int(height * fit))
+                x = ax + max(0, (aw - width) // 2)
+                y = ay + max(0, (ah - height) // 2)
+            else:
+                x, y = self.winfo_rootx(), self.winfo_rooty()
+            set_physical_geometry(self, x, y, width, height)
+            self._last_px_w = width
+            self._last_px_h = height
+            self._last_work_area = monitor_work_area(
+                x + width // 2, y + height // 2)
+            logger.info("检测到显示器缩放变化：%.0f%% -> %.0f%%",
+                        old_scale * 100, new_scale * 100)
+        except tk.TclError:
+            pass
+        finally:
+            # Ignore the resize events generated by our own geometry change.
+            self.after(250, self._clear_scale_guard)
+
+    def _track_window_metrics(self):
+        """Remember the last settled size/work area for monitor changes."""
+        try:
+            if (self._scale_sync_enabled and not self._applying_scale and
+                    self.state() == "normal"):
+                center_x = self.winfo_rootx() + self.winfo_width() // 2
+                center_y = self.winfo_rooty() + self.winfo_height() // 2
+                if abs(detect_ui_scale(center_x, center_y) -
+                       self._ui_scale) < 0.02:
+                    self._last_px_w = self.winfo_width()
+                    self._last_px_h = self.winfo_height()
+                    self._last_work_area = monitor_work_area(
+                        center_x, center_y)
+        finally:
+            self.after(1000, self._track_window_metrics)
+
+    def _enable_scale_sync(self):
+        self._scale_sync_enabled = True
+
+    def _clear_scale_guard(self):
+        self._applying_scale = False
+
+    def _set_ui_scale(self, scale: float, manual: bool = True):
+        self._ui_scale = scale
+        self._manual_scale = manual
+        if manual:
+            self.settings["ui_scale"] = scale
+        else:
+            self.settings.pop("ui_scale", None)
+        self.scale_var.set(f"{int(round(scale * 100))}%")
+        apply_ui_scale(self, scale)
+        self._save_settings()
+        logger.info("界面缩放已切换为 %.0f%%（部分固定列宽在重启后完全生效）",
+                    scale * 100)
+
+    def _redetect_ui_scale(self):
+        scale = detect_ui_scale(self.winfo_rootx() + 40,
+                                self.winfo_rooty() + 30)
+        self._set_ui_scale(scale, manual=False)
 
     def _on_theme_change(self):
         name = self.theme_var.get()
@@ -683,8 +1165,18 @@ class MainWindow(tb.Window):
         data["target"] = self.target_var.get()
         if self.project.path:
             data["last_project"] = self.project.path
+        data["auto_open_project"] = bool(
+            self.settings.get("auto_open_project", False))
         try:
             data["window_geometry"] = self.winfo_geometry()
+            actual_scale = detect_ui_scale(
+                self.winfo_rootx() + self.winfo_width() // 2,
+                self.winfo_rooty() + self.winfo_height() // 2)
+            # When zoom is manual, the geometry was rendered with that zoom;
+            # store it unchanged or the next launch would scale it again.
+            data["window_geometry_scale"] = (
+                self._ui_scale if self._manual_scale
+                else (actual_scale or self._ui_scale))
         except tk.TclError:
             pass
         try:
@@ -700,11 +1192,32 @@ class MainWindow(tb.Window):
         self.disconnect()
         self.destroy()
 
-    def open_project_on_start(self, path=None):
-        """启动时加载工程：命令行给的优先，否则用上次打开的那个。"""
-        if path is None:
-            path = self.settings.get("last_project")
+    def _open_last_project(self):
+        path = self.settings.get("last_project")
         if not path or not os.path.isfile(path):
+            messagebox.showinfo("上次工程", "没有可用的上次工程快照")
+            return
+        self._open_project(path)
+
+    def open_project_on_start(self, path=None):
+        """Only load a project when the user explicitly supplied/opened one.
+
+        The previous project path is kept in settings as a snapshot and offered
+        through 工程 → 打开上次工程; startup itself does not load 175 MB ARXML
+        or change channels/nodes behind the user's back.
+        """
+        if path is None:
+            last = self.settings.get("last_project")
+            if (self.settings.get("auto_open_project") and last
+                    and os.path.isfile(last)):
+                try:
+                    self._apply_project(Project.load(last))
+                    logger.info("按上次保存时的选择自动打开工程：%s", last)
+                    return
+                except (OSError, ValueError) as error:
+                    logger.warning("自动打开工程失败 %s: %s", last, error)
+            if last and os.path.isfile(last):
+                logger.info("上次工程可用：%s（工程 → 打开上次工程）", last)
             return
         try:
             self._apply_project(Project.load(path))
