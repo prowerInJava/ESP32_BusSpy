@@ -18,18 +18,41 @@ APP_NAME = "BusSpyTool"
 DEVICE_NAME = "ESP32-BusSpyTool"
 COMPANY = "BusSpy"
 AUTHOR = "Jacky Yin"
-DESCRIPTION = "单通道 CAN-FD / CAN 2.0 / 以太网 总线分析与仿真工具"
+AUTHOR_EMAIL = "jackhuan@icloud.com"
+DESCRIPTION = "多总线分析与仿真工程（通道能力由设备上报）"
 
-# 版本管理启用前的占位。不要在别处硬编码版本字符串。
-HOST_VERSION = None
+# 上位机版本与固件版本独立管理。版本值记录在仓库根目录 HOST_VERSION，
+# 打包后文件不存在时回退到这里的默认值。升级时两处一起改。
+HOST_VERSION_FILE = "HOST_VERSION"
+HOST_VERSION_FALLBACK = "1.0.1.0"
 VERSION_LABEL = "开发版"
+
+
+def _read_host_version() -> str:
+    try:
+        from pathlib import Path
+        base = Path(__file__).resolve().parent.parent
+        for path in (base / HOST_VERSION_FILE,
+                     base / "data" / HOST_VERSION_FILE):
+            try:
+                value = path.read_text(encoding="utf-8").strip()
+            except OSError:
+                continue
+            if value:
+                return value
+    except OSError:
+        pass
+    return HOST_VERSION_FALLBACK
+
+
+HOST_VERSION = _read_host_version()
 
 PROTOCOL_NAME = "BSTP"
 PROTOCOL_VERSION = 1
 
 
 def host_version_text() -> str:
-    """上位机版本的显示文本。未启用版本管理时返回「开发版」。"""
+    """上位机版本的显示文本，来源是仓库 HOST_VERSION。"""
     return HOST_VERSION or VERSION_LABEL
 
 

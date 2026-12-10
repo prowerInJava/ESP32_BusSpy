@@ -93,6 +93,70 @@ static void show_status(const char *line1, const char *line2,
     }
 }
 
+static int isqrt_int(int value)
+{
+    int root = 0;
+    while ((root + 1) * (root + 1) <= value) {
+        root++;
+    }
+    return root;
+}
+
+static void draw_wifi_arc(int cx, int cy, int radius)
+{
+    for (int x = -radius; x <= radius; x++) {
+        const int y = isqrt_int(radius * radius - x * x);
+        oled_set_pixel(cx + x, cy - y, true);
+        if ((x & 1) == 0) {
+            oled_set_pixel(cx + x, cy - y - 1, true);
+        }
+    }
+}
+
+static void format_rate(char *buffer, size_t size, uint32_t kbps)
+{
+    if (kbps >= 1000 && (kbps % 1000) == 0) {
+        snprintf(buffer, size, "%luM", (unsigned long)(kbps / 1000));
+    } else {
+        snprintf(buffer, size, "%luk", (unsigned long)kbps);
+    }
+}
+
+static void draw_wifi_icon(void)
+{
+    const int right = OLED_WIDTH - 2;
+    const int bottom = 9;
+    const bool enabled = wifi_portal_is_enabled();
+    if (!enabled) {
+        /* Classic Wi-Fi fan with a diagonal slash. */
+        const int cx = right - 8;
+        const int cy = bottom;
+        oled_set_pixel(cx, cy, true);
+        oled_set_pixel(cx + 1, cy, true);
+        draw_wifi_arc(cx, cy, 4);
+        draw_wifi_arc(cx, cy, 7);
+        oled_draw_line(cx - 7, 1, cx + 7, bottom);
+        return;
+    }
+    /* The board is normally an AP without a router link, so there is no
+     * meaningful RSSI.  Show the configured TX power instead: 1 bar per
+     * 6 dBm above the 2 dBm default (2..7→1, 8..13→2, 14..19→3, 20→4). */
+    int bars = 1 + (wifi_portal_get_tx_power() - 2) / 6;
+    if (bars < 1) {
+        bars = 1;
+    } else if (bars > 4) {
+        bars = 4;
+    }
+    for (int i = 0; i < bars; i++) {
+        const int height = 2 + i * 2;
+        const int x = right - 12 + i * 3;
+        for (int y = bottom - height; y <= bottom; y++) {
+            oled_set_pixel(x, y, true);
+            oled_set_pixel(x + 1, y, true);
+        }
+    }
+}
+
 static void boot_step(const char *item, const char *result)
 {
     ESP_LOGI(TAG, "Self-test: %s %s", item, result);
@@ -146,14 +210,17 @@ static void status_task(void *arg)
                                   ? "LISTEN" :
                               (bus_fault ? "BUS FAULT" :
                                (no_ack ? "NO ACK" : "READY"))));
-        char detail_text[16];
+        char detail_text[40];
+        char arb_text[16];
+        char data_text[16];
+        format_rate(arb_text, sizeof(arb_text), mcp2518fd_arb_kbps());
         if (mcp2518fd_get_ctrl_type() == MCP_CTRL_CLASSIC) {
-            snprintf(detail_text, sizeof(detail_text), "%luk",
-                     (unsigned long)mcp2518fd_arb_kbps());
+            snprintf(detail_text, sizeof(detail_text), "%s", arb_text);
         } else {
-            snprintf(detail_text, sizeof(detail_text), "%luk-%luk",
-                     (unsigned long)mcp2518fd_arb_kbps(),
-                     (unsigned long)mcp2518fd_data_kbps());
+            format_rate(data_text, sizeof(data_text),
+                        mcp2518fd_data_kbps());
+            snprintf(detail_text, sizeof(detail_text), "%s-%s",
+                     arb_text, data_text);
         }
         const char *detail = (!ready || bus_fault) ? "NOT READY"
                                                    : detail_text;
@@ -188,6 +255,7 @@ static void status_task(void *arg)
             oled_draw_text(err_text, 66, 46);
             oled_draw_text("HOST", 0, 55);
             oled_draw_text(host_connected ? "UP" : "DOWN", 66, 55);
+            draw_wifi_icon();
             const esp_err_t err = oled_flush();
             if (err != ESP_OK) {
                 s_oled_ready = false;

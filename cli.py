@@ -13,6 +13,8 @@
     send      发单帧
     cyc       周期发送（下发到固件本地调度）
     stat      读一次设备状态
+    wifi      开/关设备 Wi-Fi 射频
+    download  让设备重启到 ROM 下载模式（免按 BOOT）
     selftest  跑 core 层自测（等价 python -m BusSpyTool.tools.selftest）
 """
 import argparse
@@ -288,6 +290,48 @@ def cmd_wait(args) -> int:
         device.disconnect()
 
 
+def cmd_wifi(args) -> int:
+    device = _build_device(args)
+    if device is None:
+        return 1
+    if not device.connect():
+        return 1
+    ok = True
+    if args.power is not None:
+        ok = device.set_wifi_power(int(args.power)) and ok
+    if args.off:
+        ok = device.set_wifi_enabled(False) and ok
+    elif args.on:
+        ok = device.set_wifi_enabled(True) and ok
+    time.sleep(0.5)
+    device.disconnect()
+    if not ok:
+        print("发送失败", file=sys.stderr)
+        return 1
+    print("Wi-Fi 已关闭" if args.off else
+          ("Wi-Fi 已开启" if args.on else "Wi-Fi 设置已下发"))
+    return 0
+
+
+def cmd_download(args) -> int:
+    device = _build_device(args)
+    if device is None:
+        return 1
+    if not device.connect():
+        return 1
+    ok = device.enter_download_mode()
+    time.sleep(1.0)
+    try:
+        device.disconnect()
+    except Exception:
+        pass
+    if not ok:
+        print("发送失败", file=sys.stderr)
+        return 1
+    print("设备已重启到 ROM 下载模式；USB 重新枚举后可直接烧录")
+    return 0
+
+
 def cmd_stat(args) -> int:
     device = _build_device(args)
     if device is None:
@@ -401,6 +445,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     stat = subs.add_parser("stat", parents=[common], help="读设备状态")
     stat.set_defaults(func=cmd_stat)
+
+    wifi = subs.add_parser("wifi", parents=[common], help="开/关设备 Wi-Fi 射频")
+    wifi.add_argument("--off", action="store_true", help="关闭 Wi-Fi（默认）")
+    wifi.add_argument("--on", action="store_true", help="开启 Wi-Fi")
+    wifi.add_argument("--power", type=int, default=None,
+                      help="最大发射功率 2–20 dBm")
+    wifi.set_defaults(func=cmd_wifi)
+
+    download = subs.add_parser("download", parents=[common],
+                               help="让设备重启到 ROM 下载模式")
+    download.set_defaults(func=cmd_download)
 
     subs.add_parser("selftest", help="跑 core 层自测").set_defaults(func=cmd_selftest)
     return parser

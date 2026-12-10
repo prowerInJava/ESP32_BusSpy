@@ -19,7 +19,7 @@ import time
 from typing import Callable, Dict, List, Optional
 
 from BusSpyTool.core import bstp
-from BusSpyTool.core.bstp import Chn, Frame, Stat
+from BusSpyTool.core.bstp import Chn, Ctrl, Frame, Stat
 from BusSpyTool.core.device import Counters, DeviceCapabilities
 from BusSpyTool.utils.logger import logger
 
@@ -49,8 +49,8 @@ class MockDevice:
         self.capability_mode = capability_mode
         self.connected = False
         self.counters = Counters()
-        self.stat = Stat(link_up=False, wifi_up=True)
-        self.firmware_version = "0.3.1-mock"
+        self.stat = Stat(link_up=False, wifi_up=False)
+        self.firmware_version = "0.3.2-mock"
         self.device_info = self._make_device_info()
         if capability_mode == "legacy":
             self.capabilities = DeviceCapabilities(
@@ -102,7 +102,7 @@ class MockDevice:
         return bstp.DeviceInfo(
             model="BusSpy Mock", hw_version="BSP-HW-0.1.0",
             hw_profile="mock single CAN-FD", serial="MOCK00000001",
-            firmware="0.3.1-mock", endpoints=endpoints)
+            firmware="0.3.2-mock", endpoints=endpoints)
 
     def get_device_info(self, timeout: float = 1.0):
         return self.device_info
@@ -137,7 +137,7 @@ class MockDevice:
         self._stop.clear()
         self._t0 = time.monotonic()
         self.connected = True
-        self.stat = Stat(link_up=True, wifi_up=True)
+        self.stat = Stat(link_up=True, wifi_up=False)
         self._thread = threading.Thread(target=self._loop, name="mock-dev", daemon=True)
         self._thread.start()
         logger.info("模拟设备已启动（%d 帧/秒）", self.frame_rate)
@@ -269,7 +269,21 @@ class MockDevice:
         return True
 
     def control(self, command: int, arg: int = 0) -> bool:
+        if command == Ctrl.WIFI_OFF:
+            self.stat.wifi_up = False
+        elif command == Ctrl.WIFI_ON:
+            self.stat.wifi_up = True
+        elif command == Ctrl.WIFI_POWER:
+            self.stat.wifi_power_dbm = max(2, min(20, int(arg)))
+        elif command == Ctrl.DOWNLOAD:
+            pass
         return True
+
+    def set_wifi_enabled(self, enabled: bool) -> bool:
+        return self.control(Ctrl.WIFI_ON if enabled else Ctrl.WIFI_OFF)
+
+    def set_wifi_power(self, dbm: int) -> bool:
+        return self.control(Ctrl.WIFI_POWER, int(dbm))
 
     def bus_on(self):
         return True
@@ -364,7 +378,9 @@ class MockDevice:
             jitter_p99_us=random.randint(20, 80),
             bus_load_permille=random.randint(250, 480),
             err_state=bstp.ErrState.ACTIVE,
-            tec=0, rec=0, link_up=True, wifi_up=True,
+            tec=0, rec=0, link_up=True,
+            wifi_up=self.stat.wifi_up,
+            wifi_power_dbm=self.stat.wifi_power_dbm,
         )
         for callback in self._stat_listeners:
             try:

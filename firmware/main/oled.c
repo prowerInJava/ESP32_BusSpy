@@ -154,6 +154,43 @@ void oled_draw_text_right(const char *text, int right_x, int y)
     oled_draw_text(text, right_x - width, y);
 }
 
+void oled_set_pixel(int x, int y, bool on)
+{
+    if (x < 0 || x >= OLED_WIDTH || y < 0 || y >= OLED_HEIGHT) {
+        return;
+    }
+    uint8_t *byte = &s_framebuffer[(y / 8) * OLED_WIDTH + x];
+    if (on) {
+        *byte |= (uint8_t)(1U << (y % 8));
+    } else {
+        *byte &= (uint8_t)~(1U << (y % 8));
+    }
+}
+
+void oled_draw_line(int x0, int y0, int x1, int y1)
+{
+    const int dx = x1 > x0 ? x1 - x0 : x0 - x1;
+    const int dy = y1 > y0 ? y1 - y0 : y0 - y1;
+    const int sx = x0 < x1 ? 1 : -1;
+    const int sy = y0 < y1 ? 1 : -1;
+    int error = dx - dy;
+    while (true) {
+        oled_set_pixel(x0, y0, true);
+        if (x0 == x1 && y0 == y1) {
+            break;
+        }
+        const int doubled = error * 2;
+        if (doubled > -dy) {
+            error -= dy;
+            x0 += sx;
+        }
+        if (doubled < dx) {
+            error += dx;
+            y0 += sy;
+        }
+    }
+}
+
 static esp_err_t send_command(uint8_t command)
 {
     const uint8_t packet[] = {0x00, command};

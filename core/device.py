@@ -574,6 +574,16 @@ class Device:
     def reset(self):
         return self.control(Ctrl.RESET)
 
+    def set_wifi_enabled(self, enabled: bool) -> bool:
+        return self.control(Ctrl.WIFI_ON if enabled else Ctrl.WIFI_OFF)
+
+    def set_wifi_power(self, dbm: int) -> bool:
+        return self.control(Ctrl.WIFI_POWER, int(dbm))
+
+    def enter_download_mode(self) -> bool:
+        """Ask firmware to reboot into the ROM USB download mode."""
+        return self.control(Ctrl.DOWNLOAD)
+
     # ---------- 接收 ----------
 
     def _rx_loop(self):

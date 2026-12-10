@@ -3,12 +3,13 @@
 """BusSpy 0.3.1 GUI acceptance checks (automatable subset).
 
 Covers GUI-01, GUI-02, GUI-06, GUI-07, GUI-08, GUI-09, GUI-12, GUI-13,
-GUI-14. Cases that need ARXML node interaction or human judgement are marked
-BLOCKED and cross-referenced to the existing ui_arxml_test/ui_dbc_test runs.
+GUI-14, GUI-15. Cases that need ARXML node interaction or human judgement are
+marked BLOCKED and cross-referenced to the existing ui_arxml_test/ui_dbc_test
+runs.
 
 Usage:
     DISPLAY=:1 python -m BusSpyTool.tools.ui_acceptance_031 \
-        --dbc native/fixtures/test.dbc --out docs/evidence/0.3.1/ui
+        --dbc native/fixtures/test.dbc --out docs/evidence/0.3.2/ui
 """
 from __future__ import annotations
 
@@ -88,7 +89,34 @@ def main(argv=None) -> int:
     window.connect()
     if window.device is not None and hasattr(window.device, "load_traffic"):
         window.device.load_traffic(database.messages, limit=80)
-    pump(window, 0.5)
+    pump(window, 1.3)
+
+    # GUI-15: Wi-Fi radio defaults off, power is adjustable and reflected in
+    # the status bar.  The confirmation dialog is exercised manually.
+    window._sync_wifi_from_device()
+    check("GUI-15", "wifi default off",
+          window.wifi_var.get() is False and
+          window.device.stat.wifi_up is False,
+          f"ui={window.wifi_var.get()} dev={window.device.stat.wifi_up}")
+    shot(window, outdir, "00_wifi_default_off.png")
+    window.device.set_wifi_power(8)
+    pump(window, 0.3)
+    window._sync_wifi_from_device()
+    check("GUI-15", "wifi power adjustable",
+          window.device.stat.wifi_power_dbm == 8 and
+          "8 dBm" in window.status_wifi.cget("text"),
+          window.status_wifi.cget("text"))
+    window.device.set_wifi_enabled(True)
+    pump(window, 0.3)
+    window._sync_wifi_from_device()
+    check("GUI-15", "wifi switch reflects state",
+          window.wifi_var.get() is True and
+          "Wi-Fi 开" in window.status_wifi.cget("text"),
+          window.status_wifi.cget("text"))
+    shot(window, outdir, "00_wifi_on.png")
+    window.device.set_wifi_enabled(False)
+    pump(window, 0.3)
+    window._sync_wifi_from_device()
 
     # GUI-01: signal page starts empty even with a loaded database.
     window.notebook.select(3)
@@ -240,6 +268,7 @@ def main(argv=None) -> int:
         ("GUI-05", "需要 ARXML 节点切换交互"),
         ("GUI-10", "需要两个同 ID 数据库 fixture 的 UI 交互"),
         ("GUI-11", "信号编辑器位布局需人工核对"),
+        ("GUI-15", "开启 Wi-Fi 的警告弹窗需人工确认"),
     ):
         check(case, "manual/existing script", None, reason)
 

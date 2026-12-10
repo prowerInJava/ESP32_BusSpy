@@ -367,3 +367,43 @@ IniMap 给出的是工具层行为证据（E2E 位布局、命令语义、过滤
 
 > 说明：本文只定义「达到什么」。具体寄存器值、引脚与时序表在
 > `docs/HARDWARE_PINOUT.md` 与后续 `firmware/` 代码中落地。
+
+---
+
+## 6. 用 TC1034 做 CAN-FD 对端（Linux）
+
+Linux 下 TOSUN SDK 直接访问 `/dev/bus/usb/...`。默认节点是
+`root:root 0664`，普通用户调用 `tsapp_connect` 会返回 `2`（Connect failed）。
+安装仓库内的 udev 规则即可，不需要每次 `sudo`：
+
+```bash
+sudo install -m 0644 tools/udev/99-tosun.rules /etc/udev/rules.d/99-tosun.rules
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=usb
+# 规则只对重新枚举的设备生效：拔插一次；或临时放宽当前节点
+sudo chmod 666 /dev/bus/usb/001/117   # bus/device 号以 lsusb 为准
+```
+
+验证与对端操作：
+
+```bash
+python tools/tosun_peer.py --list                 # 打印序列号
+python tools/tosun_peer.py --mode listen --print --seconds 10
+python tools/tosun_peer.py --mode send --id 0x123 --count 100
+python tools/tosun_peer.py --mode send --id 0x322 --fd --brs --dlc 64
+```
+
+硬件验收脚本可直接把 TOSUN 当对端（替代 ZQWL，避免其偶发不 ACK）：
+
+```bash
+python -m BusSpyTool.tools.hw_acceptance_031 \
+  --usb /dev/ttyACM0 --peer tosun \
+  --tosun-serial 7035383B263B11BF \
+  --arb-kbps 500 --data-kbps 2000 \
+  --out docs/evidence/0.3.1/hw
+```
+
+`--peer tosun` 使用 `tools/tosun_peer.py` 的 `TosunPeer`（ctypes 直连 SDK，
+FIFO 接收，过滤错误帧），默认通道 0、500 kbps / 2 Mbps、ISO CAN-FD、
+内部 120 Ω 使能；`--no-iso`/`--no-120` 可关闭。`--mode listen` 只收不发，
+适合先确认总线物理层。

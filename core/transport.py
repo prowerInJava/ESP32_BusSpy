@@ -206,7 +206,15 @@ class SerialTransport(Transport):
             self._ser = serial.Serial(self.port, self.baudrate, timeout=0.05,
                                       write_timeout=1.0)
         except Exception as error:
-            logger.error("打开串口 %s 失败: %s", self.port, error)
+            errno_value = getattr(error, "errno", None)
+            if errno_value == 16:
+                logger.error("串口 %s 被其他程序占用：请关闭另一个 BusSpy 窗口/"
+                             "测试脚本后重试（%s）", self.port, error)
+            elif errno_value == 13:
+                logger.error("串口 %s 权限不足：把用户加入 dialout 组或检查"
+                             "udev 规则（%s）", self.port, error)
+            else:
+                logger.error("打开串口 %s 失败: %s", self.port, error)
             return False
         self._buf.clear()
         return True

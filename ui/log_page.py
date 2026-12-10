@@ -58,6 +58,20 @@ class LogDock(tb.Frame):
         self.text.pack(side=LEFT, fill=BOTH, expand=True)
         self.text.tag_configure("WARNING", foreground="#e39b1c")
         self.text.tag_configure("ERROR", foreground="#e74c3c")
+        self.apply_theme(self.owner.style.colors)
+
+    def apply_theme(self, colors, dark=None) -> None:
+        if dark is None:
+            r, g, b = self.winfo_rgb(colors.bg)
+            dark = (r + g + b) < 3 * 32768
+        self.text.configure(background=colors.bg, foreground=colors.fg,
+                            insertbackground=colors.fg,
+                            selectbackground=colors.selectbg,
+                            selectforeground=colors.selectfg)
+        self.text.tag_configure(
+            "WARNING", foreground="#e39b1c" if dark else "#b36b00")
+        self.text.tag_configure(
+            "ERROR", foreground="#ff6b6b" if dark else "#c0392b")
 
     def _attach(self):
         handler = _QueueHandler(self._queue)
@@ -117,6 +131,20 @@ class LogPage(tb.Frame):
 
         self.text.tag_configure("WARNING", foreground="#e39b1c")
         self.text.tag_configure("ERROR", foreground="#e74c3c")
+        self.apply_theme(self.owner.style.colors)
+
+    def apply_theme(self, colors, dark=None) -> None:
+        if dark is None:
+            r, g, b = self.winfo_rgb(colors.bg)
+            dark = (r + g + b) < 3 * 32768
+        self.text.configure(background=colors.bg, foreground=colors.fg,
+                            insertbackground=colors.fg,
+                            selectbackground=colors.selectbg,
+                            selectforeground=colors.selectfg)
+        self.text.tag_configure(
+            "WARNING", foreground="#e39b1c" if dark else "#b36b00")
+        self.text.tag_configure(
+            "ERROR", foreground="#ff6b6b" if dark else "#c0392b")
 
     def _attach(self):
         handler = _QueueHandler(self._queue)

@@ -10,6 +10,7 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "soc/rtc_cntl_reg.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/stream_buffer.h"
@@ -18,6 +19,7 @@
 #include "clock_ref.h"
 #include "rgb_status.h"
 #include "usb_link.h"
+#include "wifi_portal.h"
 #define BSTP_MAGIC 0x50545342u
 #define BSTP_VERSION 1
 #define BSTP_UART UART_NUM_0
@@ -143,6 +145,10 @@ static const bstp_endpoint_desc_t s_endpoints[] = {
 #define CTRL_BUS_ON 4
 #define CTRL_BUS_OFF 5
 #define CTRL_RESET 3
+#define CTRL_WIFI_ON 8
+#define CTRL_WIFI_OFF 9
+#define CTRL_WIFI_POWER 11
+#define CTRL_DOWNLOAD 12
 
 #define ID_IDE (1u << 31)
 #define ID_RTR (1u << 30)
@@ -1375,7 +1381,7 @@ static void send_stat(uint16_t seq)
     payload[39] = tec;
     payload[40] = rec;
     payload[41] = 0;                       /* link_up: no Ethernet yet */
-    payload[42] = 0;                       /* wifi_up: not implemented */
+    payload[42] = wifi_portal_is_enabled() ? 1 : 0;
 
     /* Extension: peak load and per-type counters (firmware >= 0.3.0). */
     put_u32(payload + 43, s_peak_load_permille);
@@ -1390,10 +1396,23 @@ static void send_stat(uint16_t seq)
     put_u32(payload + 67, s_tx_echo_count);
     payload[71] = mcp2518fd_rx_pending() ? 1 : 0;
     payload[72] = 0;                       /* TXQ free: one-shot queue */
-    payload[73] = 0;
+    payload[73] = (uint8_t)wifi_portal_get_tx_power();
     payload[74] = 0;
     s_peak_load_permille = 0;
     send_packet(MSG_STAT, seq, payload, sizeof(payload));
+}
+
+static void download_mode_task(void *arg)
+{
+    (void)arg;
+    /* Give the CTRL_ACK time to leave the USB/UART queue, then reboot into
+     * the ROM downloader.  Doing this in a task avoids holding the BSTP
+     * receive path across esp_restart(). */
+    vTaskDelay(pdMS_TO_TICKS(500));
+    ESP_LOGW(TAG, "Rebooting into ROM download mode");
+    REG_SET_BIT(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
+    esp_restart();
+    vTaskDelete(NULL);
 }
 
 static void send_ctrl_ack(uint16_t seq, uint8_t command, uint8_t status)
@@ -1486,6 +1505,18 @@ static void handle_packet(uint8_t msg_type, uint16_t seq, uint8_t flags,
             err = mcp2518fd_set_offline();
         } else if (command == CTRL_RESET) {
             err = mcp2518fd_reset();
+        } else if (command == CTRL_WIFI_ON) {
+            err = wifi_portal_set_enabled(true);
+        } else if (command == CTRL_WIFI_OFF) {
+            err = wifi_portal_set_enabled(false);
+        } else if (command == CTRL_WIFI_POWER) {
+            const uint16_t arg = length >= 4
+                                     ? (uint16_t)(payload[2] |
+                                                  (payload[3] << 8))
+                                     : 2;
+            err = wifi_portal_set_tx_power((int)arg);
+        } else if (command == CTRL_DOWNLOAD) {
+            err = ESP_OK;
         }
         if (err == ESP_OK && command == CTRL_RESET) {
             reset_runtime_state();
@@ -1495,6 +1526,14 @@ static void handle_packet(uint8_t msg_type, uint16_t seq, uint8_t flags,
                      esp_err_to_name(err));
         }
         send_ctrl_ack(seq, command, err == ESP_OK ? 0 : 1);
+        if (err == ESP_OK && command == CTRL_DOWNLOAD) {
+            /* Reboot into the ROM USB-Serial-JTAG download mode so esptool
+             * can flash without holding BOOT. */
+            if (xTaskCreate(download_mode_task, "bstp-download", 3072, NULL,
+                            5, NULL) != pdPASS) {
+                ESP_LOGE(TAG, "Could not start download-mode task");
+            }
+        }
         break;
     }
     default:

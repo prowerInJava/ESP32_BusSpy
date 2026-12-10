@@ -1,0 +1,183 @@
+{
+  "timestamp": "2026-12-10T14:54:58",
+  "usb": "/dev/ttyACM0",
+  "peer": "tosun",
+  "peer_port": "",
+  "tosun_serial": "7035383B263B11BF",
+  "firmware": "0.3.1",
+  "results": [
+    {
+      "case": "HW-01",
+      "name": "firmware version",
+      "status": "PASS",
+      "detail": "0.3.1"
+    },
+    {
+      "case": "HW-01",
+      "name": "capability source",
+      "status": "PASS",
+      "detail": "device / 设备确认"
+    },
+    {
+      "case": "HW-18",
+      "name": "DEVICE_INFO available",
+      "status": "PASS",
+      "detail": "source=device"
+    },
+    {
+      "case": "HW-18",
+      "name": "hardware profile",
+      "status": "PASS",
+      "detail": "BusSpy CAN-FD BSP-HW-0.1.0 ESP32-S3 + MCP2518FD (single CAN-FD)"
+    },
+    {
+      "case": "HW-18",
+      "name": "endpoint 0 present",
+      "status": "PASS",
+      "detail": "[0]"
+    },
+    {
+      "case": "HW-18",
+      "name": "reserved endpoints absent",
+      "status": "PASS",
+      "detail": "[1, 2, 3, 4, 5]"
+    },
+    {
+      "case": "HW-18",
+      "name": "config absent endpoint rejected",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "case": "HW-18",
+      "name": "TX absent endpoint rejected",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "case": "HW-10",
+      "name": "type/mode/raw readback",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "case": "HW-07",
+      "name": "sync TX on normal bus",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "case": "HW-07",
+      "name": "sync TX while offline",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "case": "HW-04",
+      "name": "peer -> device classic",
+      "status": "PASS",
+      "detail": "20/20"
+    },
+    {
+      "case": "HW-04",
+      "name": "device -> peer classic",
+      "status": "PASS",
+      "detail": "sync=True got=20/20"
+    },
+    {
+      "case": "HW-05",
+      "name": "FD 12/16/32/64 + BRS/no-BRS",
+      "status": "PASS",
+      "detail": "brs=True no_brs=True"
+    },
+    {
+      "case": "HW-06",
+      "name": "ID boundaries + invalid rejected",
+      "status": "PASS",
+      "detail": "rx=True std=True ext=True"
+    },
+    {
+      "case": "HW-11",
+      "name": "hardware filter",
+      "status": "PASS",
+      "detail": "blocked=0 passed=10"
+    },
+    {
+      "case": "HW-11",
+      "name": "software filter",
+      "status": "PASS",
+      "detail": "delivered=0"
+    },
+    {
+      "case": "HW-12",
+      "name": "E2E pre-TX",
+      "status": "PASS",
+      "detail": "echoes=24"
+    },
+    {
+      "case": "HW-13",
+      "name": "E2E good frame",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "case": "HW-13",
+      "name": "E2E CRC error rejected",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "case": "HW-08",
+      "name": "cyclic 10ms",
+      "status": "PASS",
+      "detail": "sent=6002 expected~6000 p99=33us miss=0 tx_fail=2"
+    },
+    {
+      "case": "HW-08",
+      "name": "cyclic 100ms",
+      "status": "PASS",
+      "detail": "sent=599 expected~600 p99=54us miss=0 tx_fail=2"
+    },
+    {
+      "case": "HW-09",
+      "name": "pause/resume/delete",
+      "status": "PASS",
+      "detail": "1->0->1->0"
+    },
+    {
+      "case": "HW-17",
+      "name": "host disconnect/reconnect",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "case": "HW-02",
+      "name": "manual/blocked",
+      "status": "BLOCKED",
+      "detail": "需要断开 OLED 的硬件；由人工用例执行"
+    },
+    {
+      "case": "HW-14",
+      "name": "manual/blocked",
+      "status": "BLOCKED",
+      "detail": "需要同时采集串口/OLED 状态；由人工用例执行"
+    },
+    {
+      "case": "HW-15",
+      "name": "manual/blocked",
+      "status": "BLOCKED",
+      "detail": "需要 Wi-Fi 客户端/LED 现场配置"
+    },
+    {
+      "case": "HW-16",
+      "name": "manual/blocked",
+      "status": "BLOCKED",
+      "detail": "1h 长稳见 soak 结果；本脚本默认不跑"
+    }
+  ],
+  "summary": {
+    "pass": 24,
+    "fail": 0,
+    "blocked": 4
+  }
+}

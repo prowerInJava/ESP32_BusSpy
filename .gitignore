@@ -40,3 +40,5 @@ native/build/
 settings.json
 *.bsp
 !data/native/**/*.so
+
+release/host/*/
