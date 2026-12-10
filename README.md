@@ -69,7 +69,10 @@ ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / 
 在可导入 `BusSpyTool` 包的目录下：
 
 ```bash
-pip install ttkbootstrap cantools pyserial
+# pip install ttkbootstrap cantools pyserial
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 
 python -m BusSpyTool.tools.selftest          # core 自测
 python -m BusSpyTool.tools.uitest --seconds 8 # UI 冒烟，自动连模拟设备
