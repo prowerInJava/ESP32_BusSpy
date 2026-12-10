@@ -1,0 +1,128 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1700" viewBox="0 0 1800 1700" role="img" aria-labelledby="title description">
+  <title id="title">30-column 48-row two-face layout</title>
+  <desc id="description">Left component face and right mirrored copper flywire face for a 30-column A through AD and 48-row 01 through 48 perforated board.</desc>
+  <defs>
+    <pattern id="holes" width="18" height="18" patternUnits="userSpaceOnUse">
+      <rect width="18" height="18" fill="#c98a54"/>
+      <circle cx="9" cy="9" r="6" fill="#fffaf5" stroke="#64748b" stroke-width="1.8"/>
+    </pattern>
+    <style>
+      .board{fill:url(#holes);stroke:#475569;stroke-width:4}.title{font:700 30px sans-serif;fill:#102a43}.head{font:700 19px sans-serif;fill:#102a43}.label{font:15px sans-serif;fill:#334155}.small{font:13px sans-serif;fill:#64748b}.pin{font:700 11px monospace;fill:#102a43}.esp{fill:#dbeafe;fill-opacity:.94;stroke:#2563eb;stroke-width:4}.can1{fill:#dcfce7;fill-opacity:.94;stroke:#16a34a;stroke-width:4}.can2{fill:#ede9fe;fill-opacity:.94;stroke:#7c3aed;stroke-width:4}.w5500{fill:#e0f2fe;fill-opacity:.94;stroke:#0284c7;stroke-width:4}.oled{fill:#f1f5f9;fill-opacity:.94;stroke:#475569;stroke-width:3}.rj45{fill:#94a3b8;stroke:#334155;stroke-width:3}      .wire{fill:none;stroke-width:5;stroke-linecap:round;stroke-linejoin:round}
+      .v33{stroke:#dc2626}.gnd{stroke:#334155}.v5{stroke:#ec4899}
+      .gpio4{stroke:#facc15}.gpio5{stroke:#f97316}.gpio6{stroke:#db2777}.gpio7{stroke:#b45309}.gpio8{stroke:#65a30d}
+      .gpio9{stroke:#16a34a}.gpio10{stroke:#2563eb}.gpio11{stroke:#9333ea}.gpio12{stroke:#0891b2}.gpio13{stroke:#ea580c}
+      .gpio16{stroke:#84cc16}.gpio17{stroke:#a855f7}.gpio18{stroke:#0d9488}.gpio38{stroke:#1d4ed8}.gpio47{stroke:#7c2d12}
+      .legend{fill:#fff;stroke:#94a3b8;stroke-width:2}.mirror{stroke-dasharray:10 7}
+    </style>
+  </defs>
+
+  <text x="40" y="42" class="title">洞洞板两面布局：元件面与镀铜接线面</text>
+  <text x="40" y="72" class="small">最终布局：ESP32 在上中，OLED 屏幕在中部，两块 MCP2518FD 在最下方左右，W5500 在右侧中下方。</text>
+
+  <rect x="40" y="100" width="864" height="1278" rx="18" class="board"/>
+  <text x="472" y="130" text-anchor="middle" class="head">元件面</text>
+  <g class="pin">
+    <text x="55" y="155">A</text><text x="150" y="155">E</text><text x="250" y="155">I</text>
+    <text x="350" y="155">M</text><text x="450" y="155">Q</text><text x="550" y="155">U</text>
+    <text x="650" y="155">Y</text><text x="750" y="155">AC</text>
+  </g>
+
+  <rect x="430" y="200" width="300" height="420" rx="16" class="esp"/>
+  <text x="580" y="235" text-anchor="middle" class="head">ESP32-S3</text>
+  <text x="580" y="255" text-anchor="middle" class="small">占位角 C03 / H03 / C13 / H13</text>
+  <rect x="420" y="215" width="34" height="400" rx="7" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+  <text x="437" y="190" text-anchor="middle" class="pin">J2 左</text>
+  <rect x="705" y="215" width="34" height="400" rx="7" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+  <text x="722" y="190" text-anchor="middle" class="pin">J1 右</text>
+
+  <rect x="120" y="650" width="210" height="230" rx="14" class="oled"/>
+  <text x="225" y="690" text-anchor="middle" class="head">OLED</text>
+  <text x="225" y="720" text-anchor="middle" class="small">B29 / B30 / B31 / B32</text>
+
+  <rect x="90" y="980" width="330" height="220" rx="16" class="can1"/>
+  <text x="255" y="1020" text-anchor="middle" class="head">CAN-FD 1</text>
+  <text x="255" y="1050" text-anchor="middle" class="small">MCP2518FD / SPI2 / E42-M42</text>
+
+  <rect x="530" y="980" width="330" height="220" rx="16" class="can2"/>
+  <text x="695" y="1020" text-anchor="middle" class="head">CAN-FD 2</text>
+  <text x="695" y="1050" text-anchor="middle" class="small">MCP2518FD / SPI3 / W42-AD42</text>
+
+  <rect x="700" y="700" width="190" height="220" rx="16" class="w5500"/>
+  <text x="795" y="740" text-anchor="middle" class="head">YIXIN W5500</text>
+  <text x="795" y="770" text-anchor="middle" class="small">AB31-AB35；AD31-AD35</text>
+  <rect x="862" y="745" width="35" height="120" rx="8" class="rj45"/>
+  <text x="880" y="805" text-anchor="middle" class="pin" transform="rotate(90 880 805)">RJ45</text>
+
+  <rect x="940" y="100" width="820" height="1278" rx="18" class="board"/>
+  <text x="1350" y="130" text-anchor="middle" class="head">镀铜接线面（元件面的左右镜像）</text>
+  <g class="pin">
+    <text x="955" y="155">AD</text><text x="1050" y="155">AA</text><text x="1150" y="155">X</text>
+    <text x="1250" y="155">U</text><text x="1350" y="155">Q</text><text x="1450" y="155">M</text>
+    <text x="1550" y="155">I</text><text x="1650" y="155">E</text><text x="1745" y="155">A</text>
+  </g>
+
+  <rect x="1000" y="700" width="190" height="220" rx="16" class="w5500 mirror"/>
+  <text x="1095" y="740" text-anchor="middle" class="head">W5500 镜像</text>
+
+  <rect x="1000" y="980" width="330" height="220" rx="16" class="can2 mirror"/>
+  <text x="1165" y="1020" text-anchor="middle" class="head">CAN-FD 2 镜像</text>
+  <rect x="1440" y="980" width="330" height="220" rx="16" class="can1 mirror"/>
+  <text x="1605" y="1020" text-anchor="middle" class="head">CAN-FD 1 镜像</text>
+
+  <rect x="1390" y="200" width="300" height="420" rx="16" class="esp mirror"/>
+  <text x="1540" y="235" text-anchor="middle" class="head">ESP32-S3 镜像</text>
+  <rect x="1680" y="215" width="34" height="400" rx="7" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+  <text x="1697" y="190" text-anchor="middle" class="pin">J2 镜像侧</text>
+  <rect x="1390" y="215" width="34" height="400" rx="7" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+  <text x="1407" y="190" text-anchor="middle" class="pin">J1 镜像侧</text>
+
+  <rect x="1400" y="650" width="210" height="230" rx="14" class="oled mirror"/>
+  <text x="1505" y="690" text-anchor="middle" class="head">OLED 镜像</text>
+
+  <!-- Key copper-side nodes -->
+  <circle cx="1398" cy="320" r="7" fill="#fffaf5" stroke="#dc2626" stroke-width="3"/>
+  <text x="1410" y="325" class="pin">ESP32 左上角 C03</text>
+  <circle cx="1398" cy="395" r="7" fill="#fffaf5" stroke="#7c3aed" stroke-width="3"/>
+  <text x="1410" y="400" class="pin">ESP32 右上角 H03</text>
+  <circle cx="1688" cy="470" r="7" fill="#fffaf5" stroke="#334155" stroke-width="3"/>
+  <text x="1550" y="475" class="pin">ESP32 下角 C13/H13</text>
+
+  <!-- Each GPIO/supply is a fixed color across every connected module.
+       Adjacent ESP32 pin colors are intentionally different. -->
+  <path d="M1398 320 H1340 V1080 H1600" class="wire v33"/>
+  <path d="M1398 320 V900 H1120" class="wire v33"/>
+  <path d="M1398 320 V820 H1095" class="wire v33"/>
+  <path d="M1398 320 V690 H1450" class="wire v33"/>
+  <path d="M1398 760 H1300 V1080 H1600" class="wire gnd"/>
+  <path d="M1398 760 V900 H1120" class="wire gnd"/>
+
+  <path d="M1600 1080 V470 H1398" class="wire gpio13"/>
+  <path d="M1570 1080 V470 H1398" class="wire gpio12"/>
+  <path d="M1540 1080 V470 H1398" class="wire gpio11"/>
+  <path d="M1510 1080 V470 H1398" class="wire gpio10"/>
+  <path d="M1480 1080 V470 H1398" class="wire gpio9"/>
+
+  <path d="M1165 1080 V470 H1398" class="wire gpio16"/>
+  <path d="M1195 1080 V470 H1398" class="wire gpio18"/>
+  <path d="M1225 1080 V470 H1398" class="wire gpio17"/>
+  <path d="M1255 1080 V470 H1398" class="wire gpio6"/>
+  <path d="M1285 1080 V470 H1398" class="wire gpio5"/>
+
+  <path d="M1120 900 V470 H1398" class="wire gpio16"/>
+  <path d="M1095 900 V470 H1398" class="wire gpio17"/>
+  <path d="M1070 900 V470 H1398" class="wire gpio18"/>
+  <path d="M1045 900 V470 H1398" class="wire gpio47"/>
+  <path d="M1020 900 V470 H1398" class="wire gpio4"/>
+  <path d="M1688 470 V470 H1398" class="wire gpio38"/>
+
+  <path d="M1450 690 V390 H1398" class="wire gpio7"/>
+  <path d="M1450 720 V420 H1398" class="wire gpio8"/>
+
+  <rect x="40" y="1410" width="1720" height="250" rx="12" class="legend"/>
+  <text x="60" y="1442" class="head">每个引脚固定颜色（相邻排针使用不同颜色）</text>
+  <text x="60" y="1472" class="small"><tspan fill="#dc2626">━━ 3V3 / VCC</tspan>　<tspan fill="#334155">━━ GND</tspan>　<tspan fill="#ec4899">━━ 5V</tspan>　<tspan fill="#16a34a">━━ GPIO9</tspan>　<tspan fill="#2563eb">━━ GPIO10</tspan>　<tspan fill="#9333ea">━━ GPIO11</tspan></text>
+  <text x="60" y="1502" class="small"><tspan fill="#0891b2">━━ GPIO12</tspan>　<tspan fill="#ea580c">━━ GPIO13</tspan>　<tspan fill="#84cc16">━━ GPIO16</tspan>　<tspan fill="#a855f7">━━ GPIO17</tspan>　<tspan fill="#0d9488">━━ GPIO18</tspan>　<tspan fill="#f97316">━━ GPIO5</tspan></text>
+  <text x="60" y="1532" class="small"><tspan fill="#db2777">━━ GPIO6</tspan>　<tspan fill="#b45309">━━ GPIO7</tspan>　<tspan fill="#65a30d">━━ GPIO8</tspan>　<tspan fill="#facc15">━━ GPIO4</tspan>　<tspan fill="#1d4ed8">━━ GPIO38</tspan>　<tspan fill="#7c2d12">━━ GPIO47</tspan></text>
+  <text x="60" y="1562" class="small">列：A–Z、AA–AD；行：01–48；左上孔：A01。接线面只保留孔、焊点和飞线。</text>
+  <text x="60" y="1592" class="small">元件面和镀铜面左右镜像；不要重新编号孔位。相同 GPIO 在所有模块间保持相同颜色。</text>
+</svg>

@@ -50,10 +50,12 @@ def main() -> int:
         "--specpath", work,
         "--paths", staging,
         "--collect-submodules", "BusSpyTool",
+        "--collect-data", "ttkbootstrap",
         "--hidden-import", "ttkbootstrap",
         "--hidden-import", "cantools",
         "--hidden-import", "serial",
         "--hidden-import", "PIL",
+        "--hidden-import", "PIL._tkinter_finder",
         "--add-data", os.path.join(ROOT, "data") + sep + "BusSpyTool/data",
         "--add-data", os.path.join(ROOT, "CHANGELOG.md") + sep +
         "BusSpyTool/data",

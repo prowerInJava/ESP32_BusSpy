@@ -238,21 +238,25 @@ def apply_ui_scale(window, scale: float):
     old_scale = current_ui_scale(window) or 1.0
     ratio = scale / old_scale if old_scale > 0 else 1.0
     window.tk.call("tk", "scaling", tk_scaling_for(scale))
-    try:
-        import tkinter.font as tkfont
-        for name in tkfont.names(root=window):
-            font = tkfont.nametofont(name, root=window)
-            size = font.cget("size")
-            if not size:
-                continue
-            if size > 0:
-                new_size = max(6, int(round(size * ratio)))
-            else:
-                new_size = -max(4, int(round(abs(size) * ratio)))
-            if new_size != size:
-                font.configure(size=new_size)
-    except Exception:
-        pass
+    # Windows/macOS re-render point-sized fonts when "tk scaling" changes.
+    # X11/Tk does not, so only Linux needs the explicit font resize; doing it
+    # on Windows would scale fonts twice (DPI + zoom) and crowd the widgets.
+    if sys.platform.startswith("linux"):
+        try:
+            import tkinter.font as tkfont
+            for name in tkfont.names(root=window):
+                font = tkfont.nametofont(name, root=window)
+                size = font.cget("size")
+                if not size:
+                    continue
+                if size > 0:
+                    new_size = max(6, int(round(size * ratio)))
+                else:
+                    new_size = -max(4, int(round(abs(size) * ratio)))
+                if new_size != size:
+                    font.configure(size=new_size)
+        except Exception:
+            pass
     try:
         style = window.style
         row_height = style.lookup("Treeview", "rowheight")
