@@ -49,6 +49,8 @@ def main(argv=None):
     parser.add_argument("--channel", default="ZCU_CANFD1")
     parser.add_argument("--node", default="BCM")
     parser.add_argument("--usb", default="/dev/ttyACM1")
+    parser.add_argument("--mock", action="store_true",
+                        help="use the mock device instead of real hardware")
     parser.add_argument("--out", default="docs/images/test-2026-12-04-arxml-real")
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args(argv)
@@ -78,19 +80,29 @@ def main(argv=None):
     check("ARXML 当前通道报文", len(db.messages) > 0,
           f"{len(db.messages)} messages")
 
-    device = Device.over_usb(args.usb)
-    if not device.connect():
-        raise SystemExit(f"cannot connect {args.usb}")
+    if args.mock:
+        from BusSpyTool.core.mock import MockDevice
+        device = MockDevice(frame_rate=200)
+        device.load_traffic(db.messages, limit=80)
+        if not device.connect():
+            raise SystemExit("cannot start mock device")
+    else:
+        device = Device.over_usb(args.usb)
+        if not device.connect():
+            raise SystemExit(f"cannot connect {args.usb}")
     device.add_listener(window.buffer.extend)
     for callback in window._frame_listeners:
         device.add_listener(callback)
     window.device = device
-    window.conn_mode.set("USB (CDC)")
-    window.target_var.set(args.usb)
+    window.conn_mode.set("模拟设备" if args.mock else "USB (CDC)")
+    if not args.mock:
+        window.target_var.set(args.usb)
     window.connect_btn.configure(state="disabled")
     window.disconnect_btn.configure(state="normal")
-    window.status_conn.configure(text=f"已连接  {device.description}",
-                                 bootstyle="success")
+    window._apply_capabilities(device.capabilities)
+    window.status_conn.configure(
+        text=f"已连接  {getattr(device, 'description', '模拟设备')}",
+        bootstyle="success")
     pump(window, 3.0)
 
     window.notebook.select(0)

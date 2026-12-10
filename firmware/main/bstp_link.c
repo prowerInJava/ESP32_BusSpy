@@ -1,6 +1,7 @@
 #include "bstp_link.h"
 #include "clock_sync.h"
 #include "esp_app_desc.h"
+#include "esp_mac.h"
 
 #include <string.h>
 
@@ -27,6 +28,7 @@
 #define MSG_HELLO 0x01
 #define MSG_CFG_SET 0x02
 #define MSG_CFG_GET 0x03
+#define MSG_GET_DEVICE_INFO 0x04
 #define MSG_TX_FRAME 0x10
 #define MSG_CYC_SET 0x11
 #define MSG_FILTER_SET 0x12
@@ -36,6 +38,7 @@
 #define MSG_HELLO_ACK 0x81
 #define MSG_CFG_ACK 0x82
 #define MSG_CFG_INFO 0x84
+#define MSG_DEVICE_INFO 0x85
 #define MSG_CTRL_ACK 0x83
 #define MSG_RX_FRAME 0x90
 #define MSG_STAT 0x91
@@ -44,6 +47,7 @@
 /* HELLO_ACK feature flags. Bit 0: RX_FRAME.seq is a real packet counter. */
 #define HELLO_FLAG_RX_SEQ 0x01
 #define HELLO_FLAG_TX_ECHO 0x02
+#define HELLO_FLAG_DEVICE_INFO 0x04
 
 /* Packet header flags: request a TX_ACK for this TX_FRAME batch. */
 #define HDR_FLAG_ACK_REQ 0x01
@@ -77,6 +81,64 @@
 
 #define MAX_E2E_GROUPS 16
 #define MAX_HW_FILTERS 8
+
+/* DEVICE_INFO TLV types and endpoint capability bits (BSTP 0x85). */
+#define DEVT_MODEL 1
+#define DEVT_HW_VERSION 2
+#define DEVT_HW_PROFILE 3
+#define DEVT_SERIAL 4
+#define DEVT_ENDPOINT 5
+#define DEVT_FIRMWARE 6
+
+#define EP_BUS_CAN 0
+#define EP_BUS_ETH 1
+
+#define EP_MODE_CLASSIC (1u << 0)
+#define EP_MODE_FD (1u << 1)
+#define EP_MODE_ISO (1u << 2)
+#define EP_MODE_NON_ISO (1u << 3)
+#define EP_MODE_BRS (1u << 4)
+#define EP_MODE_LISTEN (1u << 5)
+#define EP_MODE_LOOPBACK (1u << 6)
+
+#define EP_FEAT_HW_FILTER (1u << 0)
+#define EP_FEAT_TIMESTAMP (1u << 1)
+#define EP_FEAT_TX_ACK (1u << 2)
+#define EP_FEAT_E2E_PRETX (1u << 3)
+#define EP_FEAT_CYC_PAUSE (1u << 4)
+#define EP_FEAT_NO_COMP (1u << 5)
+
+typedef struct {
+    uint8_t id;
+    uint8_t bus_type;
+    bool present;
+    uint8_t mode_bits;
+    uint32_t max_arb_kbps;
+    uint32_t max_data_kbps;
+    uint16_t feature_bits;
+    const char *label;
+} bstp_endpoint_desc_t;
+
+/* Static SKU profile: no board EEPROM/strap is available, so the firmware
+ * declares what this build was compiled for instead of faking detection. */
+static const bstp_endpoint_desc_t s_endpoints[] = {
+    {0, EP_BUS_CAN, true,
+     EP_MODE_CLASSIC | EP_MODE_FD | EP_MODE_ISO | EP_MODE_NON_ISO |
+         EP_MODE_BRS | EP_MODE_LISTEN | EP_MODE_LOOPBACK,
+     1000, 8000,
+     EP_FEAT_HW_FILTER | EP_FEAT_TIMESTAMP | EP_FEAT_TX_ACK |
+         EP_FEAT_E2E_PRETX | EP_FEAT_CYC_PAUSE | EP_FEAT_NO_COMP,
+     "CAN-FD 1"},
+    {1, EP_BUS_CAN, false, EP_MODE_CLASSIC, 1000, 0, 0, "CAN 2.0B 1"},
+    {2, EP_BUS_ETH, false, 0, 0, 0, 0, "Ethernet"},
+    {3, EP_BUS_CAN, false,
+     EP_MODE_CLASSIC | EP_MODE_FD | EP_MODE_ISO | EP_MODE_NON_ISO |
+         EP_MODE_BRS,
+     1000, 8000, 0, "CAN-FD 2"},
+    {4, EP_BUS_CAN, false, EP_MODE_CLASSIC, 1000, 0, 0, "CAN 2.0B 2"},
+    {5, EP_BUS_CAN, false, EP_MODE_CLASSIC, 1000, 0, 0, "CAN 2.0B 3"},
+};
+#define ENDPOINT_COUNT (sizeof(s_endpoints) / sizeof(s_endpoints[0]))
 
 #define CTRL_BUS_ON 4
 #define CTRL_BUS_OFF 5
@@ -516,6 +578,19 @@ static void handle_tx_frames(const uint8_t *payload, uint16_t length,
             }
         }
 
+        if (header.chn != 0) {
+            /* Only endpoint 0 exists on BSP-HW-0.1.0. */
+            if (fail_count < 255) {
+                fail_count++;
+            }
+            if (first_error == 0xFFFFFFFFu) {
+                first_error = frame_index;
+            }
+            frame_index++;
+            offset += padded;
+            continue;
+        }
+
         mcp2518fd_frame_t frame = {
             .id = header.raw_id & 0x1FFFFFFF,
             .dlc = header.len,
@@ -618,6 +693,78 @@ static void send_cfg_info(uint16_t seq)
     send_packet(MSG_CFG_INFO, seq, payload, sizeof(payload));
 }
 
+static bool tlv_add(uint8_t *buffer, uint16_t *used, uint8_t type,
+                    const void *value, uint8_t length)
+{
+    if ((uint32_t)*used + 2u + length > BSTP_MAX_PAYLOAD) {
+        return false;
+    }
+    buffer[(*used)++] = type;
+    buffer[(*used)++] = length;
+    if (length != 0 && value != NULL) {
+        memcpy(&buffer[*used], value, length);
+    }
+    *used = (uint16_t)(*used + length);
+    return true;
+}
+
+static void send_device_info(uint16_t seq)
+{
+    uint8_t payload[BSTP_MAX_PAYLOAD];
+    uint16_t used = 4;
+    payload[0] = 1;                                  /* TLV version */
+    payload[1] = (uint8_t)ENDPOINT_COUNT;
+    payload[2] = 0;
+    payload[3] = 0;
+
+    static const char model[] = "BusSpy CAN-FD";
+    static const char hw_version[] = "BSP-HW-0.1.0";
+    static const char hw_profile[] =
+        "ESP32-S3 + MCP2518FD (single CAN-FD)";
+    (void)tlv_add(payload, &used, DEVT_MODEL, model,
+                  (uint8_t)(sizeof(model) - 1));
+    (void)tlv_add(payload, &used, DEVT_HW_VERSION, hw_version,
+                  (uint8_t)(sizeof(hw_version) - 1));
+    (void)tlv_add(payload, &used, DEVT_HW_PROFILE, hw_profile,
+                  (uint8_t)(sizeof(hw_profile) - 1));
+    const esp_app_desc_t *desc = esp_app_get_description();
+    (void)tlv_add(payload, &used, DEVT_FIRMWARE, desc->version,
+                  (uint8_t)strlen(desc->version));
+
+    uint8_t mac[6] = {0};
+    char serial[13] = {0};
+    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK) {
+        snprintf(serial, sizeof(serial), "%02X%02X%02X%02X%02X%02X",
+                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+        (void)tlv_add(payload, &used, DEVT_SERIAL, serial,
+                      (uint8_t)strlen(serial));
+    }
+
+    for (size_t i = 0; i < ENDPOINT_COUNT; i++) {
+        const bstp_endpoint_desc_t *endpoint = &s_endpoints[i];
+        uint8_t descriptor[16 + 64] = {0};
+        descriptor[0] = endpoint->id;
+        descriptor[1] = endpoint->bus_type;
+        descriptor[2] = endpoint->present ? 1 : 0;
+        descriptor[3] = endpoint->mode_bits;
+        put_u32(descriptor + 4, endpoint->max_arb_kbps);
+        put_u32(descriptor + 8, endpoint->max_data_kbps);
+        descriptor[12] = (uint8_t)(endpoint->feature_bits & 0xFF);
+        descriptor[13] = (uint8_t)(endpoint->feature_bits >> 8);
+        uint8_t label_len = (uint8_t)strlen(endpoint->label);
+        if (label_len > sizeof(descriptor) - 16) {
+            label_len = (uint8_t)(sizeof(descriptor) - 16);
+        }
+        descriptor[14] = label_len;
+        memcpy(descriptor + 16, endpoint->label, label_len);
+        if (!tlv_add(payload, &used, DEVT_ENDPOINT, descriptor,
+                     (uint8_t)(16 + label_len))) {
+            break;
+        }
+    }
+    send_packet(MSG_DEVICE_INFO, seq, payload, used);
+}
+
 static void handle_cfg_set(const uint8_t *payload, uint16_t length,
                            uint16_t seq)
 {
@@ -640,6 +787,7 @@ static void handle_cfg_set(const uint8_t *payload, uint16_t length,
     }
 
     if (cfg.tdc_mode > MCP_TDC_MANUAL ||
+        cfg.channel != 0 ||
         (ext.timing_mode == 0 && cfg.sample_point == 0) ||
         ext.ctrl_type > MCP_CTRL_NON_ISO_FD ||
         ext.ctrl_mode > MCP_MODE_INTERNAL_LOOPBACK ||
@@ -683,8 +831,15 @@ static void handle_cfg_set(const uint8_t *payload, uint16_t length,
     send_cfg_ack(seq, err == ESP_OK ? 0 : 2, &cfg, -1);
 }
 
-static void handle_cfg_get(uint16_t seq)
+static void handle_cfg_get(const uint8_t *payload, uint16_t length,
+                           uint16_t seq)
 {
+    const uint8_t channel = length >= 1 ? payload[0] : 0;
+    if (channel != 0) {
+        uint8_t empty[32] = {0};
+        send_packet(MSG_CFG_INFO, seq, empty, sizeof(empty));
+        return;
+    }
     send_cfg_info(seq);
 }
 
@@ -831,6 +986,10 @@ static void handle_filter_set(const uint8_t *payload, uint16_t length)
     const uint8_t action = payload[0];
     const uint8_t target = payload[1];
     const uint8_t count = payload[2];
+    const uint8_t channel = payload[3];
+    if (channel != 0) {
+        return;
+    }
     if (target != 0) {
         /* Software filtering is performed by the host before dispatch. */
         return;
@@ -920,6 +1079,10 @@ static void handle_cyc_set(const uint8_t *payload, uint16_t length)
         }
         const uint16_t record_len = (uint16_t)(12 + sizeof(header) +
                                   ((header.len + 3u) & ~3u));
+        if (header.chn != 0) {
+            offset = (uint16_t)(offset + record_len);
+            continue;
+        }
 
         if (s_cyc_lock != NULL) {
             xSemaphoreTake(s_cyc_lock, portMAX_DELAY);
@@ -1275,7 +1438,8 @@ static void handle_packet(uint8_t msg_type, uint16_t seq, uint8_t flags,
     switch (msg_type) {
     case MSG_HELLO: {
         uint8_t info[4 + sizeof(((esp_app_desc_t *)0)->version)] = {
-            1, HELLO_FLAG_RX_SEQ | HELLO_FLAG_TX_ECHO, 0, 0};
+            1, HELLO_FLAG_RX_SEQ | HELLO_FLAG_TX_ECHO |
+                   HELLO_FLAG_DEVICE_INFO, 0, 0};
         const esp_app_desc_t *desc = esp_app_get_description();
         memcpy(info + 4, desc->version, sizeof(desc->version));
         send_packet(MSG_HELLO_ACK, seq, info, sizeof(info));
@@ -1298,7 +1462,10 @@ static void handle_packet(uint8_t msg_type, uint16_t seq, uint8_t flags,
         handle_cfg_set(payload, length, seq);
         break;
     case MSG_CFG_GET:
-        handle_cfg_get(seq);
+        handle_cfg_get(payload, length, seq);
+        break;
+    case MSG_GET_DEVICE_INFO:
+        send_device_info(seq);
         break;
     case MSG_CFG_CALIBRATE:
         handle_calibrate(payload, length, seq);
@@ -1335,6 +1502,19 @@ static void handle_packet(uint8_t msg_type, uint16_t seq, uint8_t flags,
     }
 }
 
+static void text_write(const char *text, int length)
+{
+    if (text == NULL || length <= 0) {
+        return;
+    }
+    (void)uart_write_bytes(BSTP_UART, text, (size_t)length);
+    /* Mirror the human-readable console to the native USB CDC so a board
+     * connected only through USB OTG can still be inspected manually. */
+    if (usb_link_connected()) {
+        (void)usb_link_write((const uint8_t *)text, (size_t)length);
+    }
+}
+
 static void text_command(const char *line)
 {
     char reply[640];
@@ -1342,12 +1522,48 @@ static void text_command(const char *line)
     if (strcmp(line, "help") == 0) {
         length = snprintf(reply, sizeof(reply),
             "BusSpy serial console\r\n"
-            "  help  - this help\r\n"
-            "  stat  - device status\r\n"
-            "  reset - reboot the ESP32\r\n"
-            "BSTP binary protocol is active on this UART.\r\n"
+            "  help     - this help\r\n"
+            "  stat     - device status\r\n"
+            "  devinfo  - model/hardware profile/endpoints\r\n"
+            "  reset    - reboot the ESP32\r\n"
+            "BSTP binary protocol is active on this UART/USB.\r\n"
             "TDC is configured by the host (Off/Auto/Manual);\r\n"
             "TDC = Transmitter Delay Compensation.\r\n");
+    } else if (strcmp(line, "devinfo") == 0) {
+        uint8_t mac[6] = {0};
+        char serial[13] = {0};
+        if (esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK) {
+            snprintf(serial, sizeof(serial), "%02X%02X%02X%02X%02X%02X",
+                     mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+        }
+        int used = snprintf(reply, sizeof(reply),
+            "BusSpy %s\r\n"
+            "model=BusSpy CAN-FD\r\n"
+            "hardware=BSP-HW-0.1.0\r\n"
+            "profile=ESP32-S3 + MCP2518FD (single CAN-FD)\r\n"
+            "serial=%s\r\n"
+            "endpoints=%u (only present ones are routable)\r\n",
+            esp_app_get_description()->version, serial,
+            (unsigned)ENDPOINT_COUNT);
+        for (size_t i = 0; i < ENDPOINT_COUNT && used > 0 &&
+               used < (int)sizeof(reply); i++) {
+            const int n = snprintf(reply + used,
+                sizeof(reply) - (size_t)used,
+                "  ep%u %-11s bus=%s present=%u max=%luk/%luk\r\n",
+                (unsigned)s_endpoints[i].id, s_endpoints[i].label,
+                s_endpoints[i].bus_type == EP_BUS_ETH ? "ETH" : "CAN",
+                s_endpoints[i].present ? 1u : 0u,
+                (unsigned long)s_endpoints[i].max_arb_kbps,
+                (unsigned long)s_endpoints[i].max_data_kbps);
+            if (n > 0) {
+                used += n;
+            }
+            if (used >= (int)sizeof(reply)) {
+                used = (int)sizeof(reply) - 1;
+                break;
+            }
+        }
+        length = used;
     } else if (strcmp(line, "stat") == 0) {
         uint32_t rx = 0, tx = 0, fail = 0;
         bstp_link_get_counters(&rx, &tx, &fail);
@@ -1389,7 +1605,7 @@ static void text_command(const char *line)
             (long)sync.drift_ppm, (unsigned long)clock_ref_hz());
     } else if (strcmp(line, "reset") == 0) {
         length = snprintf(reply, sizeof(reply), "resetting...\r\n");
-        (void)uart_write_bytes(BSTP_UART, reply, (size_t)length);
+        text_write(reply, length);
         vTaskDelay(pdMS_TO_TICKS(50));
         esp_restart();
         return;
@@ -1399,7 +1615,7 @@ static void text_command(const char *line)
     }
     if (length > 0) {
         if (length > (int)sizeof(reply)) length = (int)sizeof(reply);
-        (void)uart_write_bytes(BSTP_UART, reply, (size_t)length);
+        text_write(reply, length);
     }
 }
 

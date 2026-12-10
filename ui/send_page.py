@@ -113,6 +113,7 @@ class SendPage(tb.Frame):
         self._current_message = None
         self._manual_e2e_configs = {}
         self._filter_job = None
+        self.capabilities = None
         self.msg_filter_var = tk.StringVar()
         self.chn_filter_var = tk.StringVar(value="ALL")
         self.state_filter_var = tk.StringVar(value="ALL")
@@ -271,11 +272,11 @@ class SendPage(tb.Frame):
 
     # ---------- 编辑区 ----------
 
-    def _chn_value(self) -> int:
+    def _chn_value(self) -> Optional[int]:
         for key, name in CHN_NAMES.items():
             if name == self.chn_var.get():
-                return key
-        return Chn.CANFD
+                return key if self._endpoint_ok(key) else None
+        return None
 
     def _parse_data(self) -> Optional[bytes]:
         text = self.data_var.get().replace(",", " ").strip()
@@ -305,8 +306,19 @@ class SendPage(tb.Frame):
         except ValueError:
             messagebox.showerror("ID 格式错误", "ID 应为十六进制，如 123 或 1A0")
             return None
+        limit = 0x1FFFFFFF if self.ext_var.get() else 0x7FF
+        if not 0 <= can_id <= limit:
+            messagebox.showerror("ID 越界",
+                                 f"{'扩展' if self.ext_var.get() else '标准'} "
+                                 f"帧 ID 最大 0x{limit:X}")
+            return None
+        chn = self._chn_value()
+        if chn is None:
+            messagebox.showwarning("通道未装配",
+                                   "当前选择的物理端点未装配或不可发送。")
+            return None
         return Frame(
-            can_id=can_id, data=data, chn=self._chn_value(),
+            can_id=can_id, data=data, chn=chn,
             fd=self.fd_var.get(), brs=self.brs_var.get() and self.fd_var.get(),
             ide=self.ext_var.get(), tx=True)
 
@@ -366,9 +378,36 @@ class SendPage(tb.Frame):
         self._update_e2e_label()
 
     def _bind_physical_channel(self):
-        # ARXML names a logical cluster; the prototype has one physical CAN-FD
-        # port, so logical selection always maps onto CAN-FD 1.
-        self.chn_var.set(CHN_NAMES[Chn.CANFD_1])
+        # ARXML names a logical cluster; map it onto the first negotiated
+        # present CAN endpoint instead of assuming CAN-FD 1.
+        self.chn_var.set(CHN_NAMES.get(self._first_can_endpoint(),
+                                       CHN_NAMES[Chn.CANFD_1]))
+
+    def apply_capabilities(self, capabilities) -> None:
+        """Gate the physical channel list to present endpoints."""
+        self.capabilities = capabilities
+        if capabilities is None:
+            self.chn_box.configure(values=list(CHN_NAMES.values()))
+            return
+        labels = [CHN_NAMES[chn] for chn in capabilities.available_channels
+                  if chn in CHN_NAMES and capabilities.can_tx(chn)]
+        if not labels:
+            labels = []
+        self.chn_box.configure(values=labels)
+        if self.chn_var.get() not in labels:
+            self.chn_var.set(labels[0] if labels else "")
+
+    def _first_can_endpoint(self) -> int:
+        caps = getattr(self, "capabilities", None)
+        if caps is not None:
+            for chn in caps.available_channels:
+                if caps.can_tx(chn):
+                    return chn
+        return Chn.CANFD_1
+
+    def _endpoint_ok(self, chn: int) -> bool:
+        caps = getattr(self, "capabilities", None)
+        return caps is None or caps.can_tx(chn)
 
     def _pick_for_signal(self):
         messages = self.owner.databases.all_messages(tx_only=True)
@@ -593,8 +632,12 @@ class SendPage(tb.Frame):
             return
         plain = []
         identity_errors = []
+        blocked = []
         for iid in self._selected():
             entry = self.entries[iid]
+            if not self._endpoint_ok(entry.frame.chn):
+                blocked.append(entry.name)
+                continue
             config = self._e2e_config_for_entry(entry)
             if config is _E2E_IDENTITY_ERROR:
                 identity_errors.append(entry.name)
@@ -613,6 +656,11 @@ class SendPage(tb.Frame):
                 "发送项数据库身份错误",
                 "以下发送项的数据库定义不唯一或已不存在，未发送：\n" +
                 "\n".join(identity_errors))
+        if blocked:
+            messagebox.showwarning(
+                "端点未装配",
+                "以下发送项的物理端点未装配或不可发送：\n" +
+                "\n".join(blocked))
 
     def _start_selected(self):
         if not self.owner.require_device():
@@ -623,6 +671,10 @@ class SendPage(tb.Frame):
     def _start(self, iid):
         entry = self.entries[iid]
         if entry.running or entry.period_ms <= 0:
+            return
+        if not self._endpoint_ok(entry.frame.chn):
+            messagebox.showwarning(
+                "端点未装配", f"{entry.name} 的物理端点未装配或不可发送。")
             return
         config = self._e2e_config_for_entry(entry)
         if config is _E2E_IDENTITY_ERROR:
@@ -701,6 +753,7 @@ class SendPage(tb.Frame):
 
     def on_disconnect(self):
         """断开时固件侧的槽位已失效，本地状态要跟着复位。"""
+        self.apply_capabilities(None)
         for iid, entry in self.entries.items():
             if entry.host_stop is not None:
                 entry.host_stop.set()

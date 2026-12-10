@@ -18,7 +18,7 @@ docs/DESIGN.md 第 2.3 节。
 """
 import struct
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 MAGIC = 0x50545342          # "BSTP" 小端
 VERSION = 1
@@ -49,6 +49,7 @@ class MsgType:
     HELLO = 0x01
     CFG_SET = 0x02
     CFG_GET = 0x03
+    GET_DEVICE_INFO = 0x04
     TX_FRAME = 0x10
     CYC_SET = 0x11
     FILTER_SET = 0x12
@@ -58,6 +59,7 @@ class MsgType:
     HELLO_ACK = 0x81
     CFG_ACK = 0x82
     CFG_INFO = 0x84
+    DEVICE_INFO = 0x85
     CTRL_ACK = 0x83
     RX_FRAME = 0x90
     STAT = 0x91
@@ -69,6 +71,54 @@ class HelloFlags:
     # HELLO_ACK payload[1] bit 0: RX_FRAME.seq is a real packet counter.
     RX_SEQ = 0x01
     TX_ECHO = 0x02
+    DEVICE_INFO = 0x04
+
+
+class EndpointBus:
+    CAN = 0
+    ETHERNET = 1
+
+    NAMES = ("CAN", "Ethernet")
+
+    @classmethod
+    def name(cls, value: int) -> str:
+        return cls.NAMES[value] if 0 <= value < len(cls.NAMES) else f"?{value}"
+
+
+class EndpointMode:
+    CLASSIC = 1 << 0
+    FD = 1 << 1
+    ISO = 1 << 2
+    NON_ISO = 1 << 3
+    BRS = 1 << 4
+    LISTEN_ONLY = 1 << 5
+    LOOPBACK = 1 << 6
+
+    NAMES = ("Classic", "FD", "ISO", "non-ISO", "BRS", "Listen", "Loopback")
+
+    @classmethod
+    def describe(cls, bits: int) -> str:
+        return ", ".join(name for bit, name in zip(
+            (1 << i for i in range(len(cls.NAMES))), cls.NAMES)
+            if bits & bit) or "-"
+
+
+class EndpointFeature:
+    HW_FILTER = 1 << 0
+    TIMESTAMP = 1 << 1
+    TX_ACK = 1 << 2
+    E2E_PRETX = 1 << 3
+    CYC_PAUSE = 1 << 4
+    NO_COMPENSATION = 1 << 5
+
+    NAMES = ("filter", "timestamp", "tx-ack", "e2e-pretx",
+             "cyc-pause", "no-comp")
+
+    @classmethod
+    def describe(cls, bits: int) -> str:
+        return ", ".join(name for bit, name in zip(
+            (1 << i for i in range(len(cls.NAMES))), cls.NAMES)
+            if bits & bit) or "-"
 
 
 class Capability:
@@ -200,6 +250,14 @@ ID_IDE = 1 << 31
 
 class BstpError(ValueError):
     """BSTP 解析失败。调用方应丢弃该 UDP 包并计数，不要尝试部分解析。"""
+
+
+class PacketVersionError(BstpError):
+    """Header magic matched but the BSTP major version is unsupported."""
+
+    def __init__(self, version: int):
+        self.version = version
+        super().__init__(f"unsupported BSTP version {version}")
 
 
 def len_to_dlc(length: int) -> int:
@@ -569,6 +627,140 @@ class CfgInfo:
         return cls(*struct.unpack_from(CFG_INFO_FMT, payload, 0))
 
 
+DEVICE_INFO_HDR_FMT = "<BBH"
+ENDPOINT_FMT = "<BBBBIIHBB"
+TLV_FMT = "<BB"
+
+
+@dataclass
+class EndpointInfo:
+    """One physical BSTP endpoint from DEVICE_INFO.
+
+    ``present`` is the hardware truth; a reserved ID with ``present=False``
+    must never be routed to, regardless of its advertised capabilities.
+    """
+    endpoint_id: int = 0
+    bus_type: int = EndpointBus.CAN
+    present: bool = False
+    mode_bits: int = 0
+    max_arb_kbps: int = 0
+    max_data_kbps: int = 0
+    feature_bits: int = 0
+    label: str = ""
+
+    @property
+    def bus_name(self) -> str:
+        return EndpointBus.name(self.bus_type)
+
+    @property
+    def mode_text(self) -> str:
+        return EndpointMode.describe(self.mode_bits)
+
+    @property
+    def feature_text(self) -> str:
+        return EndpointFeature.describe(self.feature_bits)
+
+    def supports_mode(self, bit: int) -> bool:
+        return bool(self.mode_bits & bit)
+
+
+@dataclass
+class DeviceInfo:
+    tlv_version: int = 1
+    model: str = ""
+    hw_version: str = ""
+    hw_profile: str = ""
+    serial: str = ""
+    firmware: str = ""
+    endpoints: Dict[int, EndpointInfo] = field(default_factory=dict)
+
+    @property
+    def present_endpoints(self) -> List[EndpointInfo]:
+        return [self.endpoints[key] for key in sorted(self.endpoints)
+                if self.endpoints[key].present]
+
+    def endpoint(self, endpoint_id: int) -> Optional[EndpointInfo]:
+        return self.endpoints.get(endpoint_id)
+
+    def encode(self) -> bytes:
+        items: List[bytes] = []
+        for tag, text in ((1, self.model), (2, self.hw_version),
+                          (3, self.hw_profile), (4, self.serial),
+                          (6, self.firmware)):
+            if not text:
+                continue
+            blob = text.encode("utf-8")
+            if len(blob) > 255:
+                raise BstpError(f"DEVICE_INFO string too long: {tag}")
+            items.append(struct.pack(TLV_FMT, tag, len(blob)) + blob)
+        for endpoint_id in sorted(self.endpoints):
+            info = self.endpoints[endpoint_id]
+            label = info.label.encode("utf-8")[:255]
+            header = struct.pack(
+                ENDPOINT_FMT, info.endpoint_id & 0xFF, info.bus_type & 0xFF,
+                1 if info.present else 0, info.mode_bits & 0xFF,
+                info.max_arb_kbps & 0xFFFFFFFF,
+                info.max_data_kbps & 0xFFFFFFFF,
+                info.feature_bits & 0xFFFF, len(label), 0)
+            value = header + label
+            items.append(struct.pack(TLV_FMT, 5, len(value)) + value)
+        body = b"".join(items)
+        return struct.pack(DEVICE_INFO_HDR_FMT, self.tlv_version & 0xFF,
+                           len(self.endpoints), 0) + body
+
+    @classmethod
+    def decode(cls, payload: bytes) -> "DeviceInfo":
+        if len(payload) < 4:
+            raise BstpError("DEVICE_INFO payload truncated")
+        version, count, _reserved = struct.unpack_from(
+            DEVICE_INFO_HDR_FMT, payload, 0)
+        if version < 1:
+            raise BstpError(f"unsupported DEVICE_INFO version {version}")
+        info = cls(tlv_version=version)
+        offset = 4
+        while offset < len(payload):
+            if len(payload) - offset < 2:
+                raise BstpError("DEVICE_INFO TLV truncated")
+            tag, length = struct.unpack_from(TLV_FMT, payload, offset)
+            offset += 2
+            if len(payload) - offset < length:
+                raise BstpError("DEVICE_INFO TLV value truncated")
+            value = payload[offset:offset + length]
+            offset += length
+            if tag == 5:
+                if length < 16:
+                    raise BstpError("endpoint descriptor truncated")
+                (endpoint_id, bus_type, present, mode_bits, arb, data,
+                 features, label_len, _reserved) = struct.unpack_from(
+                     ENDPOINT_FMT, value, 0)
+                if 16 + label_len > length:
+                    raise BstpError("endpoint label truncated")
+                if endpoint_id in info.endpoints:
+                    raise BstpError(f"duplicate endpoint {endpoint_id}")
+                label = value[16:16 + label_len].decode("utf-8", "replace")
+                info.endpoints[endpoint_id] = EndpointInfo(
+                    endpoint_id=endpoint_id, bus_type=bus_type,
+                    present=bool(present), mode_bits=mode_bits,
+                    max_arb_kbps=arb, max_data_kbps=data,
+                    feature_bits=features, label=label)
+            elif tag == 1:
+                info.model = value.decode("utf-8", "replace")
+            elif tag == 2:
+                info.hw_version = value.decode("utf-8", "replace")
+            elif tag == 3:
+                info.hw_profile = value.decode("utf-8", "replace")
+            elif tag == 4:
+                info.serial = value.decode("utf-8", "replace")
+            elif tag == 6:
+                info.firmware = value.decode("utf-8", "replace")
+            # Unknown TLV types are ignored for forward compatibility.
+        if len(info.endpoints) != count:
+            raise BstpError(
+                f"DEVICE_INFO endpoint count mismatch: {len(info.endpoints)}"
+                f" != {count}")
+        return info
+
+
 @dataclass
 class TxAck:
     """Per-packet transmit result (TX_FRAME with HDR_FLAG_ACK_REQ)."""
@@ -645,7 +837,7 @@ class Packet:
         if magic != MAGIC:
             raise BstpError(f"bad magic {magic:#010x}")
         if ver != VERSION:
-            raise BstpError(f"unsupported BSTP version {ver}")
+            raise PacketVersionError(ver)
         if len(raw) - HDR_SIZE < plen:
             raise BstpError("payload truncated")
         if len(raw) != HDR_SIZE + plen:
@@ -698,14 +890,14 @@ def filter_packet(can_id: int, chn: int, action: int, seq: int = 0) -> Packet:
     entry = FilterEntry(can_id=can_id, mask=0x1FFFFFFF if can_id else 0)
     return filters_packet([entry] if action == FilterAction.ADD else [],
                           FilterAction.CLEAR if action == 2 else action,
-                          FilterTarget.HARDWARE, seq)
+                          FilterTarget.HARDWARE, seq, channel=chn)
 
 
 def filters_packet(entries: List[FilterEntry], action: int,
                    target: int = FilterTarget.HARDWARE,
-                   seq: int = 0) -> Packet:
+                   seq: int = 0, channel: int = 0) -> Packet:
     payload = struct.pack("<BBBB", action & 0xFF, target & 0xFF,
-                          len(entries) & 0xFF, 0)
+                          len(entries) & 0xFF, channel & 0xFF)
     for entry in entries:
         flags = (0x01 if entry.extended else 0) | \
                 (0x02 if entry.rtr else 0) | (0x04 if entry.fd else 0)
@@ -723,6 +915,10 @@ def e2e_packet(entries: List[E2EEntry], seq: int = 0) -> Packet:
 
 def cfg_get_packet(channel: int = 0, seq: int = 0) -> Packet:
     return Packet(MsgType.CFG_GET, seq, payload=struct.pack("<B3x", channel))
+
+
+def device_info_packet(seq: int = 0) -> Packet:
+    return Packet(MsgType.GET_DEVICE_INFO, seq)
 
 
 def tx_ack_packet(seq: int = 0) -> Packet:

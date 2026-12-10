@@ -14,6 +14,7 @@ ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / 
 - 上位机：[`docs/HOST_CODE_GUIDE_CN.md`](docs/HOST_CODE_GUIDE_CN.md)
 - 测试报告：[`docs/TEST_REPORT.md`](docs/TEST_REPORT.md)
 - 0.3.1 完整测试计划：[`docs/TEST_PLAN_0.3.1.md`](docs/TEST_PLAN_0.3.1.md)
+- 0.3.1 验收报告（进行中）：[`docs/TEST_REPORT_0.3.1.md`](docs/TEST_REPORT_0.3.1.md)
 - 2026-12-03 信号/E2E UI 测试：[`docs/TEST_REPORT_2026-12-03.md`](docs/TEST_REPORT_2026-12-03.md)
 - MCP 时钟参考接线：[`docs/CLOCK_SYNC_WIRING.md`](docs/CLOCK_SYNC_WIRING.md)
 - 双路 CAN-FD 时钟同步设计：[`docs/CLOCK_SYNC_DUAL_CAN.md`](docs/CLOCK_SYNC_DUAL_CAN.md)
@@ -29,7 +30,7 @@ ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / 
 | BSTP 协议 / 传输层 / 数据库 | ✅ 已实现；以目标 commit 的回归结果为准 |
 | 模拟设备 | ✅ 可用，**无硬件也能完整演示** |
 | 信号收发 / E2E | ✅ 发送页支持按 DBC/ARXML 报文编辑信号、编码为原始帧；E2E 从 ARXML `END-TO-END-PROTECTION-SET` 自动解析，旧式 G 与标准 Profile 1/2/4/5/6/7/11/22 的 TX Protect/RX Check 已接入，含 `Fault=crc/counter` 注入、counter 连续性检查与参考向量；固件周期槽支持 P01/P11 pre-TX。详见 [`docs/E2E_PROFILES.md`](docs/E2E_PROFILES.md) |
-| ESP32 固件 | 🧪 `firmware/VERSION` 当前为 0.3.0；报告记录单路 MCP2518FD、BSTP over UART0/原生 USB CDC、配置、周期调度和 E2E 能力。下一候选发布为 0.3.1，验收计划见 [`docs/TEST_PLAN_0.3.1.md`](docs/TEST_PLAN_0.3.1.md) |
+| ESP32 固件 | 🧪 `firmware/VERSION` 当前为 0.3.1；新增 `GET_DEVICE_INFO`/`DEVICE_INFO` 硬件 profile 与端点清单、主机能力协商/legacy 兼容和端点 gating。验收计划见 [`docs/TEST_PLAN_0.3.1.md`](docs/TEST_PLAN_0.3.1.md) |
 | 多路 CAN / W5500 | ⏳ 端点 ID 与接口预留不等于控制器已接入；多路控制器、并发负载和 W5500 固件仍未完成 |
 | ASC/BLF 录制 | ⏳ 目前只有有限 Trace 缓冲导出 CSV；实时 ASC 尚未实现，BLF 读写范围未决定 |
 | 构建/烧录环境 | Linux 工作站见 [`docs/LINUX_WORKSTATION.md`](docs/LINUX_WORKSTATION.md)；macOS 使用 [`docs/MACOS_BUILD_FLASH.md`](docs/MACOS_BUILD_FLASH.md)，支持 ESP-IDF v6.1.1 |
@@ -69,7 +70,10 @@ ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / 
 在可导入 `BusSpyTool` 包的目录下：
 
 ```bash
-pip install ttkbootstrap cantools pyserial
+# pip install ttkbootstrap cantools pyserial
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 
 python -m BusSpyTool.tools.selftest          # core 自测
 python -m BusSpyTool.tools.uitest --seconds 8 # UI 冒烟，自动连模拟设备

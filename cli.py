@@ -113,6 +113,11 @@ def cmd_send(args) -> int:
                   chn=CHN_ALIASES.get(args.chn, Chn.CANFD),
                   fd=args.fd, brs=args.fd and not args.no_brs,
                   ide=args.ext, tx=True)
+    if not device.capabilities.can_tx(frame.chn):
+        device.disconnect()
+        print(f"endpoint {frame.chn} 未装配或不可发送（能力清单："
+              f"{device.capabilities.available_channels}）", file=sys.stderr)
+        return 1
     ok = device.send_frame(frame, sync=args.sync,
                            timeout=max(1.0, args.timeout))
     device.disconnect()
@@ -130,6 +135,11 @@ def cmd_cyc(args) -> int:
                   chn=CHN_ALIASES.get(args.chn, Chn.CANFD),
                   fd=args.fd, brs=args.fd and not args.no_brs,
                   ide=args.ext, tx=True)
+    if not device.capabilities.can_tx(frame.chn):
+        device.disconnect()
+        print(f"endpoint {frame.chn} 未装配或不可发送（能力清单："
+              f"{device.capabilities.available_channels}）", file=sys.stderr)
+        return 1
     slot = device.add_cyc(frame, int(args.period * 1000))
     print(f"周期槽 {slot} 已下发，周期 {args.period} ms（固件本地调度）")
     try:
@@ -148,6 +158,34 @@ def cmd_cyc(args) -> int:
     return 0
 
 
+def cmd_devinfo(args) -> int:
+    device = _build_device(args)
+    if device is None:
+        return 1
+    if not device.connect():
+        return 1
+    try:
+        caps = device.capabilities
+        info = device.device_info or caps.info
+        print(f"固件版本    {info.firmware or device.firmware_version or '-'}")
+        print(f"能力来源    {caps.source}（{caps.source_text}）")
+        if info:
+            print(f"型号        {info.model or '-'}")
+            print(f"硬件版本    {info.hw_version or '-'}")
+            print(f"硬件 profile {info.hw_profile or '-'}")
+            print(f"序列号      {info.serial or '-'}")
+            for endpoint in info.present_endpoints:
+                print(f"  端点 {endpoint.endpoint_id}  {endpoint.label}  "
+                      f"{endpoint.bus_name}  {endpoint.mode_text}  "
+                      f"{endpoint.max_arb_kbps}k/{endpoint.max_data_kbps}k  "
+                      f"[{endpoint.feature_text}]")
+        else:
+            print("设备未返回 DEVICE_INFO")
+        return 0
+    finally:
+        device.disconnect()
+
+
 def cmd_cfg(args) -> int:
     from BusSpyTool.core import bstp
     device = _build_device(args)
@@ -156,8 +194,12 @@ def cmd_cfg(args) -> int:
     if not device.connect():
         return 1
     try:
+        if not device.capabilities.can_configure(args.channel):
+            print(f"endpoint {args.channel} 未装配或不可配置（能力清单："
+                  f"{device.capabilities.available_channels}）", file=sys.stderr)
+            return 1
         if args.get:
-            info = device.get_config(timeout=2.0)
+            info = device.get_config(args.channel, timeout=2.0)
             if info is None:
                 print("设备未返回 CFG_INFO")
                 return 1
@@ -172,6 +214,7 @@ def cmd_cfg(args) -> int:
                   f"stats={bool(info.opt_flags & 2)}")
             return 0
         config = bstp.CanFdConfig(
+            channel=args.channel,
             arb_kbps=args.arb, data_kbps=args.data,
             sample_point=args.sample,
             tdc_mode=[bstp.TdcMode.OFF, bstp.TdcMode.AUTO,
@@ -212,12 +255,14 @@ def cmd_filter(args) -> int:
         target = (bstp.FilterTarget.SOFTWARE if args.software
                   else bstp.FilterTarget.HARDWARE)
         if args.clear:
-            ok = device.set_filters([], target, bstp.FilterAction.CLEAR)
+            ok = device.set_filters([], target, bstp.FilterAction.CLEAR,
+                                    channel=args.channel)
         else:
             entry = bstp.FilterEntry(can_id=int(args.id, 16),
                                      mask=int(args.mask, 16),
                                      extended=args.ext)
-            ok = device.set_filters([entry], target, bstp.FilterAction.ADD)
+            ok = device.set_filters([entry], target, bstp.FilterAction.ADD,
+                                    channel=args.channel)
         print("过滤表已下发" if ok else "过滤表下发失败")
         return 0 if ok else 1
     finally:
@@ -316,6 +361,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     cfg = subs.add_parser("cfg", parents=[common], help="CAN-FD 控制器配置/读回")
     cfg.add_argument("--get", action="store_true", help="只读回 CFG_INFO")
+    cfg.add_argument("--channel", type=int, default=0, help="物理端点 ID")
     cfg.add_argument("--arb", type=int, default=500, help="仲裁 kbit/s")
     cfg.add_argument("--data", type=int, default=2000, help="数据 kbit/s")
     cfg.add_argument("--sample", type=int, default=80, help="采样点 %%")
@@ -339,9 +385,14 @@ def build_parser() -> argparse.ArgumentParser:
     filt.add_argument("--id", default="0", help="CAN ID（十六进制）")
     filt.add_argument("--mask", default="1FFFFFFF", help="掩码（十六进制）")
     filt.add_argument("--ext", action="store_true", help="扩展帧")
+    filt.add_argument("--channel", type=int, default=0, help="物理端点 ID")
     filt.add_argument("--software", action="store_true", help="上位机软件过滤")
     filt.add_argument("--clear", action="store_true", help="清空过滤表")
     filt.set_defaults(func=cmd_filter)
+
+    devinfo = subs.add_parser("devinfo", parents=[common],
+                              help="读取设备型号/硬件 profile/端点清单")
+    devinfo.set_defaults(func=cmd_devinfo)
 
     wait = subs.add_parser("wait", parents=[common], help="等待指定报文")
     wait.add_argument("--id", default="", help="CAN ID（十六进制），空为任意帧")

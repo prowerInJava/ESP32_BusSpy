@@ -20,7 +20,7 @@ from typing import Callable, Dict, List, Optional
 
 from BusSpyTool.core import bstp
 from BusSpyTool.core.bstp import Chn, Frame, Stat
-from BusSpyTool.core.device import Counters
+from BusSpyTool.core.device import Counters, DeviceCapabilities
 from BusSpyTool.utils.logger import logger
 
 # (can_id, 字节数, 周期 ms, 是否 FD)
@@ -41,13 +41,23 @@ class MockDevice:
     看起来与真设备一致（真设备的 ts_us 来自 MCP2518FD 的 TBC）。
     """
 
-    def __init__(self, host: str = "mock", port: int = 0, frame_rate: int = 400):
+    def __init__(self, host: str = "mock", port: int = 0, frame_rate: int = 400,
+                 capability_mode: str = "device"):
         self.host = host
         self.port = port
         self.frame_rate = frame_rate
+        self.capability_mode = capability_mode
         self.connected = False
         self.counters = Counters()
         self.stat = Stat(link_up=False, wifi_up=True)
+        self.firmware_version = "0.3.1-mock"
+        self.device_info = self._make_device_info()
+        if capability_mode == "legacy":
+            self.capabilities = DeviceCapabilities(
+                source="legacy", confirmed=False, info=self.device_info)
+        else:
+            self.capabilities = DeviceCapabilities(
+                source="device", confirmed=True, info=self.device_info)
 
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -61,6 +71,47 @@ class MockDevice:
         # (can_id, 字节数, 是否FD, 是否扩展帧)
         self._traffic = [(i, n, fd, i > 0x7FF)
                          for i, n, _c, fd in _DEFAULT_TRAFFIC]
+
+    @staticmethod
+    def _make_device_info() -> bstp.DeviceInfo:
+        modes = (bstp.EndpointMode.CLASSIC | bstp.EndpointMode.FD |
+                 bstp.EndpointMode.ISO | bstp.EndpointMode.NON_ISO |
+                 bstp.EndpointMode.BRS | bstp.EndpointMode.LISTEN_ONLY |
+                 bstp.EndpointMode.LOOPBACK)
+        features = 0x3F
+        endpoints = {
+            Chn.CANFD_1: bstp.EndpointInfo(
+                Chn.CANFD_1, bstp.EndpointBus.CAN, True, modes,
+                1000, 8000, features, "CAN-FD 1"),
+            Chn.CAN_CLASSIC_1: bstp.EndpointInfo(
+                Chn.CAN_CLASSIC_1, bstp.EndpointBus.CAN, False,
+                bstp.EndpointMode.CLASSIC, 1000, 0, 0, "CAN 2.0B 1"),
+            Chn.ETH: bstp.EndpointInfo(
+                Chn.ETH, bstp.EndpointBus.ETHERNET, False, 0, 0, 0, 0,
+                "Ethernet"),
+            Chn.CANFD_2: bstp.EndpointInfo(
+                Chn.CANFD_2, bstp.EndpointBus.CAN, False, modes,
+                1000, 8000, 0, "CAN-FD 2"),
+            Chn.CAN_CLASSIC_2: bstp.EndpointInfo(
+                Chn.CAN_CLASSIC_2, bstp.EndpointBus.CAN, False,
+                bstp.EndpointMode.CLASSIC, 1000, 0, 0, "CAN 2.0B 2"),
+            Chn.CAN_CLASSIC_3: bstp.EndpointInfo(
+                Chn.CAN_CLASSIC_3, bstp.EndpointBus.CAN, False,
+                bstp.EndpointMode.CLASSIC, 1000, 0, 0, "CAN 2.0B 3"),
+        }
+        return bstp.DeviceInfo(
+            model="BusSpy Mock", hw_version="BSP-HW-0.1.0",
+            hw_profile="mock single CAN-FD", serial="MOCK00000001",
+            firmware="0.3.1-mock", endpoints=endpoints)
+
+    def get_device_info(self, timeout: float = 1.0):
+        return self.device_info
+
+    def add_cfg_info_listener(self, callback):
+        pass
+
+    def add_device_info_listener(self, callback):
+        pass
 
     def load_traffic(self, messages, limit: int = 40):
         """按真实数据库的报文定义产流量。

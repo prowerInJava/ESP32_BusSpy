@@ -64,9 +64,9 @@
 
 | # | TOSUN 能力 | 证据 | ESP32/BSTP 现状 | 目标 |
 |---|---|---|---|---|
-| A1 | 扫描设备、厂商/产品/序列号 | `tscan_scan_devices`、`tscan_get_device_info` | 🟡 `HELLO_ACK` 有序列号/FW，未实现扫描 | `HELLO_ACK` 带能力位、通道数、序列号；CLI `ports` |
+| A1 | 扫描设备、厂商/产品/序列号 | `tscan_scan_devices`、`tscan_get_device_info` | 🟡 `DEVICE_INFO` 上报型号/硬件版本/profile/序列号；扫描未实现 | `DEVICE_INFO` + CLI `ports` |
 | A2 | 按序列号连接指定设备 | `tscan_connect(serial)` | ❌ 仅按串口 | USB 多设备枚举 + `--serial` |
-| A3 | 设备明细/类型 | `tscan_get_device_info_detail`、`tscan_get_device_type` | ❌ | `HELLO_ACK` 扩展 |
+| A3 | 设备明细/类型 | `tscan_get_device_info_detail`、`tscan_get_device_type` | ✅ `DEVICE_INFO` 型号/硬件 profile/端点清单 | 已实现 |
 | A4 | CAN/LIN/FlexRay 通道计数 | `tscan_get_can_channel_count` 等 | 🟡 固定 6 端点 | 端点能力表（CAN 5 + ETH 1） |
 | A5 | 连接/断开事件回调 | `tscan_register_event_connected/disconnected` | 🟡 transport 检测 | 设备会话状态事件 |
 | A6 | 通道映射（应用通道→硬件通道） | `tsapp_set_mapping_verbose`（枚举注释） | ⛔ | 固定 endpoint ID 已够用 |

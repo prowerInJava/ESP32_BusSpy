@@ -277,7 +277,8 @@ def parse_arxml_e2e(path: str,
                 "data_id": data_id,
                 "crc_offset_bits": int(crc or 0),
                 "counter_offset_bits": int(counter or 8),
-                "data_id_mode": int(mode or 0),
+                "data_id_mode": int(mode) if mode not in (None, "")
+                                else -1,
                 "targets": targets,
             })
             element.clear()
