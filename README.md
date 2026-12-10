@@ -119,6 +119,17 @@ python -m BusSpyTool.tools.uitest --seconds 10 --tab 1 --autograph 6 \
 
 `--autograph` 会自动往波形页加曲线，`--shot out.png` 可截图。
 
+## 上位机可执行文件
+
+Windows / Linux 用 PyInstaller 打 onedir 包：
+
+```bash
+python tools/build_exe.py
+```
+
+产物在 `release/host/<platform>/BusSpyTool/`，版本来自 `HOST_VERSION`；
+Release 压缩包为 `release/host/BusSpyTool-<version>-<platform>.zip`。
+
 ## 界面
 
 | 页签 | 内容 |

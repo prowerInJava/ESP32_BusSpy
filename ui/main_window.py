@@ -1621,12 +1621,17 @@ class MainWindow(tb.Window):
 
     def _show_changelog(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        path = os.path.join(root, "CHANGELOG.md")
-        try:
-            with open(path, encoding="utf-8") as handle:
-                content = handle.read()
-        except OSError as error:
-            content = f"未找到 CHANGELOG.md：{error}"
+        content = None
+        for path in (os.path.join(root, "CHANGELOG.md"),
+                     os.path.join(root, "data", "CHANGELOG.md")):
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    content = handle.read()
+                break
+            except OSError as error:
+                last_error = error
+        if content is None:
+            content = f"未找到 CHANGELOG.md：{last_error}"
         top = tk.Toplevel(self)
         top.title("历史变更记录")
         top.transient(self)

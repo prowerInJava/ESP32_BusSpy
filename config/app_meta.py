@@ -24,17 +24,22 @@ DESCRIPTION = "多总线分析与仿真工程（通道能力由设备上报）"
 # 上位机版本与固件版本独立管理。版本值记录在仓库根目录 HOST_VERSION，
 # 打包后文件不存在时回退到这里的默认值。升级时两处一起改。
 HOST_VERSION_FILE = "HOST_VERSION"
-HOST_VERSION_FALLBACK = "1.0.0.0"
+HOST_VERSION_FALLBACK = "1.0.1.0"
 VERSION_LABEL = "开发版"
 
 
 def _read_host_version() -> str:
     try:
         from pathlib import Path
-        path = Path(__file__).resolve().parent.parent / HOST_VERSION_FILE
-        value = path.read_text(encoding="utf-8").strip()
-        if value:
-            return value
+        base = Path(__file__).resolve().parent.parent
+        for path in (base / HOST_VERSION_FILE,
+                     base / "data" / HOST_VERSION_FILE):
+            try:
+                value = path.read_text(encoding="utf-8").strip()
+            except OSError:
+                continue
+            if value:
+                return value
     except OSError:
         pass
     return HOST_VERSION_FALLBACK
