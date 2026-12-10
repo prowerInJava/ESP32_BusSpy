@@ -154,7 +154,7 @@ def test_stat():
                     rx_drop=1, tx_fail=2, cyc_slots_active=12, cyc_miss=0,
                     jitter_p99_us=41, bus_load_permille=372,
                     err_state=bstp.ErrState.PASSIVE, tec=8, rec=3,
-                    link_up=True, wifi_up=False)
+                    link_up=True, wifi_up=False, wifi_power_dbm=7)
     back = Stat.decode(original.encode())
     check("round-trip uptime", back.uptime_us == original.uptime_us)
     check("round-trip rx_frames", back.rx_frames == original.rx_frames)
@@ -164,6 +164,8 @@ def test_stat():
           f"{back.bus_load_percent}")
     check("err name", back.err_name == "PASSIVE", back.err_name)
     check("link flags", back.link_up is True and back.wifi_up is False)
+    check("wifi power", back.wifi_power_dbm == 7,
+          f"{back.wifi_power_dbm}")
 
 
 def test_cyc():

@@ -257,6 +257,7 @@ class MainWindow(tb.Window):
         bar = tb.Frame(self, padding=(6, 3))
         bar.pack(fill=X)
         self._menus = []
+        self._menu_buttons = []
 
         file_menu = self._add_menu(bar, "工程")
         file_menu.add_command(label="新建工程", command=self._new_project)
@@ -286,6 +287,12 @@ class MainWindow(tb.Window):
         dev_menu.add_separator()
         dev_menu.add_command(label="CAN-FD / TDC 配置…",
                              command=self._open_canfd_config)
+        dev_menu.add_separator()
+        self.wifi_var = tk.BooleanVar(value=False)
+        dev_menu.add_command(label="Wi-Fi 设置…",
+                             command=self._open_wifi_settings)
+        dev_menu.add_command(label="进入下载模式…",
+                             command=self._enter_download_mode)
         self._dev_menu = dev_menu
 
         theme_menu = self._add_menu(bar, "主题")
@@ -317,14 +324,18 @@ class MainWindow(tb.Window):
         self._menus.append(zoom_menu)
 
         help_menu = self._add_menu(bar, "帮助")
+        help_menu.add_command(label="历史变更记录", command=self._show_changelog)
         help_menu.add_command(label="关于", command=self._about)
 
     def _add_menu(self, parent, text):
         # Use a normal ttkbootstrap Button and post the classic Tk menu on
         # click. ttk's Menubutton always draws an indicator arrow, which looks
         # heavy in this flat toolbar.
-        button = tb.Button(parent, text=text, bootstyle="light",
+        theme = self.style.theme.name
+        button = tb.Button(parent, text=text,
+                           bootstyle="dark" if is_dark_theme(theme) else "light",
                            padding=(10, 2))
+        self._menu_buttons.append(button)
         button.pack(side=LEFT, padx=1)
         menu = tk.Menu(button, tearoff=0)
 
@@ -381,7 +392,8 @@ class MainWindow(tb.Window):
         self._on_conn_mode()
 
     def _build_db_tree(self, parent):
-        self.db_tree = tb.Treeview(parent, show="tree", bootstyle="info")
+        self.db_tree = tb.Treeview(parent, show="tree", bootstyle="info",
+                                   selectmode="extended")
         self.db_tree.column("#0", width=self._scaled_px(360),
                             minwidth=self._scaled_px(260))
         vsb = tb.Scrollbar(parent, orient="vertical",
@@ -395,10 +407,37 @@ class MainWindow(tb.Window):
         self.db_tree.tag_configure("node", foreground="#2c3e50",
                                    font=node_font)
         self.db_tree.bind("<Double-1>", self._on_db_tree_double)
+        self.db_tree.bind("<Button-3>", self._on_db_tree_right)
         self.db_tree.bind("<Motion>", self._show_db_tooltip)
         self.db_tree.bind("<Leave>", lambda _e: self._hide_db_tooltip())
         self._db_tooltips = {}
         self._db_tooltip = None
+        self._apply_db_tree_theme()
+
+    def _apply_db_tree_theme(self):
+        dark = is_dark_theme(self.style.theme.name)
+        colors = self.style.colors
+        try:
+            self.style.configure("BusSpy.Treeview",
+                                 background=colors.bg,
+                                 fieldbackground=colors.bg,
+                                 foreground=colors.fg)
+            self.style.map(
+                "BusSpy.Treeview",
+                background=[("selected", colors.selectbg)],
+                foreground=[("selected", colors.selectfg)])
+            self.db_tree.configure(style="BusSpy.Treeview")
+        except tk.TclError:
+            pass
+        node_font = ("Consolas", 10)
+        self.db_tree.tag_configure(
+            "node", foreground="#d8dee9" if dark else "#2c3e50",
+            font=node_font)
+        self.db_tree.tag_configure(
+            "simulated",
+            background="#1e4d2b" if dark else "#c8e6c9",
+            foreground="#c8e6c9" if dark else "#1b5e20",
+            font=node_font)
 
     def _build_statusbar(self):
         bar = tb.Frame(self, padding=(10, 4))
@@ -414,6 +453,9 @@ class MainWindow(tb.Window):
         self._sep(bar)
         self.status_err = tb.Label(bar, text="-", bootstyle="secondary")
         self.status_err.pack(side=LEFT)
+        self._sep(bar)
+        self.status_wifi = tb.Label(bar, text="Wi-Fi -", bootstyle="secondary")
+        self.status_wifi.pack(side=LEFT)
         self.status_db = tb.Label(bar, text="无数据库", bootstyle="secondary")
         self.status_db.pack(side=RIGHT)
 
@@ -508,6 +550,7 @@ class MainWindow(tb.Window):
         self.disconnect_btn.configure(state="normal")
         self.status_conn.configure(text=f"已连接  {self._device_text()}",
                                    bootstyle="success")
+        self.after(1200, self._sync_wifi_from_device)
 
     def _hardware_snapshot(self) -> Dict[str, Any]:
         capabilities = getattr(self, "capabilities", None)
@@ -590,6 +633,8 @@ class MainWindow(tb.Window):
         self.connect_btn.configure(state="normal")
         self.disconnect_btn.configure(state="disabled")
         self.status_conn.configure(text="未连接", bootstyle="secondary")
+        self.wifi_var.set(False)
+        self.status_wifi.configure(text="Wi-Fi -", bootstyle="secondary")
 
     def _device_text(self):
         if self.device is None:
@@ -603,6 +648,123 @@ class MainWindow(tb.Window):
             messagebox.showwarning("未连接", "请先连接设备（可先用「模拟设备」试界面）")
             return False
         return True
+
+    def _open_wifi_settings(self):
+        if not self.require_device():
+            return
+        stat = self.device.stat
+        top = tk.Toplevel(self)
+        top.title("Wi-Fi 设置")
+        top.transient(self)
+        top.resizable(False, False)
+        top.grab_set()
+
+        enabled = tk.BooleanVar(value=bool(stat.wifi_up))
+        power = tk.IntVar(value=max(2, min(20, int(stat.wifi_power_dbm))))
+        frame = tb.Frame(top, padding=12)
+        frame.pack(fill=BOTH, expand=True)
+        tb.Label(frame,
+                 text="2.4 GHz 射频会干扰 CAN；测试总线时请保持关闭。",
+                 bootstyle="secondary").grid(
+                     row=0, column=0, columnspan=3, sticky=W, pady=(0, 8))
+        check = tb.Checkbutton(frame, text="开启 Wi-Fi 射频",
+                               variable=enabled, bootstyle="round-toggle")
+        check.grid(row=1, column=0, columnspan=2, sticky=W)
+        value_label = tb.Label(frame, text=f"{power.get()} dBm", width=7)
+        value_label.grid(row=2, column=2, sticky="e")
+        slider = tb.Scale(frame, from_=2, to=20, orient=tk.HORIZONTAL,
+                          variable=power, length=260)
+        slider.grid(row=2, column=0, columnspan=2, sticky=W, pady=6)
+
+        def update_label(*_args):
+            value_label.configure(text=f"{int(power.get())} dBm")
+
+        def sync_slider():
+            slider.configure(state="normal" if enabled.get() else "disabled")
+            update_label()
+
+        def on_toggle():
+            if enabled.get() and not stat.wifi_up:
+                accepted = messagebox.askyesno(
+                    "开启 Wi-Fi 射频",
+                    "开启后 2.4 GHz 射频会干扰 CAN 总线。实测本板 Wi-Fi "
+                    "打开时 CAN 收发会完全失效（NO ACK、对端 0 帧）。\n\n"
+                    "确定仍要开启？", parent=top)
+                if not accepted:
+                    enabled.set(False)
+            sync_slider()
+
+        def on_slide(text):
+            power.set(int(float(text)))
+            update_label()
+
+        check.configure(command=on_toggle)
+        slider.configure(command=on_slide)
+        power.trace_add("write", update_label)
+        sync_slider()
+
+        def apply():
+            ok = self.device.set_wifi_power(int(power.get()))
+            ok = self.device.set_wifi_enabled(bool(enabled.get())) and ok
+            if not ok:
+                messagebox.showerror("Wi-Fi 设置失败", "设备未接受命令",
+                                     parent=top)
+                return
+            logger.info("Wi-Fi %s，功率 %d dBm",
+                        "已开启" if enabled.get() else "已关闭",
+                        int(power.get()))
+            top.destroy()
+            self.after(600, self._sync_wifi_from_device)
+
+        buttons = tb.Frame(frame)
+        buttons.grid(row=3, column=0, columnspan=3, sticky="e", pady=(10, 0))
+        tb.Button(buttons, text="关闭", bootstyle="secondary",
+                  command=top.destroy).pack(side=RIGHT, padx=(6, 0))
+        tb.Button(buttons, text="应用", bootstyle="success",
+                  command=apply).pack(side=RIGHT)
+
+    def _sync_wifi_from_device(self):
+        if self.device is None:
+            self.wifi_var.set(False)
+            self.status_wifi.configure(text="Wi-Fi -", bootstyle="secondary")
+            return
+        stat = self.device.stat
+        self.wifi_var.set(bool(stat.wifi_up))
+        self._update_wifi_label(stat)
+
+    def _update_wifi_label(self, stat):
+        if stat.wifi_up:
+            self.status_wifi.configure(
+                text=f"Wi-Fi 开 · {stat.wifi_power_dbm} dBm",
+                bootstyle="warning")
+        else:
+            self.status_wifi.configure(
+                text=f"Wi-Fi 关 · {stat.wifi_power_dbm} dBm",
+                bootstyle="secondary")
+
+    def _enter_download_mode(self):
+        if not self.require_device():
+            return
+        accepted = messagebox.askyesno(
+            "进入下载模式",
+            "设备将重启到 ROM USB 下载模式，当前连接会断开。\n\n"
+            "确定继续？", parent=self)
+        if not accepted:
+            return
+        if not self.device.enter_download_mode():
+            messagebox.showerror("进入下载模式失败", "设备未接受命令",
+                                 parent=self)
+            return
+        logger.info("设备已请求进入下载模式")
+        self.after(1000, self._after_download_mode)
+
+    def _after_download_mode(self):
+        try:
+            self.disconnect()
+        except Exception as error:
+            logger.debug("下载模式断开: %s", error)
+        self.status_conn.configure(
+            text="设备处于 ROM 下载模式，可执行烧录", bootstyle="warning")
 
     def _bus(self, on: bool):
         if self.require_device():
@@ -669,6 +831,7 @@ class MainWindow(tb.Window):
     def _reload_db_tree(self):
         self._sync_e2e_configs()
         self.db_tree.delete(*self.db_tree.get_children())
+        self._db_node_map = {}
         for database in self.databases.databases:
             short_name = database.name
             if len(short_name) > 30:
@@ -727,14 +890,25 @@ class MainWindow(tb.Window):
                         tags=("simulated",) if selected else ("node",))
             messages = self.db_tree.insert(root, END, text="报文", open=False)
             # 只挂前 500 条，几万条报文全挂进 Treeview 会卡住界面
-            for info in database.messages[:500]:
+            for msg_index, info in enumerate(database.messages[:500]):
                 direction = ("TX " if database.message_is_tx(info) else "RX ")
+                config = database.e2e_configs.get(info.name)
+                e2e_tag = ""
+                if config is not None and config.groups:
+                    profiles = sorted({group.profile
+                                       for group in config.groups})
+                    e2e_tag = f"  [E2E {'/'.join(profiles)}]"
+                msg_iid = f"msg::{database.path}::{msg_index}"
                 node = self.db_tree.insert(
-                    messages, END,
-                    text=f"{direction}{info.id_text()}  {info.name}")
-                for signal in info.signals[:200]:
+                    messages, END, iid=msg_iid,
+                    text=f"{direction}{info.id_text()}  {info.name}{e2e_tag}")
+                self._db_node_map[msg_iid] = (info, None)
+                for sig_index, signal in enumerate(info.signals[:200]):
                     unit = f"  [{signal.unit}]" if signal.unit else ""
-                    self.db_tree.insert(node, END, text=f"{signal.name}{unit}")
+                    sig_iid = f"{msg_iid}::sig::{sig_index}"
+                    self.db_tree.insert(node, END, iid=sig_iid,
+                                        text=f"{signal.name}{unit}")
+                    self._db_node_map[sig_iid] = (info, signal)
             if len(database.messages) > 500:
                 self.db_tree.insert(messages, END,
                                     text=f"…另有 {len(database.messages) - 500} 条")
@@ -775,6 +949,51 @@ class MainWindow(tb.Window):
             except tk.TclError:
                 pass
             self._db_tooltip = None
+
+    def _on_db_tree_right(self, event):
+        iid = self.db_tree.identify_row(event.y)
+        if iid not in self._db_node_map:
+            return
+        if iid not in self.db_tree.selection():
+            self.db_tree.selection_set(iid)
+        menu = tk.Menu(self, tearoff=0)
+        menu.add_command(label="添加到发送列表",
+                         command=self._db_add_to_send)
+        menu.add_command(label="添加到信号监视",
+                         command=self._db_add_to_signal)
+        menu.tk_popup(event.x_root, event.y_root)
+
+    def _db_picks(self):
+        messages = []
+        pairs = []
+        seen = set()
+        for iid in self.db_tree.selection():
+            entry = self._db_node_map.get(iid)
+            if entry is None:
+                continue
+            info, signal = entry
+            if all(existing is not info for existing in messages):
+                messages.append(info)
+            targets = (info.signals if signal is None else [signal])
+            for item in targets:
+                key = (id(info), item.name)
+                if key in seen:
+                    continue
+                seen.add(key)
+                pairs.append((info, item))
+        return messages, pairs
+
+    def _db_add_to_send(self):
+        messages, _pairs = self._db_picks()
+        if not messages:
+            return
+        self._pages["send"].add_message_infos(messages)
+
+    def _db_add_to_signal(self):
+        _messages, pairs = self._db_picks()
+        if not pairs:
+            return
+        self._pages["signal"].add_pairs(pairs)
 
     def _on_db_tree_double(self, event):
         iid = self.db_tree.identify_row(event.y)
@@ -846,6 +1065,51 @@ class MainWindow(tb.Window):
     def decode_frame(self, frame):
         return self.databases.decode(frame.can_id, frame.data, frame.ide,
                                      frame.chn)
+
+    def apply_signal_edit(self, info, signal, frame, text):
+        """Encode one edited signal into a frame and send it immediately.
+
+        Returns (ok, message). CRC/counter signals are owned by the E2E
+        engine; everything else (including update bits) is editable.
+        Out-of-range or unparsable input is rejected and the display keeps
+        the previous value.
+        """
+        if self.device is None:
+            return False, "未连接设备"
+        e2e = (self.databases.e2e_config_for_message(info)
+               or self.e2e_configs.get(info.name))
+        if e2e is not None:
+            for group in e2e.groups:
+                for guard in (group.crc_signal, group.counter_signal):
+                    if guard is not None and guard.name == signal.name:
+                        return False, "CRC/counter 由 E2E 自动生成，不能手改"
+        raw = (text or "").strip()
+        choice = next((number for number, label in signal.choices.items()
+                       if label == raw), None)
+        try:
+            value = float(choice if choice is not None else raw)
+        except (TypeError, ValueError):
+            return False, "值格式错误"
+        if signal.minimum is not None and value < signal.minimum:
+            return False, f"低于最小值 {signal.minimum}"
+        if signal.maximum is not None and value > signal.maximum:
+            return False, f"高于最大值 {signal.maximum}"
+        decoded = self.databases.decode_message(info, frame.data)
+        if not decoded:
+            decoded = {}
+        decoded[signal.name] = value
+        data = self.databases.encode_message(info, decoded)
+        if data is None:
+            return False, "编码失败"
+        if e2e is not None:
+            data = e2e.apply(data)
+        from BusSpyTool.core.bstp import Frame
+        edited = Frame(can_id=frame.can_id, data=data, chn=frame.chn,
+                       ide=frame.ide, fd=frame.fd, brs=frame.brs, tx=True)
+        if not self.device.send_frame(edited):
+            return False, "发送失败"
+        logger.info("信号注入 %s.%s = %s", info.name, signal.name, raw)
+        return True, ""
 
     def register_frame_listener(self, callback):
         """页面注册帧回调。连接前注册的，在 connect 时一并挂到设备上。
@@ -1100,6 +1364,7 @@ class MainWindow(tb.Window):
         ok = stat.err_name == "ACTIVE"
         self.status_err.configure(text=stat.err_name,
                                   bootstyle="success" if ok else "danger")
+        self._update_wifi_label(stat)
 
     # ---------- 主题 / 显示缩放 / 关闭 ----------
 
@@ -1196,6 +1461,7 @@ class MainWindow(tb.Window):
         self._applying_scale = False
 
     def _set_ui_scale(self, scale: float, manual: bool = True):
+        old_scale = getattr(self, "_ui_scale", 1.0)
         self._ui_scale = scale
         self._manual_scale = manual
         if manual:
@@ -1204,9 +1470,26 @@ class MainWindow(tb.Window):
             self.settings.pop("ui_scale", None)
         self.scale_var.set(f"{int(round(scale * 100))}%")
         apply_ui_scale(self, scale)
+        self._resize_for_scale(old_scale, scale)
         self._save_settings()
-        logger.info("界面缩放已切换为 %.0f%%（部分固定列宽在重启后完全生效）",
-                    scale * 100)
+        logger.info("界面缩放已切换为 %.0f%%", scale * 100)
+
+    def _resize_for_scale(self, old_scale: float, new_scale: float):
+        """Grow/shrink the window with the zoom, clamped to the screen."""
+        if old_scale <= 0 or abs(new_scale - old_scale) < 1e-6:
+            return
+        ratio = new_scale / old_scale
+        old_w = max(1, self.winfo_width())
+        old_h = max(1, self.winfo_height())
+        width = int(round(old_w * ratio))
+        height = int(round(old_h * ratio))
+        max_w = max(900, self.winfo_screenwidth() - 60)
+        max_h = max(600, self.winfo_screenheight() - 100)
+        width = min(max(900, width), max_w)
+        height = min(max(600, height), max_h)
+        x = max(0, self.winfo_x() - (width - old_w) // 2)
+        y = max(0, self.winfo_y() - (height - old_h) // 2)
+        self.geometry(f"{width}x{height}+{x}+{y}")
 
     def _redetect_ui_scale(self):
         scale = detect_ui_scale(self.winfo_rootx() + 40,
@@ -1226,18 +1509,187 @@ class MainWindow(tb.Window):
         current = (self.theme_var.get() if hasattr(self, "theme_var")
                    else self.style.theme.name)
         apply_titlebar_mode(self, is_dark_theme(current))
+        button_style = "dark" if is_dark_theme(current) else "light"
+        for button in getattr(self, "_menu_buttons", []):
+            try:
+                button.configure(bootstyle=button_style)
+            except tk.TclError:
+                pass
         for menu in self._menus:
             style_menus(menu, self.style.colors)
+        self._apply_changelog_theme()
+        self._apply_db_tree_theme()
+        dark = is_dark_theme(current)
+        for target in (getattr(self, "log_dock", None),
+                       self._pages.get("log") if hasattr(self, "_pages") else None):
+            apply = getattr(target, "apply_theme", None)
+            if apply is not None:
+                apply(self.style.colors, dark)
+        stat_page = self._pages.get("stat") if hasattr(self, "_pages") else None
+        if stat_page is not None and hasattr(stat_page, "apply_theme"):
+            stat_page.apply_theme(dark)
+
+    def _about_rows(self):
+        """Rows shown in the About dialog; device values come from DEVICE_INFO."""
+        capabilities = getattr(self, "capabilities", None)
+        info = capabilities.info if capabilities is not None else None
+        if info is not None and capabilities.source == "device":
+            hardware = (f"{info.model or '?'} / "
+                        f"{info.hw_version or '?'}")
+            labels = [endpoint.label or f"endpoint {endpoint.endpoint_id}"
+                      for endpoint in info.present_endpoints]
+            endpoints = "、".join(labels) if labels else "无"
+            profile = info.hw_profile or "-"
+        elif capabilities is not None and capabilities.source == "legacy":
+            hardware = "旧固件（未上报清单）"
+            endpoints = "单路 CAN-FD（兼容模式）"
+            profile = "legacy"
+        elif capabilities is not None:
+            hardware = "设备清单不可用"
+            endpoints = "-"
+            profile = "-"
+        else:
+            hardware = "未连接（连接后按设备上报显示）"
+            endpoints = "-"
+            profile = "-"
+        return [
+            ("硬件", hardware),
+            ("端点", endpoints),
+            ("硬件配置", profile),
+            ("上位机", app_meta.host_version_text()),
+            ("固件", app_meta.firmware_version_text(self.device)),
+            ("协议", f"{app_meta.PROTOCOL_NAME} v{app_meta.PROTOCOL_VERSION}"),
+            ("作者", app_meta.AUTHOR),
+            ("邮箱", app_meta.AUTHOR_EMAIL),
+        ]
+
+    def _about_text(self) -> str:
+        rows = "\n".join(f"{key:<10}{value}" for key, value in self._about_rows())
+        return (f"{app_meta.DEVICE_NAME}\n{app_meta.DESCRIPTION}\n\n{rows}")
+
+    @staticmethod
+    def _render_markdown(widget: tk.Text, content: str) -> None:
+        import re
+        widget.configure(state="normal")
+        widget.tag_configure("h1", font=("TkDefaultFont", 15, "bold"),
+                             spacing1=8, spacing3=4)
+        widget.tag_configure("h2", font=("TkDefaultFont", 12, "bold"),
+                             spacing1=6, spacing3=3)
+        widget.tag_configure("bullet", lmargin1=18, lmargin2=32)
+        widget.tag_configure("code", font=("Consolas", 10),
+                             background="#f0f0f0")
+        widget.tag_configure("bold", font=("TkDefaultFont", 10, "bold"))
+        widget.tag_configure("inline_code", font=("Consolas", 10),
+                             background="#f0f0f0")
+        in_code = False
+
+        def insert_inline(text: str) -> None:
+            position = 0
+            for match in re.finditer(r"(\*\*.+?\*\*|`.+?`)", text):
+                if match.start() > position:
+                    widget.insert("end", text[position:match.start()])
+                token = match.group(0)
+                if token.startswith("**"):
+                    widget.insert("end", token[2:-2], "bold")
+                else:
+                    widget.insert("end", token[1:-1], "inline_code")
+                position = match.end()
+            if position < len(text):
+                widget.insert("end", text[position:])
+
+        for line in content.splitlines():
+            if line.strip().startswith("```"):
+                in_code = not in_code
+                continue
+            if in_code:
+                widget.insert("end", line + "\n", "code")
+                continue
+            if line.startswith("### "):
+                widget.insert("end", line[4:] + "\n", "h2")
+            elif line.startswith("## "):
+                widget.insert("end", line[3:] + "\n", "h2")
+            elif line.startswith("# "):
+                widget.insert("end", line[2:] + "\n", "h1")
+            elif line.startswith("- "):
+                widget.insert("end", "  - ", "bullet")
+                insert_inline(line[2:])
+                widget.insert("end", "\n", "bullet")
+            else:
+                insert_inline(line)
+                widget.insert("end", "\n")
+        widget.configure(state="disabled")
+
+    def _show_changelog(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        path = os.path.join(root, "CHANGELOG.md")
+        try:
+            with open(path, encoding="utf-8") as handle:
+                content = handle.read()
+        except OSError as error:
+            content = f"未找到 CHANGELOG.md：{error}"
+        top = tk.Toplevel(self)
+        top.title("历史变更记录")
+        top.transient(self)
+        top.geometry("820x560")
+        frame = tb.Frame(top, padding=8)
+        frame.pack(fill=BOTH, expand=True)
+        text = tk.Text(frame, wrap="word", width=90, height=30)
+        scroll = tb.Scrollbar(frame, orient="vertical", command=text.yview,
+                              bootstyle="round")
+        text.configure(yscrollcommand=scroll.set)
+        scroll.pack(side=RIGHT, fill=Y)
+        text.pack(side=LEFT, fill=BOTH, expand=True)
+        self._render_markdown(text, content)
+        self._changelog_text = text
+        self._apply_changelog_theme()
+
+    def _apply_changelog_theme(self):
+        text = getattr(self, "_changelog_text", None)
+        if text is None:
+            return
+        try:
+            if not text.winfo_exists():
+                self._changelog_text = None
+                return
+        except tk.TclError:
+            self._changelog_text = None
+            return
+        colors = self.style.colors
+        dark = is_dark_theme(self.style.theme.name)
+        code_bg = "#2b2b2b" if dark else "#f0f0f0"
+        text.configure(background=colors.bg, foreground=colors.fg,
+                       insertbackground=colors.fg,
+                       selectbackground=colors.selectbg,
+                       selectforeground=colors.selectfg)
+        text.tag_configure("code", background=code_bg, foreground=colors.fg)
+        text.tag_configure("inline_code", background=code_bg,
+                           foreground=colors.fg)
 
     def _about(self):
-        # 固件版本来自设备上报，不是本地常量 —— 同一上位机要能连不同版本固件
-        messagebox.showinfo(
-            "关于",
-            f"{app_meta.DEVICE_NAME}\n{app_meta.DESCRIPTION}\n\n"
-            f"上位机    {app_meta.host_version_text()}\n"
-            f"固件      {app_meta.firmware_version_text(self.device)}\n"
-            f"协议      {app_meta.PROTOCOL_NAME} v{app_meta.PROTOCOL_VERSION}\n\n"
-            f"{app_meta.COMPANY}")
+        top = tk.Toplevel(self)
+        top.title("关于")
+        top.transient(self)
+        top.resizable(False, False)
+        top.grab_set()
+        frame = tb.Frame(top, padding=(18, 14))
+        frame.pack(fill=BOTH, expand=True)
+        tb.Label(frame, text=app_meta.DEVICE_NAME,
+                 font=("TkDefaultFont", 12, "bold")).grid(
+                     row=0, column=0, columnspan=2, sticky=W)
+        tb.Label(frame, text=app_meta.DESCRIPTION,
+                 bootstyle="secondary").grid(
+                     row=1, column=0, columnspan=2, sticky=W, pady=(2, 10))
+        tb.Separator(frame).grid(row=2, column=0, columnspan=2,
+                                 sticky="ew", pady=(0, 8))
+        for index, (key, value) in enumerate(self._about_rows(), start=3):
+            tb.Label(frame, text=key, bootstyle="secondary").grid(
+                row=index, column=0, sticky="e", padx=(0, 14), pady=2)
+            tb.Label(frame, text=value).grid(
+                row=index, column=1, sticky="w", pady=2)
+        top.update_idletasks()
+        x = self.winfo_rootx() + (self.winfo_width() - top.winfo_width()) // 2
+        y = self.winfo_rooty() + (self.winfo_height() - top.winfo_height()) // 3
+        top.geometry(f"+{max(0, x)}+{max(0, y)}")
 
     def _load_settings(self) -> dict:
         try:

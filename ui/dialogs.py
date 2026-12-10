@@ -61,12 +61,19 @@ class _Messagebox:
 
 
 class _Simpledialog:
-    """tkinter.simpledialog 兼容层（目前只用到 askstring）。"""
+    """tkinter.simpledialog 兼容层（askstring / askinteger）。"""
 
     @staticmethod
     def askstring(title, prompt, initialvalue=None, parent=None, **kw):
         return Querybox.get_string(
             str(prompt), str(title), initialvalue=initialvalue, parent=parent)
+
+    @staticmethod
+    def askinteger(title, prompt, initialvalue=None, minvalue=None,
+                   maxvalue=None, parent=None, **kw):
+        return Querybox.get_integer(
+            str(prompt), str(title), initialvalue=initialvalue,
+            minvalue=minvalue, maxvalue=maxvalue, parent=parent)
 
 
 messagebox = _Messagebox()

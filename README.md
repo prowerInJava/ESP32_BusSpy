@@ -14,7 +14,9 @@ ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / 
 - 上位机：[`docs/HOST_CODE_GUIDE_CN.md`](docs/HOST_CODE_GUIDE_CN.md)
 - 测试报告：[`docs/TEST_REPORT.md`](docs/TEST_REPORT.md)
 - 0.3.1 完整测试计划：[`docs/TEST_PLAN_0.3.1.md`](docs/TEST_PLAN_0.3.1.md)
-- 0.3.1 验收报告（进行中）：[`docs/TEST_REPORT_0.3.1.md`](docs/TEST_REPORT_0.3.1.md)
+- 0.3.1 验收报告：[`docs/TEST_REPORT_0.3.1.md`](docs/TEST_REPORT_0.3.1.md)
+- 0.3.2 验收报告：[`docs/TEST_REPORT_0.3.2.md`](docs/TEST_REPORT_0.3.2.md)
+- 1.0.1.0 上位机测试报告：[`docs/TEST_REPORT_1.0.1.0.md`](docs/TEST_REPORT_1.0.1.0.md)
 - 2026-12-03 信号/E2E UI 测试：[`docs/TEST_REPORT_2026-12-03.md`](docs/TEST_REPORT_2026-12-03.md)
 - MCP 时钟参考接线：[`docs/CLOCK_SYNC_WIRING.md`](docs/CLOCK_SYNC_WIRING.md)
 - 双路 CAN-FD 时钟同步设计：[`docs/CLOCK_SYNC_DUAL_CAN.md`](docs/CLOCK_SYNC_DUAL_CAN.md)
@@ -30,14 +32,42 @@ ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / 
 | BSTP 协议 / 传输层 / 数据库 | ✅ 已实现；以目标 commit 的回归结果为准 |
 | 模拟设备 | ✅ 可用，**无硬件也能完整演示** |
 | 信号收发 / E2E | ✅ 发送页支持按 DBC/ARXML 报文编辑信号、编码为原始帧；E2E 从 ARXML `END-TO-END-PROTECTION-SET` 自动解析，旧式 G 与标准 Profile 1/2/4/5/6/7/11/22 的 TX Protect/RX Check 已接入，含 `Fault=crc/counter` 注入、counter 连续性检查与参考向量；固件周期槽支持 P01/P11 pre-TX。详见 [`docs/E2E_PROFILES.md`](docs/E2E_PROFILES.md) |
-| ESP32 固件 | 🧪 `firmware/VERSION` 当前为 0.3.1；新增 `GET_DEVICE_INFO`/`DEVICE_INFO` 硬件 profile 与端点清单、主机能力协商/legacy 兼容和端点 gating。验收计划见 [`docs/TEST_PLAN_0.3.1.md`](docs/TEST_PLAN_0.3.1.md) |
+| ESP32 固件 | 🧪 `firmware/VERSION` 当前为 0.3.2；新增 `GET_DEVICE_INFO`/`DEVICE_INFO` 硬件 profile 与端点清单、主机能力协商/legacy 兼容和端点 gating。验收计划见 [`docs/TEST_PLAN_0.3.1.md`](docs/TEST_PLAN_0.3.1.md) |
 | 多路 CAN / W5500 | ⏳ 端点 ID 与接口预留不等于控制器已接入；多路控制器、并发负载和 W5500 固件仍未完成 |
 | ASC/BLF 录制 | ⏳ 目前只有有限 Trace 缓冲导出 CSV；实时 ASC 尚未实现，BLF 读写范围未决定 |
 | 构建/烧录环境 | Linux 工作站见 [`docs/LINUX_WORKSTATION.md`](docs/LINUX_WORKSTATION.md)；macOS 使用 [`docs/MACOS_BUILD_FLASH.md`](docs/MACOS_BUILD_FLASH.md)，支持 ESP-IDF v6.1.1 |
 | 能力基线（对齐同星 CAN-FD） | 📋 [`docs/TOSUN_PARITY.md`](docs/TOSUN_PARITY.md)，含 IniMap 反编译结论与分阶段验收 |
 | P0 测试计划（单路 CAN-FD） | 📋 [`docs/P0_TEST_PLAN.md`](docs/P0_TEST_PLAN.md)，内部回环 / ZQWL 对端 / 5–8 Mbps 分级；对端工具 `tools/zqwl_peer.py` |
 
-上位机与固件版本分开管理；固件版本由 `firmware/VERSION` 定义，上位机开发版本独立显示。
+上位机与固件版本分开管理；固件版本由 `firmware/VERSION` 定义，上位机版本由
+根目录 `HOST_VERSION` 定义（当前 `1.0.1.0`，变更见 [`CHANGELOG.md`](CHANGELOG.md)）。
+
+## Wi-Fi 射频（默认关闭）
+
+设备 Wi-Fi 默认关闭。需要网页配置时打开「设备 → Wi-Fi 设置…」，里面有射频
+开关和 2–20 dBm 功率滑动条；开关关闭时滑动条不可用。也可以走 CLI：
+
+```bash
+python -m BusSpyTool.cli wifi --usb /dev/ttyACM0 --on      # 开启
+python -m BusSpyTool.cli wifi --usb /dev/ttyACM0 --off     # 关闭（默认）
+python -m BusSpyTool.cli wifi --usb /dev/ttyACM0 --power 8 # 最大 8 dBm
+```
+
+免按键烧录（固件收到命令后重启进 ROM 下载模式）：
+
+```bash
+python -m BusSpyTool.cli download --usb /dev/ttyACM0
+```
+烧录时用 `--after=watchdog-reset`，烧完会自动回到应用。
+
+开启前界面会弹出 CAN 干扰警告：实测本板 Wi-Fi 打开时 2.4 GHz 射频会完全压制
+CAN 总线（设备 NO ACK、对端 0 帧），关闭后立即恢复。做总线测试或正式验收前
+必须关闭 Wi-Fi；功率可在 2–20 dBm 之间调整，默认 2 dBm。
+
+OLED 右上角显示 Wi-Fi 图标：关闭时为扇形 + 斜杠；开启后按当前发射功率显示
+1–4 格（2–7 dBm 1 格、8–13 2 格、14–19 3 格、20 4 格）。最小 2 dBm 是
+ESP-IDF `esp_wifi_set_max_tx_power()` 的硬件下限（单位 0.25 dBm，范围 8–84
+即 2–20 dBm），1 dBm 会被拒绝。
 
 ## 启动、工程与界面状态
 

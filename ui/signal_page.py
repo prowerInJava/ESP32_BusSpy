@@ -109,6 +109,56 @@ class SignalPage(tb.Frame):
         vsb.pack(side=RIGHT, fill=Y)
         self.tree.pack(side=LEFT, fill=BOTH, expand=True)
         self.tree.bind("<Button-1>", self._on_header_click, add="+")
+        self.tree.bind("<Double-1>", self._on_value_double)
+
+    def _on_value_double(self, event):
+        if self.tree.identify_region(event.x, event.y) != "cell":
+            return
+        if self.tree.identify_column(event.x) != "#6":
+            return
+        iid = self.tree.identify_row(event.y)
+        item = self.items.get(iid)
+        if item is None:
+            return
+        frame = None
+        for agg in self.owner.buffer.aggregates():
+            if (agg.chn, agg.can_id, agg.ide) == (
+                    item.message.chn, item.message.frame_id,
+                    item.message.is_extended) and agg.last is not None:
+                frame = agg.last
+                break
+        if frame is None:
+            self.bell()
+            logger.warning("没有收到过 %s，无法注入信号", item.message.name)
+            return
+        bbox = self.tree.bbox(iid, "#6")
+        if not bbox:
+            return
+        editor = tb.Entry(self.tree)
+        editor.place(x=bbox[0], y=bbox[1], width=bbox[2], height=bbox[3])
+        editor.insert(0, "" if item.value is None else f"{item.value:g}")
+        editor.select_range(0, END)
+        editor.focus_set()
+        done = {"value": False}
+
+        def finish(commit):
+            if done["value"]:
+                return
+            done["value"] = True
+            text = editor.get()
+            editor.destroy()
+            if not commit:
+                return
+            ok, message = self.owner.apply_signal_edit(
+                item.message, item.signal, frame, text)
+            if not ok:
+                self.bell()
+                logger.warning("信号修改被拒绝：%s", message)
+
+        editor.bind("<Return>", lambda _e: finish(True))
+        editor.bind("<Escape>", lambda _e: finish(False))
+        editor.bind("<FocusOut>", lambda _e: finish(False))
+        return "break"
 
     def _on_header_click(self, event):
         if self.tree.identify_region(event.x, event.y) != "heading":
@@ -263,6 +313,11 @@ class SignalPage(tb.Frame):
             if wanted_dir != "ALL" and item.direction != wanted_dir:
                 continue
             self.tree.reattach(iid, "", END)
+
+    def add_pairs(self, picks) -> int:
+        before = len(self.items)
+        self._add_items(list(picks), mark_dirty=True)
+        return len(self.items) - before
 
     def _add_items(self, picks: List[Tuple[MessageInfo, SignalInfo]],
                    mark_dirty: bool = True):
@@ -438,7 +493,10 @@ class SignalPage(tb.Frame):
                         results = config.check(frame.data)
                         status = "OK" if all(r[1] for r in results) else "FAIL"
                         e2e_cache[cache_key] = status
-                    self.tree.set(iid, "e2e", status)
+                    profiles = sorted({group.profile
+                                       for group in config.groups})
+                    self.tree.set(iid, "e2e",
+                                  f"{'/'.join(profiles)} {status}")
 
 
 class SignalPickDialog(tb.Toplevel):
@@ -465,7 +523,8 @@ class SignalPickDialog(tb.Toplevel):
 
         left = tb.Labelframe(panes, text="报文", padding=4)
         left.pack(side=LEFT, fill=BOTH, expand=True, padx=(0, 4))
-        self.msg_list = tk.Listbox(left, exportselection=False)
+        self.msg_list = tk.Listbox(left, exportselection=False,
+                                   selectmode="extended")
         self.msg_list.pack(fill=BOTH, expand=True)
         self.msg_list.bind("<<ListboxSelect>>", lambda _e: self._reload_signals())
 
@@ -473,6 +532,7 @@ class SignalPickDialog(tb.Toplevel):
         right.pack(side=LEFT, fill=BOTH, expand=True, padx=(4, 0))
         self.sig_list = tk.Listbox(right, selectmode="extended", exportselection=False)
         self.sig_list.pack(fill=BOTH, expand=True)
+        self._sig_pairs = []
 
         tb.Button(self, text="添加", bootstyle="primary",
                   command=self._confirm).pack(pady=10)
@@ -496,19 +556,24 @@ class SignalPickDialog(tb.Toplevel):
     def _reload_signals(self):
         selection = self.msg_list.curselection()
         self.sig_list.delete(0, END)
+        self._sig_pairs = []
         if not selection:
-            self._current = None
             return
-        self._current = self._shown[selection[0]]
-        for signal in self._current.signals:
-            unit = f"  [{signal.unit}]" if signal.unit else ""
-            self.sig_list.insert(END, f"{signal.name}{unit}")
+        multi = len(selection) > 1
+        for index in selection:
+            if index >= len(self._shown):
+                continue
+            message = self._shown[index]
+            for signal in message.signals:
+                unit = f"  [{signal.unit}]" if signal.unit else ""
+                label = (f"{message.name} / {signal.name}{unit}" if multi
+                         else f"{signal.name}{unit}")
+                self.sig_list.insert(END, label)
+                self._sig_pairs.append((message, signal))
 
     def _confirm(self):
-        if self._current is None:
-            return
-        picks = [(self._current, self._current.signals[i])
-                 for i in self.sig_list.curselection()]
+        picks = [self._sig_pairs[i] for i in self.sig_list.curselection()
+                 if i < len(self._sig_pairs)]
         if picks:
             self.on_pick(picks)
         self.destroy()

@@ -36,6 +36,16 @@ static esp_netif_t *s_sta_netif;
 static wifi_portal_led_set_fn s_led_set;
 static wifi_portal_led_get_fn s_led_get;
 static char s_ap_ssid[32];
+static bool s_wifi_enabled;
+static int s_tx_power_dbm = 2;
+
+#define WIFI_MIN_TX_POWER_DBM 2
+#define WIFI_MAX_TX_POWER_DBM 20
+#define WIFI_DEFAULT_TX_POWER_DBM 2
+
+static esp_err_t apply_tx_power(void);
+static void load_radio_settings(bool *enabled, int *power_dbm);
+static void save_radio_settings(void);
 
 static esp_err_t send_json_error(httpd_req_t *request, const char *status,
                                  const char *message)
@@ -643,9 +653,15 @@ esp_err_t wifi_portal_start(EventGroupHandle_t status_events,
                         "Could not set AP+station mode");
     ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_AP, &ap_config), TAG,
                         "Could not configure setup hotspot");
+    bool radio_enabled = false;
+    int saved_power = WIFI_DEFAULT_TX_POWER_DBM;
+    load_radio_settings(&radio_enabled, &saved_power);
+    s_tx_power_dbm = saved_power;
+
     ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "Could not start Wi-Fi");
-    /* CAN 对 2.4 GHz 发射很敏感；先按 2 dBm 限制发射功率（单位 0.25 dBm）。 */
-    const esp_err_t tx_power_err = esp_wifi_set_max_tx_power(8);
+    s_wifi_enabled = true;
+    /* CAN 对 2.4 GHz 发射很敏感；默认 2 dBm，可由主机调整。 */
+    const esp_err_t tx_power_err = apply_tx_power();
     if (tx_power_err != ESP_OK) {
         ESP_LOGW(TAG, "Could not limit Wi-Fi TX power: %s",
                  esp_err_to_name(tx_power_err));
@@ -654,6 +670,14 @@ esp_err_t wifi_portal_start(EventGroupHandle_t status_events,
                         "Could not enable Wi-Fi/BLE coexistence power save");
     ESP_RETURN_ON_ERROR(start_http_server(), TAG,
                         "Could not start setup page");
+
+    if (!radio_enabled) {
+        ESP_RETURN_ON_ERROR(esp_wifi_stop(), TAG, "Could not stop Wi-Fi");
+        s_wifi_enabled = false;
+        ESP_LOGI(TAG, "Wi-Fi radio starts disabled (max %d dBm); "
+                 "enable from the host when needed", s_tx_power_dbm);
+        return ESP_OK;
+    }
 
     char ssid[33] = {0};
     char password[64] = {0};
@@ -668,7 +692,8 @@ esp_err_t wifi_portal_start(EventGroupHandle_t status_events,
                             "Could not start saved Wi-Fi connection");
     }
 
-    ESP_LOGI(TAG, "Open setup hotspot '%s' ready", s_ap_ssid);
+    ESP_LOGI(TAG, "Open setup hotspot '%s' ready (max %d dBm)",
+             s_ap_ssid, s_tx_power_dbm);
     return ESP_OK;
 }
 
@@ -688,4 +713,120 @@ esp_err_t wifi_portal_reset_saved_settings(void)
     }
     nvs_close(nvs);
     return err;
+}
+
+static void load_radio_settings(bool *enabled, int *power_dbm)
+{
+    *enabled = false;
+    *power_dbm = WIFI_DEFAULT_TX_POWER_DBM;
+    nvs_handle_t nvs;
+    if (nvs_open(WIFI_CREDENTIALS_NAMESPACE, NVS_READONLY, &nvs) != ESP_OK) {
+        return;
+    }
+    uint8_t value = 0;
+    if (nvs_get_u8(nvs, "enabled", &value) == ESP_OK) {
+        *enabled = value != 0;
+    }
+    if (nvs_get_u8(nvs, "power", &value) == ESP_OK &&
+        value >= WIFI_MIN_TX_POWER_DBM && value <= WIFI_MAX_TX_POWER_DBM) {
+        *power_dbm = value;
+    }
+    nvs_close(nvs);
+}
+
+static void save_radio_settings(void)
+{
+    nvs_handle_t nvs;
+    if (nvs_open(WIFI_CREDENTIALS_NAMESPACE, NVS_READWRITE, &nvs) != ESP_OK) {
+        return;
+    }
+    (void)nvs_set_u8(nvs, "enabled", s_wifi_enabled ? 1 : 0);
+    (void)nvs_set_u8(nvs, "power", (uint8_t)s_tx_power_dbm);
+    (void)nvs_commit(nvs);
+    nvs_close(nvs);
+}
+
+static esp_err_t apply_tx_power(void)
+{
+    if (!s_wifi_enabled) {
+        return ESP_OK;
+    }
+    /* esp_wifi units are 0.25 dBm. */
+    return esp_wifi_set_max_tx_power(s_tx_power_dbm * 4);
+}
+
+esp_err_t wifi_portal_set_enabled(bool enabled)
+{
+    if (s_wifi_enabled == enabled) {
+        return ESP_OK;
+    }
+    esp_err_t err;
+    if (enabled) {
+        err = esp_wifi_start();
+        if (err == ESP_OK) {
+            s_wifi_enabled = true;
+            (void)apply_tx_power();
+            (void)esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+            char ssid[33] = {0};
+            char password[64] = {0};
+            bool found = false;
+            if (load_wifi_credentials(ssid, sizeof(ssid), password,
+                                      sizeof(password), &found) == ESP_OK &&
+                found) {
+                err = apply_wifi_credentials(ssid, password);
+            }
+        }
+    } else {
+        err = esp_wifi_stop();
+        if (err == ESP_OK) {
+            s_wifi_enabled = false;
+        }
+    }
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "Wi-Fi radio %s (max %d dBm)",
+                 s_wifi_enabled ? "enabled" : "disabled", s_tx_power_dbm);
+        save_radio_settings();
+    } else {
+        ESP_LOGE(TAG, "Wi-Fi radio %s failed: %s",
+                 enabled ? "enable" : "disable", esp_err_to_name(err));
+    }
+    return err;
+}
+
+bool wifi_portal_is_enabled(void)
+{
+    return s_wifi_enabled;
+}
+
+esp_err_t wifi_portal_set_tx_power(int dbm)
+{
+    if (dbm < WIFI_MIN_TX_POWER_DBM) {
+        dbm = WIFI_MIN_TX_POWER_DBM;
+    } else if (dbm > WIFI_MAX_TX_POWER_DBM) {
+        dbm = WIFI_MAX_TX_POWER_DBM;
+    }
+    s_tx_power_dbm = dbm;
+    const esp_err_t err = apply_tx_power();
+    save_radio_settings();
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "Wi-Fi max TX power %d dBm", dbm);
+    }
+    return err;
+}
+
+int wifi_portal_get_tx_power(void)
+{
+    return s_tx_power_dbm;
+}
+
+int wifi_portal_get_rssi(void)
+{
+    if (!s_wifi_enabled) {
+        return 0;
+    }
+    wifi_ap_record_t ap = {0};
+    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+        return ap.rssi;
+    }
+    return -120;                       /* AP-only, no router connection */
 }

@@ -442,10 +442,15 @@ class SendPage(tb.Frame):
         config = (self._e2e_config_for_message(self._current_message)
                   if self._current_message else None)
         if config:
+            profiles = sorted({group.profile for group in config.groups})
             self.e2e_label.configure(
-                text=f"E2E: {config.message_name} ({len(config.groups)} 组)")
+                text=f"E2E: {config.message_name} ({len(config.groups)} 组, "
+                     f"Profile {'/'.join(profiles)})")
         else:
-            self.e2e_label.configure(text="E2E: 未配置")
+            parsed = len(getattr(self.owner, "e2e_configs", {}) or {})
+            self.e2e_label.configure(
+                text=(f"E2E: 该报文未配置（ARXML 已解析 {parsed} 条）"
+                      if parsed else "E2E: 未配置"))
         network_dbs = [db for db in self.owner.databases.databases
                        if db.network]
         if network_dbs:
@@ -533,6 +538,29 @@ class SendPage(tb.Frame):
         self._update_e2e_label()
 
     # ---------- 列表操作 ----------
+
+    def add_message_infos(self, infos) -> int:
+        """Add database messages to the send list with zeroed payload."""
+        added = 0
+        for info in infos:
+            length = max(1, min(64, int(info.length or 8)))
+            fd = bool(info.is_fd or length > 8)
+            frame = Frame(can_id=info.frame_id, data=bytes(length),
+                          chn=info.chn, ide=info.is_extended,
+                          fd=fd, brs=fd, tx=True)
+            database = self.owner.databases.database_for_message(info)
+            entry = SendEntry(
+                frame, float(info.cycle_ms or 0), info.name, info.name,
+                os.path.abspath(database.path) if database else "",
+                info.channel)
+            iid = self.tree.insert("", END, values=self._values(entry))
+            self.entries[iid] = entry
+            added += 1
+        if added:
+            self._update_e2e_label()
+            self._apply_filter()
+            self.owner.mark_project_dirty()
+        return added
 
     def _add_entry(self):
         frame = self._build_frame()

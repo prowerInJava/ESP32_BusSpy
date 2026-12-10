@@ -35,7 +35,7 @@ CYC_HDR_SIZE = struct.calcsize(CYC_FMT)      # 12 —— 必须凑到 4 的倍�
                                              # u64 ts_us 在 Xtensa 上不对齐
 
 STAT_FMT = "<QIIIIIIIHBBBBB"
-STAT_EXT_FMT = "<IIIIIIIBB2x"
+STAT_EXT_FMT = "<IIIIIIIBBBx"
 
 # UDP payload 上限：MTU 1500 - 20(IP) - 8(UDP)
 MTU_PAYLOAD = 1472
@@ -188,6 +188,8 @@ class Ctrl:
     WIFI_ON = 8
     WIFI_OFF = 9
     E2E_FAULT = 10
+    WIFI_POWER = 11
+    DOWNLOAD = 12
 
 
 class Chn:
@@ -422,6 +424,7 @@ class Stat:
     tx_echo: int = 0
     rx_pending: bool = False
     txq_free: int = 0
+    wifi_power_dbm: int = 2
 
     @property
     def bus_load_percent(self) -> float:
@@ -445,7 +448,8 @@ class Stat:
         return base + struct.pack(
             STAT_EXT_FMT, self.peak_load_permille, self.rx_standard,
             self.rx_extended, self.rx_remote, self.rx_fd, self.rx_classic,
-            self.tx_echo, 1 if self.rx_pending else 0, self.txq_free)
+            self.tx_echo, 1 if self.rx_pending else 0, self.txq_free,
+            self.wifi_power_dbm)
 
     @classmethod
     def decode(cls, buf) -> "Stat":
@@ -459,7 +463,7 @@ class Stat:
         ext_size = struct.calcsize(STAT_EXT_FMT)
         if len(buf) >= size + ext_size:
             (peak, std, ext, remote, fd, classic, echo, pending,
-             txq_free) = struct.unpack_from(STAT_EXT_FMT, buf, size)
+             txq_free, wifi_power) = struct.unpack_from(STAT_EXT_FMT, buf, size)
             stat.peak_load_permille = peak
             stat.rx_standard = std
             stat.rx_extended = ext
@@ -469,6 +473,8 @@ class Stat:
             stat.tx_echo = echo
             stat.rx_pending = bool(pending)
             stat.txq_free = txq_free
+            stat.wifi_power_dbm = (wifi_power
+                                   if 2 <= wifi_power <= 20 else 2)
         return stat
 
 

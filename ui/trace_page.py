@@ -109,6 +109,7 @@ class TracePage(tb.Frame):
         self.tree.bind("<<TreeviewOpen>>", self._on_open)
         self.tree.bind("<<TreeviewClose>>", self._on_close)
         self.tree.bind("<Button-1>", self._on_header_click, add="+")
+        self.tree.bind("<Double-1>", self._on_signal_double, add="+")
 
         self.tree.tag_configure("tx", foreground="#1f8fff")
         self.tree.tag_configure("err", foreground="#e74c3c")
@@ -343,6 +344,63 @@ class TracePage(tb.Frame):
                 self._fill_signals(iid)
             else:
                 self._expanded.discard(iid)
+
+    def _on_signal_double(self, event):
+        if self.tree.identify_region(event.x, event.y) != "cell":
+            return
+        if self.tree.identify_column(event.x) != "#10":
+            return
+        iid = self.tree.identify_row(event.y)
+        if "signal" not in (self.tree.item(iid, "tags") or ()):
+            return
+        parent = self.tree.parent(iid)
+        key = next((candidate for candidate, row in self._rows.items()
+                    if row == parent), None)
+        if key is None:
+            return
+        agg = next((item for item in self.buffer.aggregates()
+                    if (item.chn, item.can_id, item.ide) == key), None)
+        if agg is None or agg.last is None:
+            return
+        frame = agg.last
+        info, decoded = self.owner.decode_frame(frame)
+        if not info or not decoded:
+            return
+        name = self.tree.set(iid, "name")
+        signal = next((item for item in info.signals if item.name == name),
+                      None)
+        if signal is None:
+            return
+        bbox = self.tree.bbox(iid, "#10")
+        if not bbox:
+            return
+        editor = tb.Entry(self.tree)
+        editor.place(x=bbox[0], y=bbox[1], width=bbox[2], height=bbox[3])
+        current = decoded.get(name)
+        editor.insert(0, "" if current is None else f"{current:g}")
+        editor.select_range(0, END)
+        editor.focus_set()
+        done = {"value": False}
+
+        def finish(commit):
+            if done["value"]:
+                return
+            done["value"] = True
+            text = editor.get()
+            editor.destroy()
+            if not commit:
+                return
+            ok, message = self.owner.apply_signal_edit(
+                info, signal, frame, text)
+            if not ok:
+                self.bell()
+                from BusSpyTool.utils.logger import logger
+                logger.warning("信号修改被拒绝：%s", message)
+
+        editor.bind("<Return>", lambda _e: finish(True))
+        editor.bind("<Escape>", lambda _e: finish(False))
+        editor.bind("<FocusOut>", lambda _e: finish(False))
+        return "break"
 
     def _fill_signals(self, iid):
         """只对展开的行解码 —— 这就是惰性解码的落点。"""

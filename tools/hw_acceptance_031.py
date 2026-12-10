@@ -3,13 +3,19 @@
 """BusSpy 0.3.1 hardware acceptance harness (single endpoint).
 
 Runs the automatable HW-01..HW-18 cases from docs/TEST_PLAN_0.3.1.md against a
-real board plus a ZQWL USBCANFD peer. Results are written as JSON and a
-markdown summary; every check records the actual observation.
+real board plus either a ZQWL USBCANFD or a TOSUN USB-CANFD peer. Results are
+written as JSON and a markdown summary; every check records the actual
+observation.
 
 Usage:
     python -m BusSpyTool.tools.hw_acceptance_031 \
-        --usb /dev/ttyACM0 --peer-port /dev/ttyACM3 \
-        --out docs/evidence/0.3.1/hw
+        --usb /dev/ttyACM0 --peer zqwl --peer-port /dev/ttyACM3 \
+        --out docs/evidence/0.3.2/hw
+
+    python -m BusSpyTool.tools.hw_acceptance_031 \
+        --usb /dev/ttyACM0 --peer tosun \
+        --tosun-serial 7035383B263B11BF \
+        --out docs/evidence/0.3.2/hw
 """
 from __future__ import annotations
 
@@ -26,6 +32,7 @@ from BusSpyTool.core import bstp
 from BusSpyTool.core.device import Device
 from BusSpyTool.core.e2e import E2EGroup
 from BusSpyTool.tools.zqwl_peer import ZqwlPeer
+from BusSpyTool.tools.tosun_peer import TosunPeer
 
 RESULTS = []
 
@@ -79,6 +86,11 @@ class Harness:
         self.device = Device.over_usb(self.args.usb)
         if not self.device.connect():
             return False
+        # The on-board 2.4 GHz AP desenses the CAN front-end completely on this
+        # board (NO ACK, peer receives zero frames).  Firmware >= 0.3.2 accepts
+        # CTRL_WIFI_OFF; older firmware ignores the unknown command.
+        self.device.control(bstp.Ctrl.WIFI_OFF)
+        time.sleep(0.5)
         self.device.add_listener(self._on_frames)
         return True
 
@@ -112,16 +124,32 @@ class Harness:
         return len(got)
 
     def start_peer(self) -> bool:
-        if not self.args.peer_port:
-            return False
-        try:
-            self.peer = ZqwlPeer(self.args.peer_port)
-            self.peer.set_can_param(0, self.args.arb_code, self.args.data_code)
-            self.peer.start([0])
-        except Exception as error:
-            print("peer open failed:", error)
-            self.peer = None
-            return False
+        if self.args.peer == "tosun":
+            try:
+                self.peer = TosunPeer(
+                    serial=self.args.tosun_serial or None,
+                    channel=0,
+                    arb_kbps=self.args.arb_kbps,
+                    data_kbps=self.args.data_kbps,
+                    fd=True,
+                    sdk_root=self.args.tosun_sdk or None)
+                self.peer.open()
+            except Exception as error:
+                print("TOSUN peer open failed:", error)
+                self.peer = None
+                return False
+        else:
+            if not self.args.peer_port:
+                return False
+            try:
+                self.peer = ZqwlPeer(self.args.peer_port)
+                self.peer.set_can_param(0, self.args.arb_code,
+                                        self.args.data_code)
+                self.peer.start([0])
+            except Exception as error:
+                print("peer open failed:", error)
+                self.peer = None
+                return False
         time.sleep(0.2)
         self.receiver = PeerReceiver(self.peer)
         self.receiver.start()
@@ -415,11 +443,16 @@ class Harness:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--usb", required=True)
+    parser.add_argument("--peer", choices=("zqwl", "tosun"), default="zqwl")
     parser.add_argument("--peer-port", default="")
+    parser.add_argument("--tosun-serial", default="")
+    parser.add_argument("--tosun-sdk", default="")
+    parser.add_argument("--arb-kbps", type=float, default=500.0)
+    parser.add_argument("--data-kbps", type=float, default=2000.0)
     parser.add_argument("--arb-code", type=lambda v: int(v, 0), default=0x22)
     parser.add_argument("--data-code", type=lambda v: int(v, 0), default=0x00)
-    parser.add_argument("--out", default="docs/evidence/0.3.1/hw")
-    parser.add_argument("--expect-version", default="0.3.1")
+    parser.add_argument("--out", default="docs/evidence/0.3.2/hw")
+    parser.add_argument("--expect-version", default="0.3.2")
     parser.add_argument("--cycle-seconds", type=float, default=60.0)
     parser.add_argument("--quick", action="store_true",
                         help="use 5 s instead of 60 s for HW-08")
@@ -463,7 +496,9 @@ def main(argv=None) -> int:
     report = {
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "usb": args.usb,
+        "peer": args.peer,
         "peer_port": args.peer_port,
+        "tosun_serial": args.tosun_serial,
         "firmware": getattr(harness.device, "firmware_version", None),
         "results": RESULTS,
         "summary": {"pass": passed, "fail": failed, "blocked": blocked},

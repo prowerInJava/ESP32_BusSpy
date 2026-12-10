@@ -209,27 +209,60 @@ def set_physical_geometry(window, x: int, y: int, width: int, height: int):
         logger.debug("设置窗口物理位置失败: %s", error)
 
 
+def _scale_tree_columns(widget, ratio: float):
+    """Scale existing Treeview columns after a zoom change."""
+    try:
+        import tkinter.ttk as ttk
+    except Exception:
+        return
+    for child in widget.winfo_children():
+        if isinstance(child, ttk.Treeview):
+            columns = ["#0"] + list(child["columns"])
+            for column in columns:
+                try:
+                    width = int(child.column(column, "width"))
+                    child.column(column, width=max(20, int(round(width * ratio))))
+                except Exception:
+                    pass
+        _scale_tree_columns(child, ratio)
+
+
 def apply_ui_scale(window, scale: float):
     """Apply a new Tk scale at runtime.
 
-    Tk does not guarantee that every already-created widget re-lays-out when
-    ``tk scaling`` changes. We refresh the ttk style and named fonts; a
-    restart is still the only way to make every fixed-pixel column exact.
+    Tk does not rescale existing named fonts when ``tk scaling`` changes (the
+    point size stays and the measured width does not move on X11), so the
+    fonts are resized explicitly by the scale ratio.  ttkbootstrap's style is
+    rebuilt afterwards and tree row heights are scaled as well.
     """
+    old_scale = current_ui_scale(window) or 1.0
+    ratio = scale / old_scale if old_scale > 0 else 1.0
     window.tk.call("tk", "scaling", tk_scaling_for(scale))
     try:
         import tkinter.font as tkfont
         for name in tkfont.names(root=window):
             font = tkfont.nametofont(name, root=window)
             size = font.cget("size")
-            if size:
-                font.configure(size=size)
+            if not size:
+                continue
+            if size > 0:
+                new_size = max(6, int(round(size * ratio)))
+            else:
+                new_size = -max(4, int(round(abs(size) * ratio)))
+            if new_size != size:
+                font.configure(size=new_size)
     except Exception:
         pass
     try:
-        window.style.theme_use(window.style.theme.name)
+        style = window.style
+        row_height = style.lookup("Treeview", "rowheight")
+        if row_height:
+            style.configure("Treeview",
+                            rowheight=max(10, int(round(int(row_height) * ratio))))
+        style.theme_use(style.theme.name)
     except Exception:
         pass
+    _scale_tree_columns(window, ratio)
     window.update_idletasks()
 
 
