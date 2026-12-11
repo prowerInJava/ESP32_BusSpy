@@ -215,7 +215,7 @@ CHANNEL_NAMES = {
     Chn.CANFD_1: "CAN-FD 1",
     Chn.CAN_CLASSIC_1: "CAN 2.0B 1 (预留)",
     Chn.ETH: "ETH (预留)",
-    Chn.CANFD_2: "CAN-FD 2 (预留)",
+    Chn.CANFD_2: "CAN-FD 2",
     Chn.CAN_CLASSIC_2: "CAN 2.0B 2 (预留)",
     Chn.CAN_CLASSIC_3: "CAN 2.0B 3 (预留)",
 }
@@ -425,6 +425,8 @@ class Stat:
     rx_pending: bool = False
     txq_free: int = 0
     wifi_power_dbm: int = 2
+    channel: int = Chn.CANFD_1
+    clock_valid: bool = False
 
     @property
     def bus_load_percent(self) -> float:
@@ -449,7 +451,7 @@ class Stat:
             STAT_EXT_FMT, self.peak_load_permille, self.rx_standard,
             self.rx_extended, self.rx_remote, self.rx_fd, self.rx_classic,
             self.tx_echo, 1 if self.rx_pending else 0, self.txq_free,
-            self.wifi_power_dbm)
+            self.wifi_power_dbm) + bytes((self.channel, int(self.clock_valid)))
 
     @classmethod
     def decode(cls, buf) -> "Stat":
@@ -475,6 +477,10 @@ class Stat:
             stat.txq_free = txq_free
             stat.wifi_power_dbm = (wifi_power
                                    if 2 <= wifi_power <= 20 else 2)
+        if len(buf) >= size + ext_size + 1:
+            stat.channel = buf[size + ext_size]
+        if len(buf) >= size + ext_size + 2:
+            stat.clock_valid = bool(buf[size + ext_size + 1])
         return stat
 
 
@@ -548,6 +554,7 @@ class ConfigAck:
     opt_flags: int = 0x03
     arb_nbcfg: int = 0
     data_nbcfg: int = 0
+    channel: int = Chn.CANFD_1
 
     @property
     def ok(self) -> bool:
@@ -575,7 +582,8 @@ class ConfigAck:
             raise BstpError("CFG_ACK payload truncated")
         (status, mode, offset, sample, arb, data,
          recommended) = struct.unpack_from(CFG_ACK_FMT, payload, 0)
-        ack = cls(status, mode, offset, sample, arb, data, recommended)
+        ack = cls(status, mode, offset, sample, arb, data, recommended,
+                  channel=payload[13])
         ext_size = struct.calcsize(CFG_ACK_EXT_FMT)
         if len(payload) >= 16 + ext_size:
             (ack.ctrl_type, ack.ctrl_mode, ack.filter_count, ack.opt_flags,
@@ -601,6 +609,7 @@ class CfgInfo:
     arb_nbcfg: int = 0
     data_nbcfg: int = 0
     reserved: int = 0
+    channel: int = Chn.CANFD_1
 
     def supports(self, bit: int) -> bool:
         return bool(self.capabilities & bit)
@@ -623,14 +632,15 @@ class CfgInfo:
             self.timing_mode, self.sample_point, self.tdc_mode,
             self.tdc_offset, self.filter_count, self.opt_flags,
             self.arb_kbps, self.data_kbps, self.arb_nbcfg,
-            self.data_nbcfg, self.reserved)
+            self.data_nbcfg, (self.reserved & 0xFFFFFF00) | self.channel)
 
     @classmethod
     def decode(cls, payload: bytes) -> "CfgInfo":
         size = struct.calcsize(CFG_INFO_FMT)
         if len(payload) < size:
             raise BstpError("CFG_INFO payload truncated")
-        return cls(*struct.unpack_from(CFG_INFO_FMT, payload, 0))
+        return cls(*struct.unpack_from(CFG_INFO_FMT, payload, 0),
+                   channel=payload[28])
 
 
 DEVICE_INFO_HDR_FMT = "<BBH"
@@ -887,14 +897,18 @@ def pack_frames(frames: List[Frame], msg_type: int = MsgType.TX_FRAME,
     return packets
 
 
-def ctrl_packet(command: int, arg: int = 0, seq: int = 0) -> Packet:
-    return Packet(MsgType.CTRL, seq, payload=struct.pack("<BBH", command, 0, arg))
+def ctrl_packet(command: int, arg: int = 0, seq: int = 0,
+                channel: int = Chn.CANFD_1) -> Packet:
+    # Only bus controls are endpoint scoped; radio/download remain global.
+    endpoint = channel if command in (Ctrl.BUS_ON, Ctrl.BUS_OFF, Ctrl.RESET) else 0
+    return Packet(MsgType.CTRL, seq,
+                  payload=struct.pack("<BBH", command, endpoint, arg))
 
 
 def filter_packet(can_id: int, chn: int, action: int, seq: int = 0) -> Packet:
     """Legacy single-ID filter (kept for compatibility)."""
     entry = FilterEntry(can_id=can_id, mask=0x1FFFFFFF if can_id else 0)
-    return filters_packet([entry] if action == FilterAction.ADD else [],
+    return filters_packet([entry] if action != FilterAction.CLEAR else [],
                           FilterAction.CLEAR if action == 2 else action,
                           FilterTarget.HARDWARE, seq, channel=chn)
 
@@ -912,11 +926,18 @@ def filters_packet(entries: List[FilterEntry], action: int,
     return Packet(MsgType.FILTER_SET, seq, payload=payload)
 
 
-def e2e_packet(entries: List[E2EEntry], seq: int = 0) -> Packet:
-    payload = struct.pack("<B3x", min(len(entries), 16))
+def e2e_packet(entries: List[E2EEntry], seq: int = 0,
+               channel: int = Chn.CANFD_1) -> Packet:
+    payload = struct.pack("<BB2x", min(len(entries), 16), channel)
     for entry in entries[:16]:
         payload += entry.encode()
     return Packet(MsgType.E2E_SET, seq, payload=payload)
+
+
+def stat_packet(channel: int = Chn.CANFD_1, seq: int = 0) -> Packet:
+    # Empty requests retain the original CAN-FD 1 wire representation.
+    return Packet(MsgType.STAT, seq,
+                  payload=b"" if channel == Chn.CANFD_1 else bytes((channel,)))
 
 
 def cfg_get_packet(channel: int = 0, seq: int = 0) -> Packet:

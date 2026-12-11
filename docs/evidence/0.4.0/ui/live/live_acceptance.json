@@ -1,0 +1,77 @@
+{
+  "pass": 10,
+  "fail": 0,
+  "environment": {
+    "host": "Ubuntu 22.04 / Python 3.10 / DISPLAY :1",
+    "host_version": "1.1.0.0",
+    "firmware": "0.4.0",
+    "hardware": "BSP-HW-0.2.0",
+    "endpoints": [
+      0,
+      3
+    ],
+    "serial": "C49E7E38477C"
+  },
+  "results": [
+    {
+      "case": "LIVE-01",
+      "name": "USB connect",
+      "status": "PASS",
+      "detail": "firmware=0.4.0"
+    },
+    {
+      "case": "LIVE-02",
+      "name": "dual endpoint manifest",
+      "status": "PASS",
+      "detail": "[0, 3]"
+    },
+    {
+      "case": "LIVE-03",
+      "name": "latest firmware and hardware identity",
+      "status": "PASS",
+      "detail": "BusSpy CAN-FD / BSP-HW-0.2.0 / 0.4.0"
+    },
+    {
+      "case": "LIVE-04A",
+      "name": "channel 0 internal loopback TX",
+      "status": "PASS",
+      "detail": "24/24"
+    },
+    {
+      "case": "LIVE-04B",
+      "name": "Trace displays both physical channels",
+      "status": "PASS",
+      "detail": "rows=9 channels=['CAN-FD 1', 'CAN-FD 2']"
+    },
+    {
+      "case": "LIVE-05",
+      "name": "both STAT channels received",
+      "status": "PASS",
+      "detail": "[0, 3]"
+    },
+    {
+      "case": "LIVE-09",
+      "name": "status bar shows every CAN channel independently",
+      "status": "PASS",
+      "detail": "{0: 'CAN-FD 1 [0] · PASSIVE · 0.0% · Rx 27  Tx 24', 3: 'CAN-FD 2 [3] · WARN · 0.0% · Rx 26  Tx 0'}"
+    },
+    {
+      "case": "LIVE-06",
+      "name": "statistics selector is independent",
+      "status": "PASS",
+      "detail": "stat=3 control=0"
+    },
+    {
+      "case": "LIVE-07",
+      "name": "channel context target found",
+      "status": "PASS",
+      "detail": "I00F"
+    },
+    {
+      "case": "LIVE-08",
+      "name": "channel 3 bus off/on control",
+      "status": "PASS",
+      "detail": "loopback_on_tx=True offline_tx=False"
+    }
+  ]
+}

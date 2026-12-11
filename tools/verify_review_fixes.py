@@ -91,7 +91,8 @@ def main() -> int:
     check("connect", device.connect(), device.description)
 
     def on_frames(frames: List[Frame]) -> None:
-        matching = [f for f in frames if f.can_id == 0x322]
+        matching = [f for f in frames
+                    if f.chn == Chn.CANFD_1 and f.can_id == 0x322]
         if matching:
             batches.append(len(matching))
             received.extend(matching)

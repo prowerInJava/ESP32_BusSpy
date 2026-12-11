@@ -28,6 +28,7 @@ from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, W, X, Y
 
 from BusSpyTool import paths
 from BusSpyTool.config import app_meta
+from BusSpyTool.core.bstp import CHANNEL_NAMES
 from BusSpyTool.core.database import SUPPORTED_SUFFIXES, DatabaseManager
 from BusSpyTool.core.device import Device
 from BusSpyTool.core.mock import MockDevice
@@ -119,10 +120,15 @@ class MainWindow(tb.Window):
         self.buffer = TraceBuffer()
         self.databases = DatabaseManager()
         self.device = None
+        self.capabilities = None
+        self._can_channels = {}
+        self._status_can_labels = {}
+        self._canfd_dialog = None
         self._pages = {}
         self.e2e_configs = {}
         # 页面在 _build() 里创建时就会注册/标脏，必须先于 _build 初始化
         self._frame_listeners = []
+        self._stat_listeners = []
         self.project = Project()
         self._loading_project = False
 
@@ -252,6 +258,7 @@ class MainWindow(tb.Window):
         self.log_dock = LogDock(self, self)
         self.log_dock.pack(fill=X, padx=8, pady=(0, 2))
         self._build_statusbar()
+        self._apply_capabilities(None)
 
     def _build_menubar(self):
         bar = tb.Frame(self, padding=(6, 3))
@@ -280,10 +287,6 @@ class MainWindow(tb.Window):
         dev_menu = self._add_menu(bar, "设备")
         dev_menu.add_command(label="连接", command=self.connect)
         dev_menu.add_command(label="断开", command=self.disconnect)
-        dev_menu.add_separator()
-        dev_menu.add_command(label="Bus On", command=lambda: self._bus(True))
-        dev_menu.add_command(label="Bus Off", command=lambda: self._bus(False))
-        dev_menu.add_command(label="复位设备", command=self._reset_device)
         dev_menu.add_separator()
         dev_menu.add_command(label="CAN-FD / TDC 配置…",
                              command=self._open_canfd_config)
@@ -388,6 +391,8 @@ class MainWindow(tb.Window):
         tb.Button(bar, text="清空", bootstyle="warning-outline",
                   command=self._clear_all).pack(side=LEFT, padx=4)
 
+        self.can_channel_var = tk.StringVar()
+
         self._refresh_targets()
         self._on_conn_mode()
 
@@ -445,14 +450,9 @@ class MainWindow(tb.Window):
         self.status_conn = tb.Label(bar, text="未连接", bootstyle="secondary")
         self.status_conn.pack(side=LEFT)
         self._sep(bar)
-        self.status_load = tb.Label(bar, text="负载 -", bootstyle="secondary")
-        self.status_load.pack(side=LEFT)
-        self._sep(bar)
-        self.status_frames = tb.Label(bar, text="Rx 0  Tx 0", bootstyle="secondary")
-        self.status_frames.pack(side=LEFT)
-        self._sep(bar)
-        self.status_err = tb.Label(bar, text="-", bootstyle="secondary")
-        self.status_err.pack(side=LEFT)
+        self.status_can = tb.Frame(bar)
+        self.status_can.pack(side=LEFT)
+        tb.Label(self.status_can, text="CAN -", bootstyle="secondary").pack(side=LEFT)
         self._sep(bar)
         self.status_wifi = tb.Label(bar, text="Wi-Fi -", bootstyle="secondary")
         self.status_wifi.pack(side=LEFT)
@@ -540,6 +540,8 @@ class MainWindow(tb.Window):
         device.add_listener(self.buffer.extend)
         for callback in self._frame_listeners:
             device.add_listener(callback)
+        for callback in self._stat_listeners:
+            device.add_stat_listener(callback)
         if not device.connect():
             messagebox.showerror("连接失败", "无法打开链路，详见日志页")
             return
@@ -593,10 +595,53 @@ class MainWindow(tb.Window):
                 text=f"已连接  {self._device_text()}  ·  硬件 profile 不一致",
                 bootstyle="warning")
 
+    @property
+    def selected_channel(self) -> Optional[int]:
+        """One control endpoint; never reroute individual frames."""
+        if self.device is None:
+            return None
+        channel = self.device.selected_channel
+        return channel if channel in self._can_channels else None
+
+    def set_selected_channel(self, channel: int) -> bool:
+        if self.device is None or channel not in self._can_channels:
+            return False
+        self.device.selected_channel = channel
+        self.can_channel_var.set(self._can_channels[channel])
+        self.device.request_stat(channel=channel)
+        self._refresh_status()
+        self._pages["stat"].refresh()
+        dialog = self._canfd_dialog
+        if dialog is not None and dialog.winfo_exists():
+            dialog.sync_channel()
+        return True
+
+    def _on_can_channel_selected(self, _event=None):
+        label = self.can_channel_var.get()
+        for channel, name in self._can_channels.items():
+            if name == label:
+                self.set_selected_channel(channel)
+                break
+
     def _apply_capabilities(self, capabilities) -> None:
         """Push the negotiated endpoint manifest into the pages and status."""
         self.capabilities = capabilities
-        for key in ("send", "signal", "trace", "eth"):
+        self._can_channels = {
+            chn: f"{capabilities.label(chn)} [{chn}]"
+            for chn in capabilities.available_channels
+            if capabilities.is_can(chn)
+        } if capabilities is not None else {}
+        self._rebuild_status_channels()
+        if self.device is not None and self._can_channels:
+            channel = self.device.selected_channel
+            if channel not in self._can_channels:
+                channel = next(iter(self._can_channels))
+            self.set_selected_channel(channel)
+        else:
+            self.can_channel_var.set("")
+            self._refresh_status()
+            self._pages["stat"].refresh()
+        for key in ("send", "signal", "trace", "stat", "eth"):
             page = self._pages.get(key)
             apply = getattr(page, "apply_capabilities", None)
             if apply is not None:
@@ -604,9 +649,8 @@ class MainWindow(tb.Window):
                     apply(capabilities)
                 except Exception as error:
                     logger.warning("%s 页能力应用失败: %s", key, error)
-        has_can = capabilities is not None and any(
-            capabilities.can_tx(chn)
-            for chn in capabilities.available_channels)
+        has_can = (self.selected_channel is not None and
+                   capabilities.can_configure(self.selected_channel))
         if getattr(self, "_dev_menu", None) is not None:
             try:
                 self._dev_menu.entryconfigure(
@@ -626,7 +670,11 @@ class MainWindow(tb.Window):
     def disconnect(self):
         if self.device is None:
             return
+        if self._canfd_dialog is not None and self._canfd_dialog.winfo_exists():
+            self._canfd_dialog.destroy()
+        self._canfd_dialog = None
         self.device.disconnect()
+        self._pages["stat"].on_disconnect()
         self.device = None
         self._apply_capabilities(None)
         self._pages["send"].on_disconnect()
@@ -766,23 +814,54 @@ class MainWindow(tb.Window):
         self.status_conn.configure(
             text="设备处于 ROM 下载模式，可执行烧录", bootstyle="warning")
 
-    def _bus(self, on: bool):
-        if self.require_device():
-            self.device.bus_on() if on else self.device.bus_off()
+    def _require_can_channel(self, channel=None) -> bool:
+        if not self.require_device():
+            return False
+        if channel is None:
+            channel = self.selected_channel
+        if (channel not in self._can_channels or
+                not self.capabilities.can_configure(channel)):
+            messagebox.showwarning("无可用 CAN 通道",
+                                   "请选择设备清单中已装配的 CAN 端点。")
+            return False
+        return True
 
-    def _reset_device(self):
-        if self.require_device():
-            self.device.reset()
+    def set_bus_state(self, channel: int, on: bool):
+        if not self._require_can_channel(channel):
+            return
+        self.set_selected_channel(channel)
+        if on:
+            self.device.bus_on(channel=channel)
+        else:
+            self.device.bus_off(channel=channel)
+        self.device.request_stat(channel=channel)
+
+    def reset_can_channel(self, channel: int):
+        if not self._require_can_channel(channel):
+            return
+        self.set_selected_channel(channel)
+        self.device.reset(channel=channel)
+        self.device.request_stat(channel=channel)
+
+    def open_channel_config(self, channel: int):
+        if self.set_selected_channel(channel):
+            self._open_canfd_config()
 
     def _open_canfd_config(self):
-        if not self.require_device():
+        if not self._require_can_channel():
+            return
+        if self._canfd_dialog is not None and self._canfd_dialog.winfo_exists():
+            self._canfd_dialog.lift()
             return
         from BusSpyTool.ui.canfd_config import CanFdConfigDialog
-        CanFdConfigDialog(self, self)
+        self._canfd_dialog = CanFdConfigDialog(self, self)
 
     # ---------- 数据库 ----------
 
     def _load_database(self):
+        if not self._require_can_channel():
+            return
+        channel = self.selected_channel
         filenames = filedialog.askopenfilenames(
             title="加载 CAN 数据库",
             filetypes=[("CAN 数据库", "*.dbc *.arxml *.kcd *.sym"),
@@ -793,7 +872,8 @@ class MainWindow(tb.Window):
             if not path.lower().endswith(SUPPORTED_SUFFIXES):
                 logger.warning("跳过不支持的文件：%s", path)
                 continue
-            database = load_database_with_progress(self, path)
+            database = load_database_with_progress(
+                self, path, chn=channel)
             if database is None:
                 continue                    # cancelled channel/node dialog
             if database.load_error:
@@ -853,9 +933,12 @@ class MainWindow(tb.Window):
                               chr(10) + database.name)
             elif database.simulated_nodes:
                 full_label = f"模拟 {roles}" + chr(10) + database.name
+            endpoint = (self.capabilities.label(database.chn)
+                        if self.capabilities is not None else
+                        CHANNEL_NAMES.get(database.chn, str(database.chn)))
             root = self.db_tree.insert("", END, iid=f"db::{database.path}",
-                                       text=label, open=True)
-            self._db_tooltips[root] = full_label
+                                       text=f"{endpoint} | {label}", open=True)
+            self._db_tooltips[root] = f"{endpoint} [{database.chn}]\n{full_label}"
             if database.load_error:
                 continue
             node_names = (list(database.network.nodes)
@@ -1111,6 +1194,12 @@ class MainWindow(tb.Window):
         logger.info("信号注入 %s.%s = %s", info.name, signal.name, raw)
         return True, ""
 
+    def register_stat_listener(self, callback):
+        """注册 STAT 回调；回调在接收线程执行，不要访问 Tk 控件。"""
+        self._stat_listeners.append(callback)
+        if self.device is not None:
+            self.device.add_stat_listener(callback)
+
     def register_frame_listener(self, callback):
         """页面注册帧回调。连接前注册的，在 connect 时一并挂到设备上。
 
@@ -1353,18 +1442,48 @@ class MainWindow(tb.Window):
         finally:
             self.after(REFRESH_MS, self._tick)
 
-    def _refresh_status(self):
-        if self.device is None:
+    def _rebuild_status_channels(self) -> None:
+        for child in self.status_can.winfo_children():
+            child.destroy()
+        self._status_can_labels = {}
+        if not self._can_channels:
+            tb.Label(self.status_can, text="CAN -",
+                     bootstyle="secondary").pack(side=LEFT)
             return
-        stat = self.device.stat
-        counters = self.device.counters
-        self.status_load.configure(text=f"负载(估算) {stat.bus_load_percent:.1f}%")
-        self.status_frames.configure(
-            text=f"Rx {counters.rx_frames:,}  Tx {counters.tx_frames:,}")
-        ok = stat.err_name == "ACTIVE"
-        self.status_err.configure(text=stat.err_name,
-                                  bootstyle="success" if ok else "danger")
-        self._update_wifi_label(stat)
+        for index, (channel, label) in enumerate(self._can_channels.items()):
+            if index:
+                self._sep(self.status_can)
+            item = tb.Label(self.status_can, text=f"{label} · 等待 STAT",
+                            bootstyle="secondary")
+            item.pack(side=LEFT)
+            self._status_can_labels[channel] = item
+
+    def _refresh_status(self):
+        device = self.device
+        if device is None or not self._can_channels:
+            if self._status_can_labels:
+                self._rebuild_status_channels()
+            return
+        for channel, label in self._can_channels.items():
+            item = self._status_can_labels.get(channel)
+            if item is None:
+                continue
+            counters = device.channel_counters.get(channel)
+            frames = (f"Rx {counters.rx_frames:,}  Tx {counters.tx_frames:,}"
+                      if counters is not None else "Rx -  Tx -")
+            if not self._pages["stat"].has_stat(channel):
+                item.configure(text=f"{label} · 等待 STAT · {frames}",
+                               bootstyle="secondary")
+                continue
+            stat = device.stats_by_channel.get(channel)
+            ok = stat.err_name == "ACTIVE"
+            clock = "" if stat.clock_valid else " · 时钟未确认"
+            item.configure(
+                text=(f"{label} · {stat.err_name}{clock} · "
+                      f"{stat.bus_load_percent:.1f}% · {frames}"),
+                bootstyle="success" if ok and stat.clock_valid else
+                          "warning" if ok else "danger")
+            self._update_wifi_label(stat)
 
     # ---------- 主题 / 显示缩放 / 关闭 ----------
 

@@ -69,6 +69,8 @@ class GraphPage(tb.Frame):
         self._latest_us = 0
         self.window_s = tk.IntVar(value=10)
         self.paused = tk.BooleanVar(value=False)
+        self._paused = False
+        self.paused.trace_add("write", self._on_paused_changed)
         self._cursor_x: Optional[int] = None
         self._build()
         owner.register_frame_listener(self._on_frames)
@@ -131,9 +133,12 @@ class GraphPage(tb.Frame):
 
     # ---------- 数据采集（接收线程） ----------
 
+    def _on_paused_changed(self, *_args):
+        self._paused = bool(self.paused.get())
+
     def _on_frames(self, frames):
         """在接收线程里跑。只做 ID 快速筛选 + 被监视报文的解码。"""
-        if self.paused.get() or not self._watched:
+        if self._paused or not self._watched:
             return
         for frame in frames:
             key = (frame.can_id, frame.ide)

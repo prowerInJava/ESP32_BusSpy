@@ -62,8 +62,11 @@ def main(argv=None):
     device.add_listener(window.buffer.extend)
     for callback in window._frame_listeners:
         device.add_listener(callback)
+    for callback in window._stat_listeners:
+        device.add_stat_listener(callback)
     device.connect()
     window.device = device
+    window._apply_capabilities(device.capabilities)
     window.connect_btn.configure(state="disabled")
     window.disconnect_btn.configure(state="normal")
     window.status_conn.configure(text="已连接  模拟设备", bootstyle="success")

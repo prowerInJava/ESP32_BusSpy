@@ -109,6 +109,7 @@ class TracePage(tb.Frame):
         self.tree.bind("<<TreeviewOpen>>", self._on_open)
         self.tree.bind("<<TreeviewClose>>", self._on_close)
         self.tree.bind("<Button-1>", self._on_header_click, add="+")
+        self.tree.bind("<Button-3>", self._on_channel_context)
         self.tree.bind("<Double-1>", self._on_signal_double, add="+")
 
         self.tree.tag_configure("tx", foreground="#1f8fff")
@@ -142,6 +143,30 @@ class TracePage(tb.Frame):
             if value is not None:
                 self.name_filter_var.set(value.strip())
                 self.rebuild()
+
+    def _on_channel_context(self, event):
+        if (self.tree.identify_region(event.x, event.y) != "cell" or
+                self.tree.identify_column(event.x) != "#2"):
+            return
+        iid = self.tree.identify_row(event.y)
+        if not iid:
+            return
+        channel = next((chn for chn, name in CHN_NAMES.items()
+                        if name == self.tree.set(iid, "chn")), None)
+        if channel is None:
+            return
+        self.tree.selection_set(iid)
+        menu = tk.Menu(self, tearoff=0)
+        menu.add_command(label="开启通道",
+                         command=lambda: self.owner.set_bus_state(channel, True))
+        menu.add_command(label="关闭通道",
+                         command=lambda: self.owner.set_bus_state(channel, False))
+        menu.add_separator()
+        menu.add_command(label="复位 CAN 通道",
+                         command=lambda: self.owner.reset_can_channel(channel))
+        menu.add_command(label="CAN-FD / TDC 配置…",
+                         command=lambda: self.owner.open_channel_config(channel))
+        menu.tk_popup(event.x_root, event.y_root)
 
     def _update_filter_headings(self):
         self.tree.heading("dir", text="方向▾" +

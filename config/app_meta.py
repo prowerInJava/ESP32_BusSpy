@@ -4,14 +4,11 @@
 @File         :app_meta.py
 @Description  :程序元信息
 
-**版本号暂不启用** —— 等成品做到一定规模再开始管理。届时上位机与固件
-分开管理，互不绑定：
+上位机与固件分开管理，互不绑定：
 
-    HOST_VERSION       上位机（本程序）的版本，由构建脚本写入
+    HOST_VERSION       上位机（本程序）的版本，由 HOST_VERSION 文件提供
     FIRMWARE_VERSION   ESP32 固件的版本，由设备在 HELLO_ACK 里上报，
                        **不写死在这里** —— 同一个上位机要能连不同版本的固件
-
-在那之前，界面与 CLI 一律显示「开发版」，不编造版本号。
 """
 
 APP_NAME = "BusSpyTool"
@@ -24,7 +21,7 @@ DESCRIPTION = "多总线分析与仿真工程（通道能力由设备上报）"
 # 上位机版本与固件版本独立管理。版本值记录在仓库根目录 HOST_VERSION，
 # 打包后文件不存在时回退到这里的默认值。升级时两处一起改。
 HOST_VERSION_FILE = "HOST_VERSION"
-HOST_VERSION_FALLBACK = "1.0.1.0"
+HOST_VERSION_FALLBACK = "1.1.0.0"
 VERSION_LABEL = "开发版"
 
 

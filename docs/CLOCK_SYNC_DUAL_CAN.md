@@ -1,8 +1,8 @@
 # 双路 CAN-FD 时钟同步设计（CAN1 主时钟，CAN2 软件跟随）
 
-> 状态：**设计规划，尚未实现**。当前固件只有 CAN-FD 1 的
-> `clock_sync.c` 单实例；本文说明增加第二路 MCP2518FD 时的目标方案，
-> 按“方案 B”执行。
+> 状态：**方案 B 已完成编译、本机时钟测试和双路固件烧录；外部总线与长时精度验收仍待完成**。
+> CAN1 保持主时基，CAN2 通过独立 TBC 采样映射到 CAN1；下文设计目标
+> 不代表已经通过精度、掉电恢复或双路周期负载测试。
 
 ## 0. 物理时钟与逻辑时基
 
@@ -83,7 +83,7 @@ can1_ppm
 
 ```text
 can2_master = can2_ref_master +
-              (can2_local - can2_ref_local) * can2_per_can1
+              (can2_local - can2_ref_local) * master_per_local
 ```
 
 采样时尽量同时读取两片 TBC：
@@ -95,52 +95,43 @@ tbc2 = read_tbc(CAN2)
 esp_after
 ```
 
-用 `esp_mid` 把两次 SPI 读取的先后误差压到最小；长时间用 EWMA
-估计 `can2_per_can1` 和漂移 ppm。
+实现分别记录两次 SPI 读取前后的 ESP 时间，以各自中点补偿顺序读取偏差，
+再直接估计 CAN2→CAN1 的 `master_per_local`；比例使用 EWMA 平滑。
+单次读取超过 2 ms 的样本丢弃，映射超过 3 秒没有有效采样则失效。
 
-## 4. 建议的数据结构
+## 4. 当前接口
 
-把当前全局单实例改成按控制器实例：
-
-```c
-typedef struct {
-    uint8_t channel;              /* 0 = CAN1 master, 1 = CAN2 follower */
-    bool valid;
-    uint32_t samples;
-    uint64_t ref_master_us;       /* CAN1 TBC at reference */
-    uint64_t ref_local_us;        /* this controller TBC at reference */
-    double local_per_master;      /* CAN2 local ticks per CAN1 tick */
-    int32_t drift_ppm;
-} clock_sync_t;
-```
-
-建议 API：
+驱动按物理控制器拆分上下文；`clock_sync` 保存 ESP→CAN1 与 CAN2→CAN1
+两份映射，各自包含参考点、比例、采样时间、有效状态和复位代次。
 
 ```c
-void clock_sync_init(void);
-bool clock_sync_sample(uint8_t channel);
-bool clock_sync_sample_all(void);
-
-uint64_t clock_sync_master_now(void);
-uint64_t clock_sync_local_to_master(uint8_t channel, uint64_t local_us);
-uint64_t clock_sync_master_to_local(uint8_t channel, uint64_t master_us);
-uint64_t clock_sync_master_to_esp(uint64_t master_us);
-uint64_t clock_sync_esp_to_master(int64_t esp_us);
+void clock_sync_reset(void);
+void clock_sync_invalidate(unsigned index);
+bool clock_sync_sample(void);
+bool clock_sync_channel_valid(unsigned index);
+uint64_t clock_sync_local_to_master(unsigned index, uint64_t local_us,
+                                    uint32_t timestamp_generation);
+int64_t clock_sync_mcp_to_esp(uint64_t mcp_us);
+int64_t clock_sync_esp_to_mcp(int64_t esp_us);
 ```
 
 约定：
 
-- `channel == 0` 时 `local == master`；
-- `channel == 1` 时使用 CAN2↔CAN1 映射；
-- 映射无效时返回 `0`，调用方回退到 ESP 本地时间并记录错误。
+- `index` 是物理索引 0/1，不是 BSTP 端点 0/3；
+- `index == 0` 时 `local == master`；
+- `index == 1` 时使用 CAN2↔CAN1 映射；
+- 驱动在同一锁内采集 TBC 与复位代次；帧与映射代次不一致时返回 `0`；
+- 映射无效时返回 `0`，帧时间戳标记为无效，`STAT.clock_valid=false`；
+- 不回退到 ESP 或 CAN2 本地时间，以免同一会话混入不同时间域；
+- 周期发送等待主时基有效后再恢复，不在失步期间补发积压报文。
 
 ## 5. 周期发送
 
-当前 `cyc_slot_t.next_due_mcp_us` 只有一份。双路后建议改为：
+周期槽按 `(channel, slot_id)` 区分，截止时间统一使用 CAN1 主时基：
 
 ```c
 typedef struct {
-    uint8_t channel;              /* 0/1 */
+    uint8_t channel;              /* BSTP endpoint 0/3 */
     int64_t next_due_master_us;  /* 统一主时基 */
     ...
 } cyc_slot_t;
@@ -149,13 +140,13 @@ typedef struct {
 调度流程：
 
 ```text
-now_master = clock_sync_master_now()
+now_master = clock_sync_esp_to_mcp(esp_timer_get_time())
 
 到期判断：
   now_master >= slot->next_due_master_us
 
 最终等待：
-  due_esp = clock_sync_master_to_esp(next_due_master_us)
+  due_esp = clock_sync_mcp_to_esp(next_due_master_us)
   esp_timer 忙等到 due_esp
 
 发送：
@@ -194,9 +185,9 @@ TIME_MASTER_CAN1
 
 ## 7. 故障与边界
 
-1. **CAN1 不可用**：CAN2 无法映射到主时基。建议：
-   - 回退到 CAN1 最近一次有效映射；
-   - 超过有效期后上报 `TIME_SYNC_LOST`，时间戳标记为无效；
+1. **CAN1 不可用**：无法取得新的主时基样本。
+   - 临时沿用最近一次有效映射，最多 3 秒；显式复位立即作废映射；
+   - 超过有效期后 `STAT.clock_valid=false`，帧时间戳为 `0`；
    - 不要悄悄改用 CAN2 作为主时钟。
 
 2. **CAN1 TBC 回绕/复位**：
@@ -209,7 +200,7 @@ TIME_MASTER_CAN1
    - 不改变 CAN1 主时钟。
 
 4. **两片 MCP 上电时间不同**：
-   - 初始化后等待两边都 ready 再建立映射；
+   - CAN1 ready 后可独立建立主映射；CAN2 也 ready 后建立从映射；
    - 第一次 sample 不参与 ppm 估计。
 
 5. **SPI 读取延迟**：
@@ -219,15 +210,15 @@ TIME_MASTER_CAN1
 ## 8. 代码改造顺序
 
 1. **拆分 MCP 驱动上下文**
-   - 当前 `mcp2518fd.c` 是单实例；
-   - 增加 `mcp2518fd_t` 或 channel 参数，保存 SPI device、TBC 扩展状态、
+   - `mcp2518fd_get(0/1)` 返回两个独立实例；
+   - 每个实例保存 SPI device、TBC 扩展状态、互斥锁、
      ready/offline、TDC 等；
    - CAN1 使用 SPI2，CAN2 使用 SPI3，CS/INT 独立。
 
 2. **拆分 clock_sync**
-   - 从单例改为 `clock_sync_t can1/can2`；
-   - 增加 `sample_all()`；
-   - 保留单路兼容 API。
+   - 保存 ESP→CAN1 与 CAN2→CAN1 两份映射；
+   - `clock_sync_sample()` 采样两路，按物理索引查询有效性；
+   - 复位代次防止并发采样重新发布复位前的参考点。
 
 3. **扩展 CYC**
    - slot 增加 `channel`；
@@ -237,7 +228,7 @@ TIME_MASTER_CAN1
 4. **统一时间戳**
    - RX/TX 上报前统一 `local_to_master()`；
    - TX echo 时间戳使用主时基；
-   - 增加 HELLO 能力位。
+   - STAT 增加 `channel` 与 `clock_valid`；HELLO 能力位保留为后续选项。
 
 5. **测试**
    - 两路独立 TBC offset/drift 记录；
@@ -267,9 +258,10 @@ TIME_MASTER_CAN1
 
 | 项 | 状态 |
 |---|---|
-| CAN1 单路 clock_sync | ✅ 已实现 |
-| CAN1 主时基周期调度 | ✅ 已实现 |
-| TX/RX MCP TBC 时间戳 | ✅ 已实现 |
-| CAN2 驱动/通道 | ❌ 未实现 |
-| CAN2→CAN1 跟随 | ⏳ 本文设计 |
-| 双路主时域验收 | ⏳ 后续 |
+| CAN1 单路 clock_sync | 保留并增加失效处理；本机时钟回归通过 |
+| CAN1 主时基周期调度 | 双路适配已编译；双路周期台架验证待完成 |
+| TX/RX MCP TBC 时间戳 | 双路统一映射已适配；实机 `clock_valid=True` |
+| CAN2 驱动/通道 | 已编译并烧录；端点 3 识别与 Loopback TX/RX 通过 |
+| CAN2→CAN1 跟随 | 本机测试通过；实机映射有效，长时误差未测 |
+| 外部总线收发 | MFD2/端点 3 ↔ TFD2/CH1 已通过 Classic、FD/BRS 双向与四组 50 帧发送压力测试；MFD1/端点 0 ↔ TFD1/CH0 仍有发送错误，外部链路验收待完成 |
+| 双路主时域验收 | 未执行 |

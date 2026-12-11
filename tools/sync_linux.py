@@ -76,6 +76,7 @@ SKIP_DIRS = {
     "build-idf",
     "managed_components",
     "log",
+    "release",
     "dist",
     "dist-win",
     "build-win",

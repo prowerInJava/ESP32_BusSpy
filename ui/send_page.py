@@ -111,6 +111,7 @@ class SendPage(tb.Frame):
         self.owner = owner
         self.entries: Dict[str, SendEntry] = {}
         self._current_message = None
+        self._physical_channel_explicit = False
         self._manual_e2e_configs = {}
         self._filter_job = None
         self.capabilities = None
@@ -152,6 +153,8 @@ class SendPage(tb.Frame):
             row, textvariable=self.chn_var, width=22, state="readonly",
             values=list(CHN_NAMES.values()))
         self.chn_box.pack(side=LEFT, padx=(4, 12))
+        self.chn_box.bind("<<ComboboxSelected>>",
+                          self._on_physical_channel_selected)
 
         tb.Label(row, text="ID(hex)").pack(side=LEFT)
         self.id_var = tk.StringVar(value="")
@@ -365,6 +368,7 @@ class SendPage(tb.Frame):
         PickDialog(self, messages, self._apply_picked)
 
     def _apply_picked(self, info):
+        changed_message = self._current_message is not info
         self._current_message = info
         self.id_var.set(f"{info.frame_id:X}")
         self.ext_var.set(info.is_extended)
@@ -374,14 +378,19 @@ class SendPage(tb.Frame):
             self.name_var.set(info.name)
         if info.cycle_ms:
             self.period_var.set(f"{info.cycle_ms:g}")
-        self._bind_physical_channel()
+        if changed_message:
+            self._bind_physical_channel()
         self._update_e2e_label()
 
+    def _on_physical_channel_selected(self, _event=None):
+        self._physical_channel_explicit = True
+
     def _bind_physical_channel(self):
-        # ARXML names a logical cluster; map it onto the first negotiated
-        # present CAN endpoint instead of assuming CAN-FD 1.
-        self.chn_var.set(CHN_NAMES.get(self._first_can_endpoint(),
-                                       CHN_NAMES[Chn.CANFD_1]))
+        # Database bindings must not follow the toolbar's control-only selection.
+        info = self._current_message
+        if info is not None:
+            self.chn_var.set(CHN_NAMES.get(info.chn, str(info.chn)))
+            self._physical_channel_explicit = True
 
     def apply_capabilities(self, capabilities) -> None:
         """Gate the physical channel list to present endpoints."""
@@ -391,19 +400,11 @@ class SendPage(tb.Frame):
             return
         labels = [CHN_NAMES[chn] for chn in capabilities.available_channels
                   if chn in CHN_NAMES and capabilities.can_tx(chn)]
-        if not labels:
-            labels = []
         self.chn_box.configure(values=labels)
-        if self.chn_var.get() not in labels:
+        # A different hardware manifest must not silently reroute saved bindings.
+        if (self.chn_var.get() not in labels and
+                not self._physical_channel_explicit):
             self.chn_var.set(labels[0] if labels else "")
-
-    def _first_can_endpoint(self) -> int:
-        caps = getattr(self, "capabilities", None)
-        if caps is not None:
-            for chn in caps.available_channels:
-                if caps.can_tx(chn):
-                    return chn
-        return Chn.CANFD_1
 
     def _endpoint_ok(self, chn: int) -> bool:
         caps = getattr(self, "capabilities", None)
@@ -426,6 +427,7 @@ class SendPage(tb.Frame):
                            lambda data: self._apply_signal_data(info, data))
 
     def _apply_signal_data(self, info, data: bytes):
+        changed_message = self._current_message is not info
         self._current_message = info
         self.id_var.set(f"{info.frame_id:X}")
         self.ext_var.set(info.is_extended)
@@ -435,7 +437,8 @@ class SendPage(tb.Frame):
             self.name_var.set(info.name)
         if info.cycle_ms:
             self.period_var.set(f"{info.cycle_ms:g}")
-        self._bind_physical_channel()
+        if changed_message:
+            self._bind_physical_channel()
         self._update_e2e_label()
 
     def _update_e2e_label(self):
@@ -520,7 +523,6 @@ class SendPage(tb.Frame):
         if channel and channel != self.owner.current_arxml_channel():
             self.owner.set_arxml_channel(channel)
             self._current_message = None
-        self._bind_physical_channel()
         self._update_e2e_label()
 
     def refresh(self):
@@ -530,11 +532,7 @@ class SendPage(tb.Frame):
         current = self.owner.current_arxml_channel() or ""
         if self.ds_channel_var.get() != current:
             self.ds_channel_var.set(current)
-        if channels:
-            self._bind_physical_channel()
-            self.chn_box.configure(state="disabled")
-        else:
-            self.chn_box.configure(state="readonly")
+        self.chn_box.configure(state="readonly")
         self._update_e2e_label()
 
     # ---------- 列表操作 ----------
@@ -791,6 +789,7 @@ class SendPage(tb.Frame):
                 entry.host_thread = None
             entry.slot_id = None
             self._refresh_row(iid)
+        self._apply_filter()
 
 
 class PickDialog(tb.Toplevel):

@@ -20,7 +20,7 @@
 #define BOARD_CAN1_MOSI_GPIO 11 /* J1.17 */
 #define BOARD_CAN1_SCK_GPIO 12  /* J1.18 */
 #define BOARD_CAN1_MISO_GPIO 13 /* J1.19 */
-/* Optional MCP CLKO reference; development wiring, conflicts with CAN2.0B2 INT. */
+/* Optional CAN1 CLKO monitor; CAN2 CLKO is intentionally unconnected. */
 #define BOARD_CAN1_CLKO_GPIO 14 /* J1.20 */
 
 /* P1: second CAN-FD controller, SPI3. */

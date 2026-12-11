@@ -11,25 +11,24 @@ firmware/VERSION
 当前：
 
 ```text
-0.3.2
+0.4.0
 ```
 
 `firmware/CMakeLists.txt` 会把它写入 ESP-IDF 的 `PROJECT_VER`，因此：
 
-- 启动日志显示 `App version: 0.3.2`；
+- 启动日志显示 `App version: 0.4.0`；
 - `HELLO_ACK` 携带版本字符串；
 - 上位机显示的固件版本来自设备上报，不从上位机配置里猜。
 
 固件版本与硬件版本独立递增。BusSpy 产品硬件版本格式为
-`BSP-HW-MAJOR.MINOR.PATCH`，当前开发原型按文档标识为 `BSP-HW-0.1.0`；
+`BSP-HW-MAJOR.MINOR.PATCH`，当前双路开发原型由固件上报为 `BSP-HW-0.2.0`；
 首版产品 PCB 规划从 `BSP-HW-1.0.0` 开始，详见
 [`DESIGN.md`](DESIGN.md)。
 
 后续每个固件 Release 必须注明目标硬件 profile/版本及其 endpoint 清单。
-硬件能力发现协议实现后，设备应上报实际 profile 和已装配端点；在此之前，
-发布说明按构建配置声明支持的 profile，不能把预留 endpoint 描述为已支持。
-上位机功能检测应使用协议版本/能力位/设备清单，不用固件语义版本号猜测端点；
-当前 `HELLO_ACK` 尚未携带硬件端点清单，多路能力适配未生效。
+当前 `GET_DEVICE_INFO`/`DEVICE_INFO` 已上报硬件版本、profile、固件版本和逐端点
+能力；0.4.0 的已装配端点为 0 和 3。上位机使用协议版本、能力位和设备清单，
+不用固件语义版本号猜测端点。
 
 ## Wi-Fi 射频策略（0.3.1 起）
 
@@ -80,8 +79,8 @@ firmware/build/bootloader/bootloader.bin
 firmware/build/partition_table/partition-table.bin
 firmware/build/ota_data_initial.bin
 
-firmware/build/release/busspy-0.3.2/
-firmware/build/busspy-0.3.2.zip
+firmware/build/release/busspy-0.4.0/
+firmware/build/busspy-0.4.0.zip
 ```
 
 `firmware/build/` 不提交到源码仓库；`tools/package_firmware.sh` 生成 zip 后，
@@ -96,11 +95,11 @@ firmware/build/busspy-0.3.2.zip
    tools/package_firmware.sh
    ```
 
-3. 在 GitHub 创建 tag，例如 `firmware-v0.3.2`；
+3. 在 GitHub 创建 tag，例如 `firmware-v0.4.0`；
 4. 新建 Release，上传：
 
    ```text
-   firmware/build/busspy-0.3.2.zip
+   firmware/build/busspy-0.4.0.zip
    ```
 
 5. Release notes 至少写明：

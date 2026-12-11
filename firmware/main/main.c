@@ -179,72 +179,72 @@ static void boot_step(const char *item, const char *result)
     vTaskDelay(pdMS_TO_TICKS(140));
 }
 
-/* Two-column status page: labels on the left, values right-aligned. */
+static const uint8_t s_channels[MCP2518FD_COUNT] = {0, 3};
+static bool s_configured[MCP2518FD_COUNT];
+
 static void status_task(void *arg)
 {
     (void)arg;
-    char rx_text[12];
-    char tx_text[12];
-    char err_text[12];
+    unsigned page = 0;
     while (true) {
-        uint32_t rx, tx, fail;
-        bstp_link_get_counters(&rx, &tx, &fail);
-        mcp2518fd_poll_timestamp();
-        (void)clock_sync_sample();
-        const bool ready = mcp2518fd_is_ready();
-        const uint32_t trec = ready ? mcp2518fd_debug_trec() : 0;
-        const bool controller_fault =
-            (trec & ((1u << 21) | (1u << 20) | (1u << 19))) != 0;
-        /* 探测器结果比错误计数器更能说明对端是否存在：没对端 ACK 时，
-         * 自己的探测帧就会把 TEC 推成 error-passive/bus-off，看起来像
-         * 总线故障。从未收到过任何帧时统一报 NO ACK；只有确实见过对端
-         * 报文、控制器又报错时才报真正的 BUS FAULT。 */
-        const bool probe_fault = bstp_link_bus_fault();
-        const bool peer_seen = rx > 0;
-        const bool no_ack = probe_fault || (controller_fault && !peer_seen);
-        const bool bus_fault = controller_fault && !no_ack;
-        rgb_status_set_bus_state(ready, bus_fault, no_ack);
-        const char *state = !ready ? "BUS FAIL" :
-                            (mcp2518fd_is_offline() ? "OFFLINE" :
-                             (mcp2518fd_get_ctrl_mode() == MCP_MODE_LISTEN_ONLY
-                                  ? "LISTEN" :
-                              (bus_fault ? "BUS FAULT" :
-                               (no_ack ? "NO ACK" : "READY"))));
-        char detail_text[40];
-        char arb_text[16];
-        char data_text[16];
-        format_rate(arb_text, sizeof(arb_text), mcp2518fd_arb_kbps());
-        if (mcp2518fd_get_ctrl_type() == MCP_CTRL_CLASSIC) {
-            snprintf(detail_text, sizeof(detail_text), "%s", arb_text);
-        } else {
-            format_rate(data_text, sizeof(data_text),
-                        mcp2518fd_data_kbps());
-            snprintf(detail_text, sizeof(detail_text), "%s-%s",
-                     arb_text, data_text);
+        bool ready[MCP2518FD_COUNT];
+        bool no_ack[MCP2518FD_COUNT];
+        bool bus_fault[MCP2518FD_COUNT];
+        uint32_t rx[MCP2518FD_COUNT], tx[MCP2518FD_COUNT], fail[MCP2518FD_COUNT];
+        bool any_ready = false, any_fault = false, any_no_ack = false;
+        for (unsigned i = 0; i < MCP2518FD_COUNT; i++) {
+            mcp2518fd_t *dev = mcp2518fd_get(i);
+            bstp_link_get_counters(s_channels[i], &rx[i], &tx[i], &fail[i]);
+            ready[i] = mcp2518fd_is_ready(dev);
+            if (ready[i]) {
+                mcp2518fd_poll_timestamp(dev);
+            }
+            const uint32_t trec = ready[i] ? mcp2518fd_debug_trec(dev) : 0;
+            const bool controller_fault =
+                (trec & ((1u << 21) | (1u << 20) | (1u << 19))) != 0;
+            no_ack[i] = bstp_link_bus_fault(s_channels[i]) ||
+                        (controller_fault && rx[i] == 0);
+            bus_fault[i] = controller_fault && !no_ack[i];
+            any_ready |= ready[i];
+            any_fault |= bus_fault[i] || !ready[i];
+            any_no_ack |= no_ack[i];
         }
-        const char *detail = (!ready || bus_fault) ? "NOT READY"
-                                                   : detail_text;
+        (void)clock_sync_sample();
+        rgb_status_set_bus_state(any_ready, any_fault, any_no_ack);
+        mcp2518fd_t *dev = mcp2518fd_get(page);
+        const char *state = !ready[page] ? "BUS FAIL" :
+            mcp2518fd_is_offline(dev) ? "OFFLINE" :
+            mcp2518fd_get_ctrl_mode(dev) == MCP_MODE_LISTEN_ONLY ? "LISTEN" :
+            bus_fault[page] ? "BUS FAULT" : no_ack[page] ? "NO ACK" : "READY";
+        char detail[40], arb[16], data[16];
+        format_rate(arb, sizeof(arb), mcp2518fd_arb_kbps(dev));
+        format_rate(data, sizeof(data), mcp2518fd_data_kbps(dev));
+        if (mcp2518fd_get_ctrl_type(dev) == MCP_CTRL_CLASSIC) {
+            snprintf(detail, sizeof(detail), "%s", arb);
+        } else {
+            snprintf(detail, sizeof(detail), "%s-%s", arb, data);
+        }
         uint8_t mode = MCP_TDC_OFF;
         int8_t offset = 0;
-        mcp2518fd_get_tdc(&mode, &offset);
-        (void)offset;
+        (void)mcp2518fd_get_tdc(dev, &mode, &offset);
         const char *tdc = mode == MCP_TDC_AUTO ? "AUTO" :
                           mode == MCP_TDC_MANUAL ? "MAN" : "OFF";
-        snprintf(rx_text, sizeof(rx_text), "%lu", (unsigned long)rx);
-        snprintf(tx_text, sizeof(tx_text), "%lu", (unsigned long)tx);
-        snprintf(err_text, sizeof(err_text), "%lu", (unsigned long)fail);
-
         const bool host_connected = bstp_link_host_connected();
-        ESP_LOGI(TAG,
-                 "OLED status: BusSpy=%s CH0=%s TDC=%s RX=%s TX=%s ERR=%s HOST=%s",
-                 state, detail, tdc, rx_text, tx_text, err_text,
-                 host_connected ? "UP" : "DOWN");
+        ESP_LOGI(TAG, "CAN-FD %u (CH%u): %s %s TDC=%s RX=%lu TX=%lu ERR=%lu SYNC=%s",
+                 page + 1, s_channels[page], state, detail, tdc,
+                 (unsigned long)rx[page], (unsigned long)tx[page],
+                 (unsigned long)fail[page],
+                 clock_sync_channel_valid(page) ? "OK" : "LOST");
         if (s_oled_ready) {
+            char channel[16], rx_text[12], tx_text[12], err_text[12];
+            snprintf(channel, sizeof(channel), "CAN-FD %u", page + 1);
+            snprintf(rx_text, sizeof(rx_text), "%lu", (unsigned long)rx[page]);
+            snprintf(tx_text, sizeof(tx_text), "%lu", (unsigned long)tx[page]);
+            snprintf(err_text, sizeof(err_text), "%lu", (unsigned long)fail[page]);
             oled_clear_buffer();
-            oled_draw_text("BusSpy", 0, 1);
-            oled_draw_text(state, 66, 1);
-            oled_draw_text("CH0", 0, 10);
-            oled_draw_text(detail, 66, 10);
+            oled_draw_text(channel, 0, 1);
+            oled_draw_text(state, 66, 10);
+            oled_draw_text(detail, 0, 10);
             oled_draw_text("TDC", 0, 19);
             oled_draw_text(tdc, 66, 19);
             oled_draw_text("RX", 0, 28);
@@ -263,45 +263,65 @@ static void status_task(void *arg)
                          esp_err_to_name(err));
             }
         }
+        page = (page + 1) % MCP2518FD_COUNT;
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
 
-/* Poll RX FIFO1 and forward frames to the host over BSTP. */
 static void can_rx_task(void *arg)
 {
-    (void)arg;
+    const unsigned index = (unsigned)(uintptr_t)arg;
+    mcp2518fd_t *dev = mcp2518fd_get(index);
     while (true) {
+        if (!mcp2518fd_is_ready(dev) || mcp2518fd_is_offline(dev)) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
         mcp2518fd_frame_t frames[8];
         size_t count = 0;
         for (int i = 0; i < 8; i++) {
-            const esp_err_t err = mcp2518fd_receive(&frames[count]);
+            const esp_err_t err = mcp2518fd_receive(dev, &frames[count]);
             if (err == ESP_OK) {
+                frames[count].timestamp_us = clock_sync_local_to_master(
+                    index, frames[count].timestamp_us,
+                    frames[count].timestamp_generation);
                 count++;
             } else if (err == ESP_ERR_NOT_FOUND) {
                 break;
             } else {
-                ESP_LOGW(TAG, "CAN RX error: %s", esp_err_to_name(err));
+                ESP_LOGW(TAG, "CAN-FD %u RX error: %s", index + 1,
+                         esp_err_to_name(err));
                 break;
             }
         }
         if (count > 0) {
             rgb_status_note_rx();
-            bstp_link_send_rx_batch(frames, count, 0);
+            bstp_link_send_rx_batch(frames, count, s_channels[index]);
         }
-        vTaskDelay(1);  // at least one tick even if the tick rate is low
+        vTaskDelay(1);
     }
 }
 
-/* Recover a controller that lost power/SPI after boot. */
+static esp_err_t init_controller(unsigned index)
+{
+    mcp2518fd_t *dev = mcp2518fd_get(index);
+    clock_sync_invalidate(index);
+    esp_err_t err = mcp2518fd_init(dev);
+    if (err == ESP_OK) {
+        err = mcp2518fd_set_normal(dev);
+    }
+    s_configured[index] = err == ESP_OK;
+    return err;
+}
+
 static void mcp_monitor_task(void *arg)
 {
-    (void)arg;
+    const unsigned index = (unsigned)(uintptr_t)arg;
+    mcp2518fd_t *dev = mcp2518fd_get(index);
     while (true) {
-        if (!mcp2518fd_is_ready()) {
-            if (mcp2518fd_init() == ESP_OK &&
-                mcp2518fd_set_normal() == ESP_OK) {
-                ESP_LOGI(TAG, "MCP2518FD recovered");
+        if (!s_configured[index] || !mcp2518fd_is_ready(dev)) {
+            if (init_controller(index) == ESP_OK) {
+                ESP_LOGI(TAG, "CAN-FD %u recovered", index + 1);
             }
         }
         vTaskDelay(pdMS_TO_TICKS(1000));
@@ -392,7 +412,8 @@ void app_main(void)
                  esp_err_to_name(oled_err));
     }
     show_boot_screen();
-    show_status("BusSpy", "CAN-FD 1", "INIT...", "");
+    show_status("BusSpy", "CAN-FD 1 + 2", "INIT...", "");
+    clock_sync_reset();
 
     s_status_events = xEventGroupCreate();
     if (s_status_events == NULL) {
@@ -414,34 +435,30 @@ void app_main(void)
         ESP_LOGW(TAG, "Native USB CDC unavailable; UART0 BSTP remains active");
     }
 
-    /* Keep retrying both controller init and Normal mode. The MCP2518FD
-     * controller can answer SPI before its 5 V transceiver rail is present;
-     * set_normal() then fails. Poll quickly for a short window so a late 5 V
-     * rail recovers without reset, then fall back to slow idle polling. */
+    // A missing controller must not prevent the other channel from starting.
     const int64_t power_wait_start = esp_timer_get_time();
     int64_t last_ap_client_us = power_wait_start;
     uint32_t mcp_attempt = 0;
+    bool initialized[MCP2518FD_COUNT] = {false};
     while (true) {
-        const esp_err_t init_err = mcp2518fd_init();
-        const esp_err_t tdc_err = init_err == ESP_OK
-                                      ? mcp2518fd_set_tdc(MCP_TDC_OFF, 0)
-                                      : init_err;
-        const esp_err_t normal_err = tdc_err == ESP_OK
-                                         ? mcp2518fd_set_normal()
-                                         : tdc_err;
-        if (normal_err == ESP_OK) {
-            rgb_status_set_mcp_state(true, false);
-            ESP_LOGI(TAG, "MCP2518FD initialized and CAN-FD is ready");
+        bool any_ready = false;
+        for (unsigned i = 0; i < MCP2518FD_COUNT; i++) {
+            const esp_err_t err = init_controller(i);
+            initialized[i] = err == ESP_OK;
+            any_ready |= initialized[i];
+            if (initialized[i]) {
+                ESP_LOGI(TAG, "CAN-FD %u (CH%u) initialized", i + 1, s_channels[i]);
+            } else if (mcp_attempt % 5 == 0) {
+                ESP_LOGW(TAG, "CAN-FD %u not ready: %s", i + 1,
+                         esp_err_to_name(err));
+            }
+        }
+        if (any_ready) {
+            rgb_status_set_mcp_state(true, !initialized[0] || !initialized[1]);
             break;
         }
         rgb_status_set_mcp_state(false, true);
         mcp_attempt++;
-        if (mcp_attempt == 1 || mcp_attempt % 5 == 0) {
-            ESP_LOGW(TAG,
-                     "MCP2518FD not ready (init=%s tdc=%s normal=%s); retrying",
-                     esp_err_to_name(init_err), esp_err_to_name(tdc_err),
-                     esp_err_to_name(normal_err));
-        }
         const int64_t now_us = esp_timer_get_time();
         const int64_t waited_ms = (now_us - power_wait_start) / 1000;
         const bool ap_client_connected =
@@ -457,7 +474,7 @@ void app_main(void)
             /* Give the user a dim, readable hint, then deep-sleep. Reset or
              * BOOT (GPIO0 low) wakes the board and retries from scratch. Keep
              * the setup page available while a client is connected. */
-            show_status("BusSpy", "CAN-FD 1", "SLEEP", "RESET/BOOT");
+            show_status("BusSpy", "CAN-FD 1 + 2", "SLEEP", "RESET/BOOT");
             if (s_oled_ready) {
                 const esp_err_t contrast_err = oled_set_contrast(0x0F);
                 if (contrast_err != ESP_OK) {
@@ -490,40 +507,32 @@ void app_main(void)
             rgb_status_sleep();
             esp_deep_sleep_start();
         }
-        boot_step("MCP2518",
-                  init_err == ESP_OK ? "NOT READY" : "RETRY");
+        boot_step("MCP2518", "RETRY");
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 
-    boot_step("MCP2518", "OK");
-
-    /* Establish the MCP/ESP mapping before cyclic slots are created. */
-    clock_sync_reset();
+    boot_step("CAN-FD 1", initialized[0] ? "OK" : "FAIL");
+    boot_step("CAN-FD 2", initialized[1] ? "OK" : "FAIL");
     const bool clock_ok = clock_sync_sample();
     boot_step("CLOCK", clock_ok ? "OK" : "WARN");
-
-    const uint32_t trec = mcp2518fd_debug_trec();
-    const bool initial_bus_fault =
-        (trec & ((1u << 21) | (1u << 20) | (1u << 19))) != 0;
-    rgb_status_set_mcp_state(true, initial_bus_fault);
-    boot_step("BUS", initial_bus_fault ? "WARN" : "OK");
     (void)clock_ref_start();
     boot_step("USB", usb_ok ? "OK" : "WARN");
-    if (xTaskCreate(can_rx_task, "can_rx", 4096, NULL, 7, NULL) != pdPASS) {
-        ESP_LOGE(TAG, "Could not start CAN RX task");
+    show_status("BusSpy", "CAN-FD 1 + 2", "STARTING", "");
+    for (unsigned i = 0; i < MCP2518FD_COUNT; i++) {
+        char rx_name[16], monitor_name[16];
+        snprintf(rx_name, sizeof(rx_name), "can%u_rx", i + 1);
+        snprintf(monitor_name, sizeof(monitor_name), "can%u_mon", i + 1);
+        if (xTaskCreate(can_rx_task, rx_name, 4096, (void *)(uintptr_t)i,
+                        7, NULL) != pdPASS) {
+            ESP_LOGE(TAG, "Could not start CAN-FD %u RX task", i + 1);
+        }
+        if (xTaskCreate(mcp_monitor_task, monitor_name, 3072,
+                        (void *)(uintptr_t)i, 3, NULL) != pdPASS) {
+            ESP_LOGE(TAG, "Could not start CAN-FD %u monitor task", i + 1);
+        }
     }
-
-    ESP_LOGI(TAG, "Ready: %lu kbit/s arb, %lu kbit/s data, type=%u mode=%u",
-             (unsigned long)mcp2518fd_arb_kbps(),
-             (unsigned long)mcp2518fd_data_kbps(),
-             (unsigned)mcp2518fd_get_ctrl_type(),
-             (unsigned)mcp2518fd_get_ctrl_mode());
-    show_status("BusSpy", "READY", "500K-2M", "TDC OFF");
     if (xTaskCreate(status_task, "status", 4096, NULL, 4, NULL) != pdPASS) {
         ESP_LOGE(TAG, "Could not start status task");
-    }
-    if (xTaskCreate(mcp_monitor_task, "mcp_mon", 3072, NULL, 3, NULL) != pdPASS) {
-        ESP_LOGE(TAG, "Could not start MCP monitor task");
     }
 
     while (true) {

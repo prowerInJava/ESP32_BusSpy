@@ -11,22 +11,31 @@ separate from the bring-up demos in [`demo/`](../demo/):
 
 ## Current state
 
+Dual MCP adaptation builds and flashes successfully. CAN-FD1 is endpoint 0 on
+SPI2; CAN-FD2 is endpoint 3 on SPI3. Configuration, counters, filters, cyclic
+slots, E2E and reset are channel-local. The OLED alternates between the two
+controllers. Both timestamps use the CAN1 TBC domain; invalid synchronization
+is reported explicitly rather than switching clock domains. On the bench, both
+endpoints report `clock_valid=True` and pass internal-loopback FD TX/RX with
+TX_ACK. With the current harness, MFD2/endpoint 3 to TFD2/CH1 passes bidirectional
+FD/BRS and 50-frame stress tests; MFD1/endpoint 0 to TFD1/CH0 still reports
+transmit errors. External-bus and long-run timing acceptance remain open.
+
 Product firmware (P0/P1 bring-up, no automatic test traffic):
 
 - initializes NVS; OLED is optional, and its boot/self-test/status text is
   mirrored to the serial log when the panel is absent;
-- runs an open `BusSpy-S3-<MAC suffix>` setup AP and web page at
-  `http://192.168.4.1/` for
-  router credentials, RGB brightness (1-255), and activity interval
-  (100-10000 ms); settings persist in NVS;
+- runs a setup AP and web page at `http://192.168.4.1/` only when Wi-Fi is
+  enabled for router credentials, RGB brightness (1-255), and activity interval
+  (100-10000 ms); Wi-Fi is off by default and settings persist in NVS;
 - uses the GPIO48 WS2812 as a status indicator: green for a ready MCP2518FD,
   red for MCP/controller or CAN bus faults, magenta when probe frames get no
   ACK (single node or peer not started), blue for RX, and amber for TX;
   concurrent RX/TX activity alternates blue and amber; startup cycles through
   red/green/blue/amber once, and indicator enable/brightness/interval persist
   in NVS;
-- initializes SPI2 + MCP2518FD: 500 kbit/s arbitration, 2 Mbit/s data,
-  80% data sample point;
+- initializes one MCP2518FD on SPI2 and one on SPI3, with independent saved
+  settings; defaults are 500 kbit/s arbitration, 2 Mbit/s data, 80% sample point;
 - **TDC Off by default**; host can set Off/Auto/Manual or run a TDCO sweep;
 - runs **BSTP over UART0** at 115200 8N1 **and native USB CDC**
   (TinyUSB, `303a:4001`, `BusSpy CAN-FD`):
@@ -86,6 +95,18 @@ python -m BusSpyTool.cli send --usb /dev/ttyACM1 --id 123 --data "00 11 22"
 The GUI's **CAN-FD / TDC 配置** dialog defaults to `Off` and can run
 `测建议值`, which asks the firmware to sweep TDCO and return a recommendation.
 
+## Verified 2026-12-11
+
+- ESP-IDF v6.1.1 dual-controller build and flash: PASS.
+- `DEVICE_INFO` advertises endpoints 0 and 3; both controllers initialize.
+- `STAT.clock_valid=True` on both endpoints after boot and reset.
+- Channel 0 and channel 3 internal-loopback FD TX, TX_ACK and RX echo: PASS.
+- Wi-Fi radio disable persists across reset (`STAT.wifi_up=False`).
+- External TOSUN CAN-FD link: MFD2/endpoint 3 to TFD2/CH1 passes bidirectional
+  FD/BRS, Classic and four 50-frame TX cases. MFD1/endpoint 0 to TFD1/CH0 still
+  has missing/error responses after the DB9-only swap, so external RX/TX
+  acceptance remains open.
+
 ## Verified 2026-12-03
 
 - RX sequence capability, 64-bit hardware RX timestamps, `rx_drop`, estimated
@@ -114,8 +135,8 @@ The GUI's **CAN-FD / TDC 配置** dialog defaults to `Off` and can run
 - The firmware-local cyclic TX engine (`CYC_SET`) is implemented and has a
   bench-tested 10 ms case; p99 jitter is now measured and reported, but
   long-run timing validation is still pending. Firmware-side pre-TX E2E and
-  filters are not implemented yet; host-side E2E TX Protect/RX Check is
-  available for signal frames. RX batching is implemented.
+  hardware filters are implemented per channel; dual-channel concurrency and
+  long-run validation remain open. RX batching is implemented.
 - STAT bus load is an estimate from frame bit times, not a hardware
   measurement; the GUI labels it as estimated.
 - Losing only the ATA6560 5 V rail while the MCP2518FD SPI side stays alive
@@ -124,11 +145,13 @@ The GUI's **CAN-FD / TDC 配置** dialog defaults to `Off` and can run
   is detected after three failed SPI transactions.
 - `clock_ref.c` configures the MCP CLKO output to about 4 MHz and counts it
   with PCNT on GPIO14 for a hardware reference/health signal.
-- `clock_sync.c` samples MCP2518FD TBC against `esp_timer_get_time()` every
-  500 ms and exposes ESP↔MCP microsecond conversion plus offset/drift. Cyclic
-  deadlines are stored in the MCP-synchronized timebase and converted to the
-  ESP timer only for the final sleep/busy-wait. TX and RX frame timestamps now
-  both use the MCP TBC; successful TX is echoed to the host with `F_TX`.
+- `clock_sync.c` samples both MCP2518FD TBCs from the status task, nominally
+  once per second. It maps ESP↔CAN1 and CAN2→CAN1 with separate SPI-read
+  midpoints; samples exceeding 2 ms are rejected and mappings expire after
+  3 seconds. Cyclic deadlines use the CAN1 timebase and convert to ESP time
+  for the final sleep/busy-wait. Invalid timestamps are zero and exposed through
+  `STAT.clock_valid`; there is no fallback to ESP or CAN2 as master. Successful
+  TX is echoed with `F_TX`. Dual-channel timing accuracy remains unverified.
 - `CONFIG_FREERTOS_HZ` must stay >= 1000. At 100 Hz, `pdMS_TO_TICKS(1/2)`
   becomes zero and the CAN/cyclic tasks busy-spin, tripping the task watchdog.
   `tools/build_firmware.sh` now rejects a stale low tick; critical short sleeps
@@ -146,10 +169,11 @@ firmware/
   main/
     board.h            single source of truth for pin assignments
     oled.c / oled.h    SSD1306/SSD1315 driver, full-screen flush
-    mcp2518fd.c/.h     MCP2518FD driver + TDC API/calibration
-    bstp_link.c/.h     BSTP protocol + UART0 transport
+    mcp2518fd.c/.h     dual-instance MCP2518FD driver + TDC API/calibration
+    bstp_link.c/.h     dual-channel BSTP protocol + UART0/USB transport
     usb_link.c/.h      TinyUSB CDC ACM transport
-    main.c             boot, CAN RX task, OLED status
+    clock_sync.c/.h    ESP↔CAN1 and CAN2→CAN1 clock mapping
+    main.c             boot, per-controller RX tasks, OLED status
 ```
 
 ## Build and flash (Linux workstation)
@@ -184,6 +208,15 @@ From the measured header audit in [`docs/BOARD_PINOUT.md`](../docs/BOARD_PINOUT.
 | CAN-FD 1 MOSI | 11 | J1.17 |
 | CAN-FD 1 SCK | 12 | J1.18 |
 | CAN-FD 1 MISO | 13 | J1.19 |
+| CAN-FD 1 CLKO monitor | 14 | J1.20 |
+| CAN-FD 2 INT | 5 | J1.5 |
+| CAN-FD 2 CS | 6 | J1.6 |
+| CAN-FD 2 MOSI | 17 | J1.10 |
+| CAN-FD 2 SCK | 18 | J1.11 |
+| CAN-FD 2 MISO | 16 | J1.9 |
+
+CAN-FD2 CLKO is unconnected. SPI3 may share GPIO16/17/18 with W5500,
+but each device must have a separate CS.
 
 Do not use GPIO19/20 (native USB), GPIO35–37 (Octal PSRAM), GPIO39–42 (JTAG),
 GPIO43/44 (console UART), or the boot straps GPIO0/3/45/46.

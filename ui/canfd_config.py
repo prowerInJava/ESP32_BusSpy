@@ -7,6 +7,7 @@ returns the applied values in CFG_ACK; CFG_GET reads everything back.
 """
 from __future__ import annotations
 
+import queue
 import threading
 import tkinter as tk
 from tkinter import BOTH, LEFT, W, YES
@@ -25,19 +26,31 @@ class CanFdConfigDialog(tb.Toplevel):
         self.owner = owner
         self.device = owner.device
         self.title("CAN-FD / 控制器配置")
-        self.geometry(f"{ui_px(600, self)}x{ui_px(700, self)}")
-        self.minsize(ui_px(600, self), ui_px(680, self))
+        self.geometry(f"{ui_px(600, self)}x{ui_px(740, self)}")
+        self.minsize(ui_px(600, self), ui_px(720, self))
         self.resizable(False, False)
         self.transient(master)
         apply_window_icon(self)
         self._calibrating = False
+        self._calibration_job = None
+        self._channel = None
 
         body = tb.Frame(self, padding=16)
         body.pack(fill=BOTH, expand=YES)
 
-        tb.Label(body, text="CAN-FD 1  ·  Timing / Controller",
-                 font=("", 15, "bold")).pack(anchor=W)
-        tb.Label(body, text="P1–P4 对齐：类型 / 模式 / 位时序 / 原始寄存器 / 回读",
+        self.heading = tb.Label(body, text="Timing / Controller",
+                                font=("", 15, "bold"))
+        self.heading.pack(anchor=W)
+        channel_row = tb.Frame(body)
+        channel_row.pack(fill="x", pady=(6, 8))
+        tb.Label(channel_row, text="控制 / 统计通道").pack(side=LEFT, padx=(0, 8))
+        self.channel_combo = tb.Combobox(
+            channel_row, textvariable=owner.can_channel_var,
+            state="readonly", width=26)
+        self.channel_combo.pack(side=LEFT)
+        self.channel_combo.bind("<<ComboboxSelected>>",
+                                self._select_channel)
+        tb.Label(body, text="类型 / 模式 / 位时序 / 原始寄存器 / 回读（仅所选端点）",
                  bootstyle="secondary").pack(anchor=W, pady=(2, 12))
 
         timing = tb.Labelframe(body, text="波特率 / 采样点", padding=12)
@@ -149,9 +162,60 @@ class CanFdConfigDialog(tb.Toplevel):
         self.cal_btn.pack(side=LEFT)
         self.bind("<Control-Return>", lambda _e: self._apply())
         self.lift()
+        self.sync_channel()
+
+    def _select_channel(self, event=None) -> None:
+        self.owner._on_can_channel_selected(event)
+        self.sync_channel()
+
+    def sync_channel(self) -> None:
+        """Follow the shared control endpoint, never reuse another port's form."""
+        channel = self.owner.selected_channel
+        self.channel_combo.configure(
+            values=list(self.owner._can_channels.values()),
+            state="readonly" if self.owner._can_channels else "disabled")
+        if channel == self._channel and self.device is self.owner.device:
+            return
+        self.device = self.owner.device
+        self._channel = channel
+        label = self.owner.can_channel_var.get() or "无可用 CAN 通道"
+        self.title(f"{label} / 控制器配置")
+        self.heading.configure(text=f"{label}  ·  Timing / Controller")
+        defaults = bstp.CanFdConfig()
+        for variable, value in (
+                (self.arb_var, str(defaults.arb_kbps)),
+                (self.data_var, str(defaults.data_kbps)),
+                (self.sample_var, str(defaults.sample_point)),
+                (self.type_var, bstp.CtrlType.NAMES[defaults.ctrl_type]),
+                (self.mode_var, bstp.CtrlMode.NAMES[defaults.ctrl_mode]),
+                (self.tdc_var, bstp.TdcMode.name(defaults.tdc_mode)),
+                (self.offset_var, defaults.tdc_offset),
+                (self.echo_var, bool(defaults.opt_flags & 0x01)),
+                (self.stats_var, bool(defaults.opt_flags & 0x02)),
+                (self.raw_var, False),
+                (self.nbcfg_var, "0x003E0F0E"),
+                (self.dbcfg_var, "0x000E0404")):
+            variable.set(value)
         self._sync_state()
+        if self._calibrating:
+            self.status.configure(
+                text="原通道仍在校准；当前通道显示默认参数，校准结束后请读回。",
+                bootstyle="warning")
+        elif channel is not None:
+            self._read()
+        else:
+            self.status.configure(text="无可用 CAN 通道", bootstyle="warning")
+
+    def _can_operate(self) -> bool:
+        return (not self._calibrating and self.device is not None and
+                self.device is self.owner.device and self._channel is not None and
+                self._channel == self.owner.selected_channel and
+                self.owner.capabilities.can_configure(self._channel))
 
     def _sync_state(self) -> None:
+        state = "normal" if self._can_operate() else "disabled"
+        for button in (self.apply_btn, self.read_btn, self.cal_btn):
+            button.configure(state=state)
         manual = self.tdc_var.get() == bstp.TdcMode.name(bstp.TdcMode.MANUAL)
         self.offset_spin.configure(state="normal" if manual else "disabled")
         raw = bool(self.raw_var.get())
@@ -167,6 +231,8 @@ class CanFdConfigDialog(tb.Toplevel):
         return value
 
     def _config(self) -> Optional[bstp.CanFdConfig]:
+        if not self._can_operate():
+            return None
         type_index = list(bstp.CtrlType.NAMES).index(self.type_var.get())
         mode_index = list(bstp.CtrlMode.NAMES).index(self.mode_var.get())
         tdc_mode = [bstp.TdcMode.OFF, bstp.TdcMode.AUTO,
@@ -188,6 +254,7 @@ class CanFdConfigDialog(tb.Toplevel):
                                         "参数错误", parent=self)
                 return None
         return bstp.CanFdConfig(
+            channel=self._channel,
             tdc_mode=tdc_mode, tdc_offset=int(self.offset_var.get()),
             arb_kbps=arb, data_kbps=data, sample_point=sample,
             ctrl_type=type_index, ctrl_mode=mode_index,
@@ -203,10 +270,14 @@ class CanFdConfigDialog(tb.Toplevel):
         config = self._config()
         if config is None:
             return
-        ack = self.device.set_canfd_config(config, timeout=3.0)
+        ack = self.device.set_config(config, timeout=3.0)
         if ack is None:
             self.status.configure(text="下发超时：设备未响应 CFG_ACK",
                                   bootstyle="danger")
+            return
+        if ack.channel != config.channel:
+            self.status.configure(text="忽略其他通道的 CFG_ACK，请重新读回确认。",
+                                  bootstyle="warning")
             return
         if not ack.ok:
             self.status.configure(
@@ -216,6 +287,10 @@ class CanFdConfigDialog(tb.Toplevel):
         self._show_ack(ack)
 
     def _show_ack(self, ack: bstp.ConfigAck) -> None:
+        if (ack.channel != self._channel or
+                self.device is not self.owner.device or
+                ack.channel != self.owner.selected_channel):
+            return
         self.offset_var.set(ack.tdc_offset)
         self.arb_var.set(str(ack.arb_kbps))
         self.data_var.set(str(ack.data_kbps))
@@ -241,10 +316,19 @@ class CanFdConfigDialog(tb.Toplevel):
         if self.device is None:
             Messagebox.show_warning("请先连接设备", "未连接", parent=self)
             return
-        info = self.device.get_config(timeout=2.0)
+        if not self._can_operate():
+            return
+        channel = self._channel
+        info = self.device.get_config(channel=channel, timeout=2.0)
         if info is None:
-            self.status.configure(text="读回超时：设备不支持 CFG_GET 或链路丢失",
-                                  bootstyle="danger")
+            self.status.configure(
+                text="读回超时：当前编辑参数未与设备确认；设备不支持 CFG_GET 或链路丢失。",
+                bootstyle="danger")
+            return
+        if (info.channel != channel or channel != self.owner.selected_channel or
+                self.device is not self.owner.device):
+            self.status.configure(text="忽略其他通道的配置，请重新读回确认。",
+                                  bootstyle="warning")
             return
         self.arb_var.set(str(info.arb_kbps))
         self.data_var.set(str(info.data_kbps))
@@ -276,29 +360,66 @@ class CanFdConfigDialog(tb.Toplevel):
         config = self._config()
         if config is None:
             return
+        self._calibration_device = device = self.device
+        self._calibration_config = config
         self._calibrating = True
-        self.cal_btn.configure(state="disabled", text="校准中…")
-        self.status.configure(text="正在扫 TDCO，需要总线对端 ACK，约几秒…",
-                              bootstyle="warning")
-        device = self.device
+        self._sync_state()
+        self.cal_btn.configure(text="校准中…")
+        self.status.configure(
+            text=f"{self.owner.can_channel_var.get()} 正在扫 TDCO，需要对端 ACK，约几秒…",
+            bootstyle="warning")
+        results = queue.Queue()
 
         def worker():
-            ack = device.calibrate_tdc(config, timeout=60.0)
-            self.after(0, lambda: self._calibrated(ack))
+            try:
+                ack = device.calibrate_tdc(config, timeout=60.0)
+                results.put((ack, None))
+            except Exception as error:
+                results.put((None, str(error)))
+
+        def poll():
+            self._calibration_job = None
+            try:
+                ack, error = results.get_nowait()
+            except queue.Empty:
+                self._calibration_job = self.after(100, poll)
+                return
+            self._calibrated(ack)
+            if (error and device is self.owner.device and
+                    config.channel == self.owner.selected_channel):
+                self.status.configure(text=f"校准失败：{error}", bootstyle="danger")
 
         threading.Thread(target=worker, daemon=True).start()
+        self._calibration_job = self.after(100, poll)
 
     def _calibrated(self, ack: Optional[bstp.ConfigAck]) -> None:
         self._calibrating = False
-        self.cal_btn.configure(state="normal", text="测建议值")
+        self.cal_btn.configure(text="测建议值")
+        self._sync_state()
+        config = self._calibration_config
+        if self._calibration_device is not self.owner.device:
+            return
+        if config.channel != self.owner.selected_channel:
+            self.status.configure(
+                text=f"端点 {config.channel} 校准已结束；未修改当前通道，请读回或重新测量。",
+                bootstyle="info")
+            return
         if ack is None:
             self.status.configure(text="校准超时：设备未返回 CFG_ACK",
                                   bootstyle="danger")
+            return
+        if ack.channel != config.channel:
+            self.status.configure(text="忽略其他通道的校准响应，请重新测量。",
+                                  bootstyle="warning")
             return
         if not ack.ok or ack.recommended < 0:
             self.status.configure(
                 text="校准失败：没有找到零错误的 TDCO；检查对端 ACK/终端/线束",
                 bootstyle="danger")
+            return
+        if self._config() != config:
+            self.status.configure(text="编辑参数已改变，未套用旧参数的 TDCO；请重新测量。",
+                                  bootstyle="warning")
             return
         self.tdc_var.set(bstp.TdcMode.name(bstp.TdcMode.MANUAL))
         self.offset_var.set(ack.recommended)
@@ -306,3 +427,9 @@ class CanFdConfigDialog(tb.Toplevel):
         self.status.configure(
             text=f"建议：TDC=Manual，TDCO={ack.recommended}。点「应用」下发并保存。",
             bootstyle="success")
+
+    def destroy(self) -> None:
+        if self._calibration_job is not None:
+            self.after_cancel(self._calibration_job)
+            self._calibration_job = None
+        super().destroy()
