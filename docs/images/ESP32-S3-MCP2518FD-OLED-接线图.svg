@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1120" viewBox="0 0 1500 1120" role="img" aria-labelledby="title description">
-  <title id="title">Single-channel CAN-FD development-board bring-up wiring</title>
-  <desc id="description">Development-board bring-up wiring reference for one MCP2518FD Pro and one OLED. STBY is tied to GND and NS to 3V3 for normal CAN transmission. It is not the product topology or final pinout. Integrating the other four CAN channels and W5500 may change SPI grouping, GPIOs, power, protection, and connectors even though CAN-FD 1 remains a dedicated channel. CLKO to GPIO14 is an optional clock-reference wire for development only: GPIO14 is reserved for CAN2.0B2 INT in the full product; do not treat this as the final copper assignment.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1300" viewBox="0 0 1500 1300" role="img" aria-labelledby="title description">
+  <title id="title">ESP32-S3 双路 MCP2518FD Pro 与 OLED 面包板接线图</title>
+  <desc id="description">CAN-FD 1 使用 SPI2 的 GPIO12、GPIO11、GPIO13，CS GPIO10、INT GPIO9，CLKO 接 GPIO14 作为约 4 MHz 时钟监测。CAN-FD 2 使用 SPI3 的 GPIO18、GPIO17、GPIO16，CS GPIO6、INT GPIO5，CLKO 不接。两路模块的 3V3 和 GND 分别并接，5V 预留外接而不接 ESP32 5V。STBY 接 GND，NS 接 3V3。OLED 使用 GPIO7 和 GPIO8。GPIO14 为开发板临时占用，完整产品规划中与 CAN2.0B2 INT 二选一。</desc>
   <style>
-    text { font-family: Arial, sans-serif; fill: #172033; }
+    text { font-family: "Microsoft YaHei", Arial, sans-serif; fill: #172033; }
     .title { font-size: 28px; font-weight: 700; }
     .subtitle { font-size: 15px; fill: #526078; }
     .head { font-size: 20px; font-weight: 700; }
@@ -10,101 +10,153 @@
     .small { font-size: 13px; fill: #526078; }
     .card { fill: #f7f9fc; stroke: #b8c5d6; stroke-width: 2; }
     .header { fill: #e9eef6; }
+    .esp { fill: #eef6ff; stroke: #7fb3e8; stroke-width: 2; }
+    .mcp1 { fill: #fff5f3; stroke: #d64c4c; stroke-width: 2; }
+    .mcp2 { fill: #f2fbf7; stroke: #23966a; stroke-width: 2; }
+    .oled { fill: #f7f3ff; stroke: #8147b8; stroke-width: 2; }
     .wire { fill: none; stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
     .dot { stroke: #fff; stroke-width: 2; }
+    .nc { fill: #9aa6b5; }
   </style>
 
-  <rect width="1500" height="1120" fill="#ffffff"/>
-  <text x="42" y="46" class="title">CAN-FD 1 Development-Board Bring-up: ESP32-S3 + MCP2518FD Pro + OLED</text>
-  <text x="42" y="74" class="subtitle">Development connection record only; follow printed pin labels. Diagram is not to physical scale.</text>
+  <rect width="1500" height="1300" fill="#ffffff"/>
+  <text x="42" y="46" class="title">ESP32-S3 + 双路 MCP2518FD Pro + OLED 面包板接线图</text>
+  <text x="42" y="74" class="subtitle">CAN-FD 1 用 SPI2：GPIO12/11/13；CAN-FD 2 用 SPI3：GPIO18/17/16；两路 CS、INT 独立。按模块丝印接线，图非物理比例。</text>
   <rect x="42" y="88" width="1408" height="24" rx="6" fill="#fff1ee" stroke="#d64c4c" stroke-width="1"/>
-  <text x="54" y="105" class="small">CAN-FD 1 GPIOs: SPI2 12/11/13, CS10, INT9. CLKO→GPIO14 is an optional development clock reference only; GPIO14 is reserved for CAN2.0B2 INT in the full product.</text>
+  <text x="54" y="105" class="small">CAN-FD 1：CS GPIO10、INT GPIO9、CLKO→GPIO14（临时时钟监测）；CAN-FD 2：CS GPIO6、INT GPIO5。两路 MCP 的 5V 预留外接，不接 ESP32 5V。</text>
 
-  <rect x="42" y="120" width="350" height="620" rx="18" class="card"/>
-  <rect x="42" y="120" width="350" height="62" rx="18" class="header"/>
-  <path d="M42 164 H392" stroke="#b8c5d6" stroke-width="2"/>
-  <text x="68" y="158" class="head">ESP32-S3</text>
-  <text x="72" y="224" class="label">GPIO 13  MISO</text>
-  <text x="72" y="264" class="label">GPIO 12  SCK</text>
-  <text x="72" y="304" class="label">GPIO 11  MOSI</text>
-  <text x="72" y="344" class="label">GPIO 10  CS</text>
-  <text x="72" y="384" class="label">GPIO 9   INT</text>
-  <text x="72" y="414" class="label">GPIO 14  CLKO ref</text>
-  <text x="72" y="444" class="label">3V3 (2 pins, same rail)</text>
-  <text x="72" y="484" class="label">5V</text>
-  <text x="72" y="524" class="label">GND (common)</text>
-  <text x="72" y="584" class="label">GPIO 8   I2C SCL</text>
-  <text x="72" y="624" class="label">GPIO 7   I2C SDA</text>
-  <text x="72" y="684" class="small">MCP: GPIO 9–13</text>
-  <text x="72" y="706" class="small">OLED: GPIO 7/8</text>
+  <!-- MCP2518FD Pro #1 -->
+  <rect x="42" y="130" width="385" height="580" rx="18" class="card mcp1"/>
+  <rect x="42" y="130" width="385" height="62" rx="18" class="header"/>
+  <path d="M42 164 H427" stroke="#d64c4c" stroke-width="2"/>
+  <text x="68" y="158" class="head">CAN-FD 1 · MCP2518FD Pro</text>
+  <text x="410" y="235" text-anchor="end" class="label">SDO (MISO) ← GPIO13</text>
+  <text x="410" y="275" text-anchor="end" class="label">SCK ← GPIO12</text>
+  <text x="410" y="315" text-anchor="end" class="label">SDI (MOSI) ← GPIO11</text>
+  <text x="410" y="355" text-anchor="end" class="label">CS ← GPIO10</text>
+  <text x="410" y="395" text-anchor="end" class="label">INT → GPIO9</text>
+  <text x="410" y="435" text-anchor="end" class="label">CLKO → GPIO14</text>
+  <text x="410" y="475" text-anchor="end" class="label">3V3</text>
+  <text x="410" y="515" text-anchor="end" class="label nc">5V（预留外接）</text>
+  <text x="410" y="555" text-anchor="end" class="label">GND</text>
+  <text x="60" y="475" class="label">3V3 同轨</text>
+  <text x="60" y="555" class="label">GND 同轨</text>
+  <text x="60" y="595" class="label">STBY</text>
+  <text x="60" y="635" class="label">NS</text>
+  <text x="62" y="676" class="small">STBY→GND、NS→3V3：正常收发</text>
+  <text x="62" y="698" class="small">CLKO→GPIO14 监测；INT0 / INT1 / NC：不接</text>
 
-  <rect x="580" y="120" width="385" height="580" rx="18" class="card"/>
-  <rect x="580" y="120" width="385" height="62" rx="18" class="header"/>
-  <path d="M580 164 H965" stroke="#b8c5d6" stroke-width="2"/>
-  <text x="607" y="158" class="head">MCP2518FD Pro</text>
-  <text x="630" y="224" class="label">SDO (MISO)</text>
-  <text x="630" y="264" class="label">SCK</text>
-  <text x="630" y="304" class="label">SDI (MOSI)</text>
-  <text x="630" y="344" class="label">CS</text>
-  <text x="630" y="384" class="label">INT</text>
-  <text x="630" y="414" class="label">CLKO (clock out)</text>
-  <text x="630" y="444" class="label">3V3  [P3 = 3V3]</text>
-  <text x="630" y="484" class="label">5V</text>
-  <text x="630" y="524" class="label">GND</text>
-  <text x="630" y="564" class="label">STBY</text>
-  <text x="630" y="604" class="label">NS</text>
-  <text x="607" y="640" class="small">STBY→GND、NS→3V3：正常收发</text>
-  <text x="607" y="666" class="small">STBY 接 3V3 = 待机；NS 接 GND = 静默</text>
-  <text x="607" y="692" class="small">CLKO→GPIO14：可选时钟参考；INT0/INT1/NC 不接</text>
+  <!-- ESP32-S3 -->
+  <rect x="580" y="130" width="350" height="620" rx="18" class="card esp"/>
+  <rect x="580" y="130" width="350" height="62" rx="18" class="header"/>
+  <path d="M580 164 H930" stroke="#7fb3e8" stroke-width="2"/>
+  <text x="607" y="158" class="head">ESP32-S3</text>
+  <text x="607" y="216" class="label">CAN-FD 1 · SPI2</text>
+  <text x="607" y="246" class="small">MISO GPIO13 / SCK GPIO12 / MOSI GPIO11</text>
+  <text x="607" y="286" class="small">CS GPIO10 / INT GPIO9</text>
+  <text x="607" y="435" class="small">GPIO14 ← CAN-FD1 CLKO（临时）</text>
+  <text x="607" y="326" class="label">CAN-FD 2 · SPI3</text>
+  <text x="607" y="356" class="small">MISO GPIO16 / SCK GPIO18 / MOSI GPIO17</text>
+  <text x="607" y="396" class="small">CS GPIO6 / INT GPIO5</text>
+  <text x="607" y="486" class="label">3V3 → 两路 MCP + OLED</text>
+  <text x="607" y="526" class="label">5V：不接 MCP（预留外接）</text>
+  <text x="607" y="566" class="label">GND → 所有模块</text>
+  <text x="607" y="646" class="label">OLED I2C / 电源</text>
+  <text x="650" y="690" text-anchor="middle" class="small">GPIO8 SCL</text>
+  <text x="730" y="690" text-anchor="middle" class="small">GPIO7 SDA</text>
+  <text x="810" y="690" text-anchor="middle" class="small">3V3</text>
+  <text x="890" y="690" text-anchor="middle" class="small">GND</text>
+  <text x="607" y="730" class="small">两路 CS 必须独立，禁止并接。</text>
 
-  <rect x="1080" y="400" width="370" height="330" rx="18" class="card"/>
-  <rect x="1080" y="400" width="370" height="62" rx="18" class="header"/>
-  <path d="M1080 444 H1450" stroke="#b8c5d6" stroke-width="2"/>
-  <text x="1107" y="438" class="head">0.96&quot; I2C OLED</text>
-  <text x="1120" y="514" class="label">SCL</text>
-  <text x="1120" y="574" class="label">SDA</text>
-  <text x="1120" y="634" class="label">VCC</text>
-  <text x="1120" y="694" class="label">GND</text>
+  <!-- MCP2518FD Pro #2 -->
+  <rect x="1080" y="130" width="385" height="580" rx="18" class="card mcp2"/>
+  <rect x="1080" y="130" width="385" height="62" rx="18" class="header"/>
+  <path d="M1080 164 H1465" stroke="#23966a" stroke-width="2"/>
+  <text x="1106" y="158" class="head">CAN-FD 2 · MCP2518FD Pro</text>
+  <text x="1095" y="235" class="label">SDO (MISO) ← GPIO16</text>
+  <text x="1095" y="275" class="label">SCK ← GPIO18</text>
+  <text x="1095" y="315" class="label">SDI (MOSI) ← GPIO17</text>
+  <text x="1095" y="355" class="label">CS ← GPIO6</text>
+  <text x="1095" y="395" class="label">INT → GPIO5</text>
+  <text x="1095" y="435" class="label nc">CLKO (NC)</text>
+  <text x="1095" y="475" class="label">3V3</text>
+  <text x="1095" y="515" class="label nc">5V（预留外接）</text>
+  <text x="1095" y="555" class="label">GND</text>
+  <text x="1447" y="475" text-anchor="end" class="label">3V3 同轨</text>
+  <text x="1447" y="555" text-anchor="end" class="label">GND 同轨</text>
+  <text x="1447" y="595" text-anchor="end" class="label">STBY</text>
+  <text x="1447" y="635" text-anchor="end" class="label">NS</text>
+  <text x="1100" y="676" class="small">STBY→GND、NS→3V3：正常收发</text>
+  <text x="1100" y="698" class="small">CLKO / INT0 / INT1 / NC：不接</text>
 
-  <path d="M392 220 H580" class="wire" stroke="#377bd1"/>
-  <path d="M392 260 H580" class="wire" stroke="#8147b8"/>
-  <path d="M392 300 H580" class="wire" stroke="#e2832f"/>
-  <path d="M392 340 H580" class="wire" stroke="#d64c4c"/>
-  <path d="M392 380 H580" class="wire" stroke="#c49a18"/>
-  <path d="M392 410 H580" class="wire" stroke="#6b7c93"/>
-  <path d="M392 440 H580" class="wire" stroke="#e64b3c"/>
-  <path d="M392 480 H580" class="wire" stroke="#ad5d35"/>
-  <path d="M392 520 H580" class="wire" stroke="#26354a"/>
-  <path d="M580 564 H540 V520" class="wire" stroke="#26354a"/>
-  <path d="M580 604 H560 V528 A8 8 0 0 1 560 512 V488 A8 8 0 0 1 560 472 V440" class="wire" stroke="#e64b3c"/>
-  <circle cx="392" cy="220" r="6" class="dot" fill="#377bd1"/>
-  <circle cx="392" cy="260" r="6" class="dot" fill="#8147b8"/>
-  <circle cx="392" cy="300" r="6" class="dot" fill="#e2832f"/>
-  <circle cx="392" cy="340" r="6" class="dot" fill="#d64c4c"/>
-  <circle cx="392" cy="380" r="6" class="dot" fill="#c49a18"/>
-  <circle cx="392" cy="410" r="6" class="dot" fill="#6b7c93"/>
-  <circle cx="392" cy="440" r="6" class="dot" fill="#e64b3c"/>
-  <circle cx="392" cy="480" r="6" class="dot" fill="#ad5d35"/>
-  <circle cx="392" cy="520" r="6" class="dot" fill="#26354a"/>
-  <circle cx="540" cy="520" r="6" class="dot" fill="#26354a"/>
-  <circle cx="560" cy="440" r="6" class="dot" fill="#e64b3c"/>
+  <!-- OLED -->
+  <rect x="580" y="830" width="350" height="250" rx="18" class="card oled"/>
+  <text x="650" y="866" text-anchor="middle" class="label">SCL</text>
+  <text x="730" y="866" text-anchor="middle" class="label">SDA</text>
+  <text x="810" y="866" text-anchor="middle" class="label">VCC</text>
+  <text x="890" y="866" text-anchor="middle" class="label">GND</text>
+  <text x="755" y="930" text-anchor="middle" class="head">0.96&quot; I2C OLED</text>
+  <text x="755" y="962" text-anchor="middle" class="small">针脚以丝印为准：GND / VCC / SCL / SDA</text>
+  <text x="755" y="990" text-anchor="middle" class="small">GPIO7=SDA，GPIO8=SCL；地址常见为 0x3C</text>
+  <text x="755" y="1030" text-anchor="middle" class="small">VCC 接 3.3V，不接 5V</text>
 
-  <path d="M392 584 H430 V750 H1060 V514 H1080" class="wire" stroke="#3578d4"/>
-  <path d="M392 624 H460 V770 H1040 V574 H1080" class="wire" stroke="#23966a"/>
-  <path d="M965 440 H1000 V634 H1080" class="wire" stroke="#e64b3c"/>
-  <path d="M392 520 H450 V810 H1020 V694 H1080" class="wire" stroke="#26354a"/>
-  <circle cx="392" cy="584" r="6" class="dot" fill="#3578d4"/>
-  <circle cx="392" cy="624" r="6" class="dot" fill="#23966a"/>
+  <!-- Independent SPI2 / SPI3, CS and INT wires -->
+  <path d="M427 230 H580" class="wire" stroke="#377bd1"/>
+  <path d="M930 230 H1080" class="wire" stroke="#377bd1"/>
+  <path d="M427 270 H580" class="wire" stroke="#8147b8"/>
+  <path d="M930 270 H1080" class="wire" stroke="#8147b8"/>
+  <path d="M427 310 H580" class="wire" stroke="#e2832f"/>
+  <path d="M930 310 H1080" class="wire" stroke="#e2832f"/>
+  <path d="M427 350 H580" class="wire" stroke="#d64c4c"/>
+  <path d="M930 350 H1080" class="wire" stroke="#c2410c"/>
+  <path d="M427 390 H580" class="wire" stroke="#c49a18"/>
+  <path d="M427 435 H580" class="wire" stroke="#6b7c93"/>
+  <path d="M930 390 H1080" class="wire" stroke="#0d9488"/>
 
-  <rect x="42" y="835" width="890" height="68" rx="12" fill="#fff8e6" stroke="#e6c66a" stroke-width="1.5"/>
-  <text x="64" y="862" class="label">Power notes</text>
-  <text x="64" y="887" class="small">Both ESP 3V3 pins share one rail; any ESP pin marked GND is common. MCP 5V uses ESP 5V. Disconnect USB before wiring.</text>
+  <!-- Power and common ground; MCP 5V is intentionally not wired to ESP 5V -->
+  <path d="M427 470 H580" class="wire" stroke="#e64b3c"/>
+  <path d="M930 470 H1080" class="wire" stroke="#e64b3c"/>
+  <path d="M427 550 H580" class="wire" stroke="#26354a"/>
+  <path d="M930 550 H1080" class="wire" stroke="#26354a"/>
 
-  <text x="42" y="930" class="small">DB9/CANH/CANL 接线见 CAN-DB9-接线图.svg；针脚以 CH/CL 通断实测为准。</text>
+  <!-- Local STBY/NS jumpers on MCP #1 -->
+  <path d="M42 590 H22 V550 H42" class="wire" stroke="#26354a"/>
+  <path d="M42 630 H14 V470 H42" class="wire" stroke="#e64b3c"/>
 
-  <rect x="42" y="968" width="1408" height="128" rx="12" fill="#eef6ff" stroke="#7fb3e8" stroke-width="1.5"/>
-  <text x="64" y="998" class="label">CAN 总线（本机实测）</text>
-  <text x="64" y="1026" class="small">USBCANFD CAN0 DB9：4=CAN_H，8=CAN_L，3/6/金属外壳=GND。</text>
-  <text x="64" y="1052" class="small">MCP2518FD Pro DB9：7=CH，2=CL，3/金属外壳=GND；STBY→GND，NS→3V3。</text>
-  <text x="64" y="1078" class="small">两端各 120 Ω，断电测 CANH–CANL 约 60 Ω；不要把 7/2 当成本适配器的 CAN 针。</text>
+  <!-- Local STBY/NS jumpers on MCP #2 -->
+  <path d="M1465 590 H1485 V550 H1465" class="wire" stroke="#26354a"/>
+  <path d="M1465 630 H1493 V470 H1465" class="wire" stroke="#e64b3c"/>
+
+  <!-- OLED wires -->
+  <path d="M650 750 V830" class="wire" stroke="#3578d4"/>
+  <path d="M730 750 V830" class="wire" stroke="#23966a"/>
+  <path d="M810 750 V830" class="wire" stroke="#e64b3c"/>
+  <path d="M890 750 V830" class="wire" stroke="#26354a"/>
+
+  <!-- Connection dots -->
+  <g>
+    <circle cx="427" cy="230" r="6" class="dot" fill="#377bd1"/><circle cx="580" cy="230" r="6" class="dot" fill="#377bd1"/><circle cx="930" cy="230" r="6" class="dot" fill="#377bd1"/><circle cx="1080" cy="230" r="6" class="dot" fill="#377bd1"/>
+    <circle cx="427" cy="270" r="6" class="dot" fill="#8147b8"/><circle cx="580" cy="270" r="6" class="dot" fill="#8147b8"/><circle cx="930" cy="270" r="6" class="dot" fill="#8147b8"/><circle cx="1080" cy="270" r="6" class="dot" fill="#8147b8"/>
+    <circle cx="427" cy="310" r="6" class="dot" fill="#e2832f"/><circle cx="580" cy="310" r="6" class="dot" fill="#e2832f"/><circle cx="930" cy="310" r="6" class="dot" fill="#e2832f"/><circle cx="1080" cy="310" r="6" class="dot" fill="#e2832f"/>
+    <circle cx="427" cy="350" r="6" class="dot" fill="#d64c4c"/><circle cx="580" cy="350" r="6" class="dot" fill="#d64c4c"/><circle cx="930" cy="350" r="6" class="dot" fill="#c2410c"/><circle cx="1080" cy="350" r="6" class="dot" fill="#c2410c"/>
+    <circle cx="427" cy="390" r="6" class="dot" fill="#c49a18"/><circle cx="580" cy="390" r="6" class="dot" fill="#c49a18"/><circle cx="930" cy="390" r="6" class="dot" fill="#0d9488"/><circle cx="1080" cy="390" r="6" class="dot" fill="#0d9488"/>
+    <circle cx="427" cy="435" r="6" class="dot" fill="#6b7c93"/><circle cx="580" cy="435" r="6" class="dot" fill="#6b7c93"/>
+    <circle cx="427" cy="470" r="6" class="dot" fill="#e64b3c"/><circle cx="580" cy="470" r="6" class="dot" fill="#e64b3c"/><circle cx="930" cy="470" r="6" class="dot" fill="#e64b3c"/><circle cx="1080" cy="470" r="6" class="dot" fill="#e64b3c"/>
+    <circle cx="427" cy="510" r="6" class="dot nc"/><circle cx="1080" cy="510" r="6" class="dot nc"/>
+    <circle cx="427" cy="550" r="6" class="dot" fill="#26354a"/><circle cx="580" cy="550" r="6" class="dot" fill="#26354a"/><circle cx="930" cy="550" r="6" class="dot" fill="#26354a"/><circle cx="1080" cy="550" r="6" class="dot" fill="#26354a"/>
+    <circle cx="42" cy="470" r="6" class="dot" fill="#e64b3c"/><circle cx="42" cy="550" r="6" class="dot" fill="#26354a"/><circle cx="42" cy="590" r="6" class="dot" fill="#26354a"/><circle cx="42" cy="630" r="6" class="dot" fill="#e64b3c"/>
+    <circle cx="1465" cy="470" r="6" class="dot" fill="#e64b3c"/><circle cx="1465" cy="550" r="6" class="dot" fill="#26354a"/><circle cx="1465" cy="590" r="6" class="dot" fill="#26354a"/><circle cx="1465" cy="630" r="6" class="dot" fill="#e64b3c"/>
+    <circle cx="650" cy="750" r="6" class="dot" fill="#3578d4"/><circle cx="730" cy="750" r="6" class="dot" fill="#23966a"/><circle cx="810" cy="750" r="6" class="dot" fill="#e64b3c"/><circle cx="890" cy="750" r="6" class="dot" fill="#26354a"/>
+    <circle cx="650" cy="830" r="6" class="dot" fill="#3578d4"/><circle cx="730" cy="830" r="6" class="dot" fill="#23966a"/><circle cx="810" cy="830" r="6" class="dot" fill="#e64b3c"/><circle cx="890" cy="830" r="6" class="dot" fill="#26354a"/>
+  </g>
+
+  <rect x="42" y="1110" width="1408" height="90" rx="12" fill="#fff8e6" stroke="#e6c66a" stroke-width="1.5"/>
+  <text x="64" y="1140" class="label">供电与焊接注意</text>
+  <text x="64" y="1168" class="small">先断电接线，先接 GND 再接电源；两路 MCP 的 3V3、GND 分别并接，MCP 的 P3 选择 3V3 逻辑。5V 不接 ESP32 5V。</text>
+  <text x="64" y="1190" class="small">两路 MCP 的 5V 留作外接 5V 输入；若使用外部 5V，必须与 ESP32、OLED、两路 MCP 的 GND 共地，并避免外部 5V 倒灌到 ESP32 的 5V 排针。</text>
+
+  <rect x="42" y="1210" width="1408" height="70" rx="12" fill="#eef6ff" stroke="#7fb3e8" stroke-width="1.5"/>
+  <text x="64" y="1238" class="label">CAN 总线（本机实测）</text>
+  <text x="64" y="1262" class="small">USBCANFD CAN0 DB9：7=CAN_H，2=CAN_L，3/6/金属外壳=GND；MCP2518FD Pro DB9：8=CH，4=CL，3/金属外壳=GND。</text>
+  <text x="64" y="1284" class="small">两路 CAN 各自接 DB9，详细交叉针脚见 CAN-DB9-接线图.svg；两端各 120 Ω，断电测 CANH–CANL 约 60 Ω。</text>
 </svg>

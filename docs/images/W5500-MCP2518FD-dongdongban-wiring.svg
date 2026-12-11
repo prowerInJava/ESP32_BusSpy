@@ -1,128 +1,809 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1700" viewBox="0 0 1800 1700" role="img" aria-labelledby="title description">
-  <title id="title">30-column 48-row two-face layout</title>
-  <desc id="description">Left component face and right mirrored copper flywire face for a 30-column A through AD and 48-row 01 through 48 perforated board.</desc>
-  <defs>
-    <pattern id="holes" width="18" height="18" patternUnits="userSpaceOnUse">
-      <rect width="18" height="18" fill="#c98a54"/>
-      <circle cx="9" cy="9" r="6" fill="#fffaf5" stroke="#64748b" stroke-width="1.8"/>
-    </pattern>
-    <style>
-      .board{fill:url(#holes);stroke:#475569;stroke-width:4}.title{font:700 30px sans-serif;fill:#102a43}.head{font:700 19px sans-serif;fill:#102a43}.label{font:15px sans-serif;fill:#334155}.small{font:13px sans-serif;fill:#64748b}.pin{font:700 11px monospace;fill:#102a43}.esp{fill:#dbeafe;fill-opacity:.94;stroke:#2563eb;stroke-width:4}.can1{fill:#dcfce7;fill-opacity:.94;stroke:#16a34a;stroke-width:4}.can2{fill:#ede9fe;fill-opacity:.94;stroke:#7c3aed;stroke-width:4}.w5500{fill:#e0f2fe;fill-opacity:.94;stroke:#0284c7;stroke-width:4}.oled{fill:#f1f5f9;fill-opacity:.94;stroke:#475569;stroke-width:3}.rj45{fill:#94a3b8;stroke:#334155;stroke-width:3}      .wire{fill:none;stroke-width:5;stroke-linecap:round;stroke-linejoin:round}
-      .v33{stroke:#dc2626}.gnd{stroke:#334155}.v5{stroke:#ec4899}
-      .gpio4{stroke:#facc15}.gpio5{stroke:#f97316}.gpio6{stroke:#db2777}.gpio7{stroke:#b45309}.gpio8{stroke:#65a30d}
-      .gpio9{stroke:#16a34a}.gpio10{stroke:#2563eb}.gpio11{stroke:#9333ea}.gpio12{stroke:#0891b2}.gpio13{stroke:#ea580c}
-      .gpio16{stroke:#84cc16}.gpio17{stroke:#a855f7}.gpio18{stroke:#0d9488}.gpio38{stroke:#1d4ed8}.gpio47{stroke:#7c2d12}
-      .legend{fill:#fff;stroke:#94a3b8;stroke-width:2}.mirror{stroke-dasharray:10 7}
-    </style>
-  </defs>
-
-  <text x="40" y="42" class="title">洞洞板两面布局：元件面与镀铜接线面</text>
-  <text x="40" y="72" class="small">最终布局：ESP32 在上中，OLED 屏幕在中部，两块 MCP2518FD 在最下方左右，W5500 在右侧中下方。</text>
-
-  <rect x="40" y="100" width="864" height="1278" rx="18" class="board"/>
-  <text x="472" y="130" text-anchor="middle" class="head">元件面</text>
-  <g class="pin">
-    <text x="55" y="155">A</text><text x="150" y="155">E</text><text x="250" y="155">I</text>
-    <text x="350" y="155">M</text><text x="450" y="155">Q</text><text x="550" y="155">U</text>
-    <text x="650" y="155">Y</text><text x="750" y="155">AC</text>
-  </g>
-
-  <rect x="430" y="200" width="300" height="420" rx="16" class="esp"/>
-  <text x="580" y="235" text-anchor="middle" class="head">ESP32-S3</text>
-  <text x="580" y="255" text-anchor="middle" class="small">占位角 C03 / H03 / C13 / H13</text>
-  <rect x="420" y="215" width="34" height="400" rx="7" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
-  <text x="437" y="190" text-anchor="middle" class="pin">J2 左</text>
-  <rect x="705" y="215" width="34" height="400" rx="7" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
-  <text x="722" y="190" text-anchor="middle" class="pin">J1 右</text>
-
-  <rect x="120" y="650" width="210" height="230" rx="14" class="oled"/>
-  <text x="225" y="690" text-anchor="middle" class="head">OLED</text>
-  <text x="225" y="720" text-anchor="middle" class="small">B29 / B30 / B31 / B32</text>
-
-  <rect x="90" y="980" width="330" height="220" rx="16" class="can1"/>
-  <text x="255" y="1020" text-anchor="middle" class="head">CAN-FD 1</text>
-  <text x="255" y="1050" text-anchor="middle" class="small">MCP2518FD / SPI2 / E42-M42</text>
-
-  <rect x="530" y="980" width="330" height="220" rx="16" class="can2"/>
-  <text x="695" y="1020" text-anchor="middle" class="head">CAN-FD 2</text>
-  <text x="695" y="1050" text-anchor="middle" class="small">MCP2518FD / SPI3 / W42-AD42</text>
-
-  <rect x="700" y="700" width="190" height="220" rx="16" class="w5500"/>
-  <text x="795" y="740" text-anchor="middle" class="head">YIXIN W5500</text>
-  <text x="795" y="770" text-anchor="middle" class="small">AB31-AB35；AD31-AD35</text>
-  <rect x="862" y="745" width="35" height="120" rx="8" class="rj45"/>
-  <text x="880" y="805" text-anchor="middle" class="pin" transform="rotate(90 880 805)">RJ45</text>
-
-  <rect x="940" y="100" width="820" height="1278" rx="18" class="board"/>
-  <text x="1350" y="130" text-anchor="middle" class="head">镀铜接线面（元件面的左右镜像）</text>
-  <g class="pin">
-    <text x="955" y="155">AD</text><text x="1050" y="155">AA</text><text x="1150" y="155">X</text>
-    <text x="1250" y="155">U</text><text x="1350" y="155">Q</text><text x="1450" y="155">M</text>
-    <text x="1550" y="155">I</text><text x="1650" y="155">E</text><text x="1745" y="155">A</text>
-  </g>
-
-  <rect x="1000" y="700" width="190" height="220" rx="16" class="w5500 mirror"/>
-  <text x="1095" y="740" text-anchor="middle" class="head">W5500 镜像</text>
-
-  <rect x="1000" y="980" width="330" height="220" rx="16" class="can2 mirror"/>
-  <text x="1165" y="1020" text-anchor="middle" class="head">CAN-FD 2 镜像</text>
-  <rect x="1440" y="980" width="330" height="220" rx="16" class="can1 mirror"/>
-  <text x="1605" y="1020" text-anchor="middle" class="head">CAN-FD 1 镜像</text>
-
-  <rect x="1390" y="200" width="300" height="420" rx="16" class="esp mirror"/>
-  <text x="1540" y="235" text-anchor="middle" class="head">ESP32-S3 镜像</text>
-  <rect x="1680" y="215" width="34" height="400" rx="7" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
-  <text x="1697" y="190" text-anchor="middle" class="pin">J2 镜像侧</text>
-  <rect x="1390" y="215" width="34" height="400" rx="7" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
-  <text x="1407" y="190" text-anchor="middle" class="pin">J1 镜像侧</text>
-
-  <rect x="1400" y="650" width="210" height="230" rx="14" class="oled mirror"/>
-  <text x="1505" y="690" text-anchor="middle" class="head">OLED 镜像</text>
-
-  <!-- Key copper-side nodes -->
-  <circle cx="1398" cy="320" r="7" fill="#fffaf5" stroke="#dc2626" stroke-width="3"/>
-  <text x="1410" y="325" class="pin">ESP32 左上角 C03</text>
-  <circle cx="1398" cy="395" r="7" fill="#fffaf5" stroke="#7c3aed" stroke-width="3"/>
-  <text x="1410" y="400" class="pin">ESP32 右上角 H03</text>
-  <circle cx="1688" cy="470" r="7" fill="#fffaf5" stroke="#334155" stroke-width="3"/>
-  <text x="1550" y="475" class="pin">ESP32 下角 C13/H13</text>
-
-  <!-- Each GPIO/supply is a fixed color across every connected module.
-       Adjacent ESP32 pin colors are intentionally different. -->
-  <path d="M1398 320 H1340 V1080 H1600" class="wire v33"/>
-  <path d="M1398 320 V900 H1120" class="wire v33"/>
-  <path d="M1398 320 V820 H1095" class="wire v33"/>
-  <path d="M1398 320 V690 H1450" class="wire v33"/>
-  <path d="M1398 760 H1300 V1080 H1600" class="wire gnd"/>
-  <path d="M1398 760 V900 H1120" class="wire gnd"/>
-
-  <path d="M1600 1080 V470 H1398" class="wire gpio13"/>
-  <path d="M1570 1080 V470 H1398" class="wire gpio12"/>
-  <path d="M1540 1080 V470 H1398" class="wire gpio11"/>
-  <path d="M1510 1080 V470 H1398" class="wire gpio10"/>
-  <path d="M1480 1080 V470 H1398" class="wire gpio9"/>
-
-  <path d="M1165 1080 V470 H1398" class="wire gpio16"/>
-  <path d="M1195 1080 V470 H1398" class="wire gpio18"/>
-  <path d="M1225 1080 V470 H1398" class="wire gpio17"/>
-  <path d="M1255 1080 V470 H1398" class="wire gpio6"/>
-  <path d="M1285 1080 V470 H1398" class="wire gpio5"/>
-
-  <path d="M1120 900 V470 H1398" class="wire gpio16"/>
-  <path d="M1095 900 V470 H1398" class="wire gpio17"/>
-  <path d="M1070 900 V470 H1398" class="wire gpio18"/>
-  <path d="M1045 900 V470 H1398" class="wire gpio47"/>
-  <path d="M1020 900 V470 H1398" class="wire gpio4"/>
-  <path d="M1688 470 V470 H1398" class="wire gpio38"/>
-
-  <path d="M1450 690 V390 H1398" class="wire gpio7"/>
-  <path d="M1450 720 V420 H1398" class="wire gpio8"/>
-
-  <rect x="40" y="1410" width="1720" height="250" rx="12" class="legend"/>
-  <text x="60" y="1442" class="head">每个引脚固定颜色（相邻排针使用不同颜色）</text>
-  <text x="60" y="1472" class="small"><tspan fill="#dc2626">━━ 3V3 / VCC</tspan>　<tspan fill="#334155">━━ GND</tspan>　<tspan fill="#ec4899">━━ 5V</tspan>　<tspan fill="#16a34a">━━ GPIO9</tspan>　<tspan fill="#2563eb">━━ GPIO10</tspan>　<tspan fill="#9333ea">━━ GPIO11</tspan></text>
-  <text x="60" y="1502" class="small"><tspan fill="#0891b2">━━ GPIO12</tspan>　<tspan fill="#ea580c">━━ GPIO13</tspan>　<tspan fill="#84cc16">━━ GPIO16</tspan>　<tspan fill="#a855f7">━━ GPIO17</tspan>　<tspan fill="#0d9488">━━ GPIO18</tspan>　<tspan fill="#f97316">━━ GPIO5</tspan></text>
-  <text x="60" y="1532" class="small"><tspan fill="#db2777">━━ GPIO6</tspan>　<tspan fill="#b45309">━━ GPIO7</tspan>　<tspan fill="#65a30d">━━ GPIO8</tspan>　<tspan fill="#facc15">━━ GPIO4</tspan>　<tspan fill="#1d4ed8">━━ GPIO38</tspan>　<tspan fill="#7c2d12">━━ GPIO47</tspan></text>
-  <text x="60" y="1562" class="small">列：A–Z、AA–AD；行：01–48；左上孔：A01。接线面只保留孔、焊点和飞线。</text>
-  <text x="60" y="1592" class="small">元件面和镀铜面左右镜像；不要重新编号孔位。相同 GPIO 在所有模块间保持相同颜色。</text>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000">
+<defs>
+<style>
+ .bg{fill:#fff}
+ .board{fill:#faf6ea;stroke:#8a7f66;stroke-width:2;rx:6}
+ .hole{fill:#e4dcc8;stroke:#c9bfa6;stroke-width:.5}
+ .t{font-family:"Microsoft YaHei",Arial,sans-serif;fill:#1f2937}
+ .title{font-size:19px;font-weight:700}
+ .sub{font-size:11px;fill:#4b5563}
+ .grid{font-size:8px;fill:#6b7280}
+ .cap{font-size:12px;font-weight:700;fill:#111827}
+ .modname{font-size:9px;font-weight:700}
+ .pin{font-size:5.5px;fill:#374151}
+ .net{font-size:6px;font-weight:700}
+ .tag{font-size:6.5px;fill:#111827;font-weight:700}
+ .note{font-size:7.5px;fill:#374151}
+ .esp{fill:#dbeafe;stroke:#1d4ed8;stroke-width:1.6}
+ .m1{fill:#fee2e2;stroke:#b91c1c;stroke-width:1.4}
+ .m2{fill:#fef3c7;stroke:#b45309;stroke-width:1.4}
+ .w5{fill:#dcfce7;stroke:#15803d;stroke-width:1.4}
+ .ol{fill:#ede9fe;stroke:#6b21a8;stroke-width:1.4}
+ .rj{fill:#fde68a;stroke:#92400e;stroke-width:1.2}
+ .db9{fill:#e5e7eb;stroke:#374151;stroke-width:1.2}
+ .pindot{fill:#111827}
+ .ghost{fill:none;stroke-width:1;stroke-dasharray:5 3;opacity:.75}
+ .wire{fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;opacity:.92}
+ .junction{stroke:#fff;stroke-width:.6}
+</style>
+<pattern id="hL" x="74" y="110" width="16" height="16" patternUnits="userSpaceOnUse">
+  <circle class="hole" cx="8" cy="8" r="3.4"/>
+</pattern>
+<pattern id="hR" x="1066" y="110" width="16" height="16" patternUnits="userSpaceOnUse">
+  <circle class="hole" cx="8" cy="8" r="3.4"/>
+</pattern>
+</defs>
+<rect class="bg" width="1600" height="1000"/>
+<text class="t title" x="800" y="34" text-anchor="middle">W5500 + 双 MCP2518FD 洞洞板实际洞号与飞线图</text>
+<text class="t sub" x="800" y="54" text-anchor="middle">30 列（A–AD）× 48 行 · 行 01 在上 · 左：元件面俯视 · 右：镀铜焊接面（左右镜像）</text>
+<rect class="board" x="60" y="96" width="492" height="780"/>
+<rect x="66" y="102" width="480" height="768" fill="url(#hL)"/>
+<rect class="board" x="1052" y="96" width="492" height="780"/>
+<rect x="1058" y="102" width="480" height="768" fill="url(#hR)"/>
+<text class="t grid" x="74" y="90" text-anchor="middle">A</text>
+<text class="t grid" x="74" y="886" text-anchor="middle">A</text>
+<text class="t grid" x="1530" y="90" text-anchor="middle">A</text>
+<text class="t grid" x="1530" y="886" text-anchor="middle">A</text>
+<text class="t grid" x="90" y="90" text-anchor="middle">B</text>
+<text class="t grid" x="90" y="886" text-anchor="middle">B</text>
+<text class="t grid" x="1514" y="90" text-anchor="middle">B</text>
+<text class="t grid" x="1514" y="886" text-anchor="middle">B</text>
+<text class="t grid" x="106" y="90" text-anchor="middle">C</text>
+<text class="t grid" x="106" y="886" text-anchor="middle">C</text>
+<text class="t grid" x="1498" y="90" text-anchor="middle">C</text>
+<text class="t grid" x="1498" y="886" text-anchor="middle">C</text>
+<text class="t grid" x="122" y="90" text-anchor="middle">D</text>
+<text class="t grid" x="122" y="886" text-anchor="middle">D</text>
+<text class="t grid" x="1482" y="90" text-anchor="middle">D</text>
+<text class="t grid" x="1482" y="886" text-anchor="middle">D</text>
+<text class="t grid" x="138" y="90" text-anchor="middle">E</text>
+<text class="t grid" x="138" y="886" text-anchor="middle">E</text>
+<text class="t grid" x="1466" y="90" text-anchor="middle">E</text>
+<text class="t grid" x="1466" y="886" text-anchor="middle">E</text>
+<text class="t grid" x="154" y="90" text-anchor="middle">F</text>
+<text class="t grid" x="154" y="886" text-anchor="middle">F</text>
+<text class="t grid" x="1450" y="90" text-anchor="middle">F</text>
+<text class="t grid" x="1450" y="886" text-anchor="middle">F</text>
+<text class="t grid" x="170" y="90" text-anchor="middle">G</text>
+<text class="t grid" x="170" y="886" text-anchor="middle">G</text>
+<text class="t grid" x="1434" y="90" text-anchor="middle">G</text>
+<text class="t grid" x="1434" y="886" text-anchor="middle">G</text>
+<text class="t grid" x="186" y="90" text-anchor="middle">H</text>
+<text class="t grid" x="186" y="886" text-anchor="middle">H</text>
+<text class="t grid" x="1418" y="90" text-anchor="middle">H</text>
+<text class="t grid" x="1418" y="886" text-anchor="middle">H</text>
+<text class="t grid" x="202" y="90" text-anchor="middle">I</text>
+<text class="t grid" x="202" y="886" text-anchor="middle">I</text>
+<text class="t grid" x="1402" y="90" text-anchor="middle">I</text>
+<text class="t grid" x="1402" y="886" text-anchor="middle">I</text>
+<text class="t grid" x="218" y="90" text-anchor="middle">J</text>
+<text class="t grid" x="218" y="886" text-anchor="middle">J</text>
+<text class="t grid" x="1386" y="90" text-anchor="middle">J</text>
+<text class="t grid" x="1386" y="886" text-anchor="middle">J</text>
+<text class="t grid" x="234" y="90" text-anchor="middle">K</text>
+<text class="t grid" x="234" y="886" text-anchor="middle">K</text>
+<text class="t grid" x="1370" y="90" text-anchor="middle">K</text>
+<text class="t grid" x="1370" y="886" text-anchor="middle">K</text>
+<text class="t grid" x="250" y="90" text-anchor="middle">L</text>
+<text class="t grid" x="250" y="886" text-anchor="middle">L</text>
+<text class="t grid" x="1354" y="90" text-anchor="middle">L</text>
+<text class="t grid" x="1354" y="886" text-anchor="middle">L</text>
+<text class="t grid" x="266" y="90" text-anchor="middle">M</text>
+<text class="t grid" x="266" y="886" text-anchor="middle">M</text>
+<text class="t grid" x="1338" y="90" text-anchor="middle">M</text>
+<text class="t grid" x="1338" y="886" text-anchor="middle">M</text>
+<text class="t grid" x="282" y="90" text-anchor="middle">N</text>
+<text class="t grid" x="282" y="886" text-anchor="middle">N</text>
+<text class="t grid" x="1322" y="90" text-anchor="middle">N</text>
+<text class="t grid" x="1322" y="886" text-anchor="middle">N</text>
+<text class="t grid" x="298" y="90" text-anchor="middle">O</text>
+<text class="t grid" x="298" y="886" text-anchor="middle">O</text>
+<text class="t grid" x="1306" y="90" text-anchor="middle">O</text>
+<text class="t grid" x="1306" y="886" text-anchor="middle">O</text>
+<text class="t grid" x="314" y="90" text-anchor="middle">P</text>
+<text class="t grid" x="314" y="886" text-anchor="middle">P</text>
+<text class="t grid" x="1290" y="90" text-anchor="middle">P</text>
+<text class="t grid" x="1290" y="886" text-anchor="middle">P</text>
+<text class="t grid" x="330" y="90" text-anchor="middle">Q</text>
+<text class="t grid" x="330" y="886" text-anchor="middle">Q</text>
+<text class="t grid" x="1274" y="90" text-anchor="middle">Q</text>
+<text class="t grid" x="1274" y="886" text-anchor="middle">Q</text>
+<text class="t grid" x="346" y="90" text-anchor="middle">R</text>
+<text class="t grid" x="346" y="886" text-anchor="middle">R</text>
+<text class="t grid" x="1258" y="90" text-anchor="middle">R</text>
+<text class="t grid" x="1258" y="886" text-anchor="middle">R</text>
+<text class="t grid" x="362" y="90" text-anchor="middle">S</text>
+<text class="t grid" x="362" y="886" text-anchor="middle">S</text>
+<text class="t grid" x="1242" y="90" text-anchor="middle">S</text>
+<text class="t grid" x="1242" y="886" text-anchor="middle">S</text>
+<text class="t grid" x="378" y="90" text-anchor="middle">T</text>
+<text class="t grid" x="378" y="886" text-anchor="middle">T</text>
+<text class="t grid" x="1226" y="90" text-anchor="middle">T</text>
+<text class="t grid" x="1226" y="886" text-anchor="middle">T</text>
+<text class="t grid" x="394" y="90" text-anchor="middle">U</text>
+<text class="t grid" x="394" y="886" text-anchor="middle">U</text>
+<text class="t grid" x="1210" y="90" text-anchor="middle">U</text>
+<text class="t grid" x="1210" y="886" text-anchor="middle">U</text>
+<text class="t grid" x="410" y="90" text-anchor="middle">V</text>
+<text class="t grid" x="410" y="886" text-anchor="middle">V</text>
+<text class="t grid" x="1194" y="90" text-anchor="middle">V</text>
+<text class="t grid" x="1194" y="886" text-anchor="middle">V</text>
+<text class="t grid" x="426" y="90" text-anchor="middle">W</text>
+<text class="t grid" x="426" y="886" text-anchor="middle">W</text>
+<text class="t grid" x="1178" y="90" text-anchor="middle">W</text>
+<text class="t grid" x="1178" y="886" text-anchor="middle">W</text>
+<text class="t grid" x="442" y="90" text-anchor="middle">X</text>
+<text class="t grid" x="442" y="886" text-anchor="middle">X</text>
+<text class="t grid" x="1162" y="90" text-anchor="middle">X</text>
+<text class="t grid" x="1162" y="886" text-anchor="middle">X</text>
+<text class="t grid" x="458" y="90" text-anchor="middle">Y</text>
+<text class="t grid" x="458" y="886" text-anchor="middle">Y</text>
+<text class="t grid" x="1146" y="90" text-anchor="middle">Y</text>
+<text class="t grid" x="1146" y="886" text-anchor="middle">Y</text>
+<text class="t grid" x="474" y="90" text-anchor="middle">Z</text>
+<text class="t grid" x="474" y="886" text-anchor="middle">Z</text>
+<text class="t grid" x="1130" y="90" text-anchor="middle">Z</text>
+<text class="t grid" x="1130" y="886" text-anchor="middle">Z</text>
+<text class="t grid" x="490" y="90" text-anchor="middle">AA</text>
+<text class="t grid" x="490" y="886" text-anchor="middle">AA</text>
+<text class="t grid" x="1114" y="90" text-anchor="middle">AA</text>
+<text class="t grid" x="1114" y="886" text-anchor="middle">AA</text>
+<text class="t grid" x="506" y="90" text-anchor="middle">AB</text>
+<text class="t grid" x="506" y="886" text-anchor="middle">AB</text>
+<text class="t grid" x="1098" y="90" text-anchor="middle">AB</text>
+<text class="t grid" x="1098" y="886" text-anchor="middle">AB</text>
+<text class="t grid" x="522" y="90" text-anchor="middle">AC</text>
+<text class="t grid" x="522" y="886" text-anchor="middle">AC</text>
+<text class="t grid" x="1082" y="90" text-anchor="middle">AC</text>
+<text class="t grid" x="1082" y="886" text-anchor="middle">AC</text>
+<text class="t grid" x="538" y="90" text-anchor="middle">AD</text>
+<text class="t grid" x="538" y="886" text-anchor="middle">AD</text>
+<text class="t grid" x="1066" y="90" text-anchor="middle">AD</text>
+<text class="t grid" x="1066" y="886" text-anchor="middle">AD</text>
+<text class="t grid" x="50" y="112.5" text-anchor="end">01</text>
+<text class="t grid" x="562" y="112.5" text-anchor="start">01</text>
+<text class="t grid" x="1042" y="112.5" text-anchor="end">01</text>
+<text class="t grid" x="1554" y="112.5" text-anchor="start">01</text>
+<text class="t grid" x="50" y="128.5" text-anchor="end">02</text>
+<text class="t grid" x="562" y="128.5" text-anchor="start">02</text>
+<text class="t grid" x="1042" y="128.5" text-anchor="end">02</text>
+<text class="t grid" x="1554" y="128.5" text-anchor="start">02</text>
+<text class="t grid" x="50" y="144.5" text-anchor="end">03</text>
+<text class="t grid" x="562" y="144.5" text-anchor="start">03</text>
+<text class="t grid" x="1042" y="144.5" text-anchor="end">03</text>
+<text class="t grid" x="1554" y="144.5" text-anchor="start">03</text>
+<text class="t grid" x="50" y="160.5" text-anchor="end">04</text>
+<text class="t grid" x="562" y="160.5" text-anchor="start">04</text>
+<text class="t grid" x="1042" y="160.5" text-anchor="end">04</text>
+<text class="t grid" x="1554" y="160.5" text-anchor="start">04</text>
+<text class="t grid" x="50" y="176.5" text-anchor="end">05</text>
+<text class="t grid" x="562" y="176.5" text-anchor="start">05</text>
+<text class="t grid" x="1042" y="176.5" text-anchor="end">05</text>
+<text class="t grid" x="1554" y="176.5" text-anchor="start">05</text>
+<text class="t grid" x="50" y="192.5" text-anchor="end">06</text>
+<text class="t grid" x="562" y="192.5" text-anchor="start">06</text>
+<text class="t grid" x="1042" y="192.5" text-anchor="end">06</text>
+<text class="t grid" x="1554" y="192.5" text-anchor="start">06</text>
+<text class="t grid" x="50" y="208.5" text-anchor="end">07</text>
+<text class="t grid" x="562" y="208.5" text-anchor="start">07</text>
+<text class="t grid" x="1042" y="208.5" text-anchor="end">07</text>
+<text class="t grid" x="1554" y="208.5" text-anchor="start">07</text>
+<text class="t grid" x="50" y="224.5" text-anchor="end">08</text>
+<text class="t grid" x="562" y="224.5" text-anchor="start">08</text>
+<text class="t grid" x="1042" y="224.5" text-anchor="end">08</text>
+<text class="t grid" x="1554" y="224.5" text-anchor="start">08</text>
+<text class="t grid" x="50" y="240.5" text-anchor="end">09</text>
+<text class="t grid" x="562" y="240.5" text-anchor="start">09</text>
+<text class="t grid" x="1042" y="240.5" text-anchor="end">09</text>
+<text class="t grid" x="1554" y="240.5" text-anchor="start">09</text>
+<text class="t grid" x="50" y="256.5" text-anchor="end">10</text>
+<text class="t grid" x="562" y="256.5" text-anchor="start">10</text>
+<text class="t grid" x="1042" y="256.5" text-anchor="end">10</text>
+<text class="t grid" x="1554" y="256.5" text-anchor="start">10</text>
+<text class="t grid" x="50" y="272.5" text-anchor="end">11</text>
+<text class="t grid" x="562" y="272.5" text-anchor="start">11</text>
+<text class="t grid" x="1042" y="272.5" text-anchor="end">11</text>
+<text class="t grid" x="1554" y="272.5" text-anchor="start">11</text>
+<text class="t grid" x="50" y="288.5" text-anchor="end">12</text>
+<text class="t grid" x="562" y="288.5" text-anchor="start">12</text>
+<text class="t grid" x="1042" y="288.5" text-anchor="end">12</text>
+<text class="t grid" x="1554" y="288.5" text-anchor="start">12</text>
+<text class="t grid" x="50" y="304.5" text-anchor="end">13</text>
+<text class="t grid" x="562" y="304.5" text-anchor="start">13</text>
+<text class="t grid" x="1042" y="304.5" text-anchor="end">13</text>
+<text class="t grid" x="1554" y="304.5" text-anchor="start">13</text>
+<text class="t grid" x="50" y="320.5" text-anchor="end">14</text>
+<text class="t grid" x="562" y="320.5" text-anchor="start">14</text>
+<text class="t grid" x="1042" y="320.5" text-anchor="end">14</text>
+<text class="t grid" x="1554" y="320.5" text-anchor="start">14</text>
+<text class="t grid" x="50" y="336.5" text-anchor="end">15</text>
+<text class="t grid" x="562" y="336.5" text-anchor="start">15</text>
+<text class="t grid" x="1042" y="336.5" text-anchor="end">15</text>
+<text class="t grid" x="1554" y="336.5" text-anchor="start">15</text>
+<text class="t grid" x="50" y="352.5" text-anchor="end">16</text>
+<text class="t grid" x="562" y="352.5" text-anchor="start">16</text>
+<text class="t grid" x="1042" y="352.5" text-anchor="end">16</text>
+<text class="t grid" x="1554" y="352.5" text-anchor="start">16</text>
+<text class="t grid" x="50" y="368.5" text-anchor="end">17</text>
+<text class="t grid" x="562" y="368.5" text-anchor="start">17</text>
+<text class="t grid" x="1042" y="368.5" text-anchor="end">17</text>
+<text class="t grid" x="1554" y="368.5" text-anchor="start">17</text>
+<text class="t grid" x="50" y="384.5" text-anchor="end">18</text>
+<text class="t grid" x="562" y="384.5" text-anchor="start">18</text>
+<text class="t grid" x="1042" y="384.5" text-anchor="end">18</text>
+<text class="t grid" x="1554" y="384.5" text-anchor="start">18</text>
+<text class="t grid" x="50" y="400.5" text-anchor="end">19</text>
+<text class="t grid" x="562" y="400.5" text-anchor="start">19</text>
+<text class="t grid" x="1042" y="400.5" text-anchor="end">19</text>
+<text class="t grid" x="1554" y="400.5" text-anchor="start">19</text>
+<text class="t grid" x="50" y="416.5" text-anchor="end">20</text>
+<text class="t grid" x="562" y="416.5" text-anchor="start">20</text>
+<text class="t grid" x="1042" y="416.5" text-anchor="end">20</text>
+<text class="t grid" x="1554" y="416.5" text-anchor="start">20</text>
+<text class="t grid" x="50" y="432.5" text-anchor="end">21</text>
+<text class="t grid" x="562" y="432.5" text-anchor="start">21</text>
+<text class="t grid" x="1042" y="432.5" text-anchor="end">21</text>
+<text class="t grid" x="1554" y="432.5" text-anchor="start">21</text>
+<text class="t grid" x="50" y="448.5" text-anchor="end">22</text>
+<text class="t grid" x="562" y="448.5" text-anchor="start">22</text>
+<text class="t grid" x="1042" y="448.5" text-anchor="end">22</text>
+<text class="t grid" x="1554" y="448.5" text-anchor="start">22</text>
+<text class="t grid" x="50" y="464.5" text-anchor="end">23</text>
+<text class="t grid" x="562" y="464.5" text-anchor="start">23</text>
+<text class="t grid" x="1042" y="464.5" text-anchor="end">23</text>
+<text class="t grid" x="1554" y="464.5" text-anchor="start">23</text>
+<text class="t grid" x="50" y="480.5" text-anchor="end">24</text>
+<text class="t grid" x="562" y="480.5" text-anchor="start">24</text>
+<text class="t grid" x="1042" y="480.5" text-anchor="end">24</text>
+<text class="t grid" x="1554" y="480.5" text-anchor="start">24</text>
+<text class="t grid" x="50" y="496.5" text-anchor="end">25</text>
+<text class="t grid" x="562" y="496.5" text-anchor="start">25</text>
+<text class="t grid" x="1042" y="496.5" text-anchor="end">25</text>
+<text class="t grid" x="1554" y="496.5" text-anchor="start">25</text>
+<text class="t grid" x="50" y="512.5" text-anchor="end">26</text>
+<text class="t grid" x="562" y="512.5" text-anchor="start">26</text>
+<text class="t grid" x="1042" y="512.5" text-anchor="end">26</text>
+<text class="t grid" x="1554" y="512.5" text-anchor="start">26</text>
+<text class="t grid" x="50" y="528.5" text-anchor="end">27</text>
+<text class="t grid" x="562" y="528.5" text-anchor="start">27</text>
+<text class="t grid" x="1042" y="528.5" text-anchor="end">27</text>
+<text class="t grid" x="1554" y="528.5" text-anchor="start">27</text>
+<text class="t grid" x="50" y="544.5" text-anchor="end">28</text>
+<text class="t grid" x="562" y="544.5" text-anchor="start">28</text>
+<text class="t grid" x="1042" y="544.5" text-anchor="end">28</text>
+<text class="t grid" x="1554" y="544.5" text-anchor="start">28</text>
+<text class="t grid" x="50" y="560.5" text-anchor="end">29</text>
+<text class="t grid" x="562" y="560.5" text-anchor="start">29</text>
+<text class="t grid" x="1042" y="560.5" text-anchor="end">29</text>
+<text class="t grid" x="1554" y="560.5" text-anchor="start">29</text>
+<text class="t grid" x="50" y="576.5" text-anchor="end">30</text>
+<text class="t grid" x="562" y="576.5" text-anchor="start">30</text>
+<text class="t grid" x="1042" y="576.5" text-anchor="end">30</text>
+<text class="t grid" x="1554" y="576.5" text-anchor="start">30</text>
+<text class="t grid" x="50" y="592.5" text-anchor="end">31</text>
+<text class="t grid" x="562" y="592.5" text-anchor="start">31</text>
+<text class="t grid" x="1042" y="592.5" text-anchor="end">31</text>
+<text class="t grid" x="1554" y="592.5" text-anchor="start">31</text>
+<text class="t grid" x="50" y="608.5" text-anchor="end">32</text>
+<text class="t grid" x="562" y="608.5" text-anchor="start">32</text>
+<text class="t grid" x="1042" y="608.5" text-anchor="end">32</text>
+<text class="t grid" x="1554" y="608.5" text-anchor="start">32</text>
+<text class="t grid" x="50" y="624.5" text-anchor="end">33</text>
+<text class="t grid" x="562" y="624.5" text-anchor="start">33</text>
+<text class="t grid" x="1042" y="624.5" text-anchor="end">33</text>
+<text class="t grid" x="1554" y="624.5" text-anchor="start">33</text>
+<text class="t grid" x="50" y="640.5" text-anchor="end">34</text>
+<text class="t grid" x="562" y="640.5" text-anchor="start">34</text>
+<text class="t grid" x="1042" y="640.5" text-anchor="end">34</text>
+<text class="t grid" x="1554" y="640.5" text-anchor="start">34</text>
+<text class="t grid" x="50" y="656.5" text-anchor="end">35</text>
+<text class="t grid" x="562" y="656.5" text-anchor="start">35</text>
+<text class="t grid" x="1042" y="656.5" text-anchor="end">35</text>
+<text class="t grid" x="1554" y="656.5" text-anchor="start">35</text>
+<text class="t grid" x="50" y="672.5" text-anchor="end">36</text>
+<text class="t grid" x="562" y="672.5" text-anchor="start">36</text>
+<text class="t grid" x="1042" y="672.5" text-anchor="end">36</text>
+<text class="t grid" x="1554" y="672.5" text-anchor="start">36</text>
+<text class="t grid" x="50" y="688.5" text-anchor="end">37</text>
+<text class="t grid" x="562" y="688.5" text-anchor="start">37</text>
+<text class="t grid" x="1042" y="688.5" text-anchor="end">37</text>
+<text class="t grid" x="1554" y="688.5" text-anchor="start">37</text>
+<text class="t grid" x="50" y="704.5" text-anchor="end">38</text>
+<text class="t grid" x="562" y="704.5" text-anchor="start">38</text>
+<text class="t grid" x="1042" y="704.5" text-anchor="end">38</text>
+<text class="t grid" x="1554" y="704.5" text-anchor="start">38</text>
+<text class="t grid" x="50" y="720.5" text-anchor="end">39</text>
+<text class="t grid" x="562" y="720.5" text-anchor="start">39</text>
+<text class="t grid" x="1042" y="720.5" text-anchor="end">39</text>
+<text class="t grid" x="1554" y="720.5" text-anchor="start">39</text>
+<text class="t grid" x="50" y="736.5" text-anchor="end">40</text>
+<text class="t grid" x="562" y="736.5" text-anchor="start">40</text>
+<text class="t grid" x="1042" y="736.5" text-anchor="end">40</text>
+<text class="t grid" x="1554" y="736.5" text-anchor="start">40</text>
+<text class="t grid" x="50" y="752.5" text-anchor="end">41</text>
+<text class="t grid" x="562" y="752.5" text-anchor="start">41</text>
+<text class="t grid" x="1042" y="752.5" text-anchor="end">41</text>
+<text class="t grid" x="1554" y="752.5" text-anchor="start">41</text>
+<text class="t grid" x="50" y="768.5" text-anchor="end">42</text>
+<text class="t grid" x="562" y="768.5" text-anchor="start">42</text>
+<text class="t grid" x="1042" y="768.5" text-anchor="end">42</text>
+<text class="t grid" x="1554" y="768.5" text-anchor="start">42</text>
+<text class="t grid" x="50" y="784.5" text-anchor="end">43</text>
+<text class="t grid" x="562" y="784.5" text-anchor="start">43</text>
+<text class="t grid" x="1042" y="784.5" text-anchor="end">43</text>
+<text class="t grid" x="1554" y="784.5" text-anchor="start">43</text>
+<text class="t grid" x="50" y="800.5" text-anchor="end">44</text>
+<text class="t grid" x="562" y="800.5" text-anchor="start">44</text>
+<text class="t grid" x="1042" y="800.5" text-anchor="end">44</text>
+<text class="t grid" x="1554" y="800.5" text-anchor="start">44</text>
+<text class="t grid" x="50" y="816.5" text-anchor="end">45</text>
+<text class="t grid" x="562" y="816.5" text-anchor="start">45</text>
+<text class="t grid" x="1042" y="816.5" text-anchor="end">45</text>
+<text class="t grid" x="1554" y="816.5" text-anchor="start">45</text>
+<text class="t grid" x="50" y="832.5" text-anchor="end">46</text>
+<text class="t grid" x="562" y="832.5" text-anchor="start">46</text>
+<text class="t grid" x="1042" y="832.5" text-anchor="end">46</text>
+<text class="t grid" x="1554" y="832.5" text-anchor="start">46</text>
+<text class="t grid" x="50" y="848.5" text-anchor="end">47</text>
+<text class="t grid" x="562" y="848.5" text-anchor="start">47</text>
+<text class="t grid" x="1042" y="848.5" text-anchor="end">47</text>
+<text class="t grid" x="1554" y="848.5" text-anchor="start">47</text>
+<text class="t grid" x="50" y="864.5" text-anchor="end">48</text>
+<text class="t grid" x="562" y="864.5" text-anchor="start">48</text>
+<text class="t grid" x="1042" y="864.5" text-anchor="end">48</text>
+<text class="t grid" x="1554" y="864.5" text-anchor="start">48</text>
+<text class="t cap" x="306" y="912" text-anchor="middle">元件面（模块面）俯视</text>
+<text class="t cap" x="1298" y="912" text-anchor="middle">镀铜面 / 焊接面（左右镜像）</text>
+<text class="t sub" x="800" y="912" text-anchor="middle">⇄ 左右镜像（行号方向不变）</text>
+<circle class="pindot" cx="186" cy="142" r="2.2"/>
+<circle class="pindot" cx="202" cy="142" r="2.2"/>
+<circle class="pindot" cx="218" cy="142" r="2.2"/>
+<circle class="pindot" cx="234" cy="142" r="2.2"/>
+<circle class="pindot" cx="250" cy="142" r="2.2"/>
+<circle class="pindot" cx="266" cy="142" r="2.2"/>
+<circle class="pindot" cx="282" cy="142" r="2.2"/>
+<circle class="pindot" cx="298" cy="142" r="2.2"/>
+<circle class="pindot" cx="314" cy="142" r="2.2"/>
+<circle class="pindot" cx="330" cy="142" r="2.2"/>
+<circle class="pindot" cx="346" cy="142" r="2.2"/>
+<circle class="pindot" cx="362" cy="142" r="2.2"/>
+<circle class="pindot" cx="378" cy="142" r="2.2"/>
+<circle class="pindot" cx="394" cy="142" r="2.2"/>
+<circle class="pindot" cx="410" cy="142" r="2.2"/>
+<circle class="pindot" cx="426" cy="142" r="2.2"/>
+<circle class="pindot" cx="442" cy="142" r="2.2"/>
+<circle class="pindot" cx="458" cy="142" r="2.2"/>
+<circle class="pindot" cx="474" cy="142" r="2.2"/>
+<circle class="pindot" cx="490" cy="142" r="2.2"/>
+<circle class="pindot" cx="506" cy="142" r="2.2"/>
+<circle class="pindot" cx="522" cy="142" r="2.2"/>
+<circle class="pindot" cx="186" cy="302" r="2.2"/>
+<circle class="pindot" cx="202" cy="302" r="2.2"/>
+<circle class="pindot" cx="218" cy="302" r="2.2"/>
+<circle class="pindot" cx="234" cy="302" r="2.2"/>
+<circle class="pindot" cx="250" cy="302" r="2.2"/>
+<circle class="pindot" cx="266" cy="302" r="2.2"/>
+<circle class="pindot" cx="282" cy="302" r="2.2"/>
+<circle class="pindot" cx="298" cy="302" r="2.2"/>
+<circle class="pindot" cx="314" cy="302" r="2.2"/>
+<circle class="pindot" cx="330" cy="302" r="2.2"/>
+<circle class="pindot" cx="346" cy="302" r="2.2"/>
+<circle class="pindot" cx="362" cy="302" r="2.2"/>
+<circle class="pindot" cx="378" cy="302" r="2.2"/>
+<circle class="pindot" cx="394" cy="302" r="2.2"/>
+<circle class="pindot" cx="410" cy="302" r="2.2"/>
+<circle class="pindot" cx="426" cy="302" r="2.2"/>
+<circle class="pindot" cx="442" cy="302" r="2.2"/>
+<circle class="pindot" cx="458" cy="302" r="2.2"/>
+<circle class="pindot" cx="474" cy="302" r="2.2"/>
+<circle class="pindot" cx="490" cy="302" r="2.2"/>
+<circle class="pindot" cx="506" cy="302" r="2.2"/>
+<circle class="pindot" cx="522" cy="302" r="2.2"/>
+<rect class="esp" x="174" y="132" width="360" height="180" rx="3"/>
+<text class="t modname" x="354.0" y="128" text-anchor="middle" style="fill:#111827">ESP32-S3（横向：天线左，USB-C 右）</text>
+<rect class="w5" x="78" y="356" width="296" height="164" rx="3"/>
+<text class="t modname" x="226.0" y="352" text-anchor="middle" style="fill:#111827">W5500（RJ45 朝左）</text>
+<rect class="ol" x="381" y="366" width="170" height="176" rx="3"/>
+<text class="t modname" x="466" y="460" text-anchor="middle" style="fill:#111827">OLED 128×64（针脚朝上）</text>
+<text class="t note" x="466" y="474" text-anchor="middle">屏幕朝板外 · 文字正向</text>
+<rect class="m2" x="94" y="692" width="168" height="132" rx="3"/>
+<text class="t modname" x="178.0" y="712" text-anchor="middle" style="fill:#111827">CAN-FD 2</text>
+<rect class="m1" x="350" y="692" width="168" height="132" rx="3"/>
+<text class="t modname" x="434.0" y="688" text-anchor="middle" style="fill:#111827">CAN-FD 1</text>
+<rect class="rj" x="82" y="378" width="64" height="120" rx="3"/>
+<circle class="pindot" cx="346" cy="398" r="2.2"/>
+<circle class="pindot" cx="362" cy="398" r="2.2"/>
+<circle class="pindot" cx="346" cy="414" r="2.2"/>
+<circle class="pindot" cx="362" cy="414" r="2.2"/>
+<circle class="pindot" cx="346" cy="430" r="2.2"/>
+<circle class="pindot" cx="362" cy="430" r="2.2"/>
+<circle class="pindot" cx="346" cy="446" r="2.2"/>
+<circle class="pindot" cx="362" cy="446" r="2.2"/>
+<circle class="pindot" cx="346" cy="462" r="2.2"/>
+<circle class="pindot" cx="362" cy="462" r="2.2"/>
+<circle class="pindot" cx="106" cy="702" r="2.2"/>
+<circle class="pindot" cx="250" cy="702" r="2.2"/>
+<circle class="pindot" cx="362" cy="702" r="2.2"/>
+<circle class="pindot" cx="506" cy="702" r="2.2"/>
+<circle class="pindot" cx="106" cy="718" r="2.2"/>
+<circle class="pindot" cx="250" cy="718" r="2.2"/>
+<circle class="pindot" cx="362" cy="718" r="2.2"/>
+<circle class="pindot" cx="506" cy="718" r="2.2"/>
+<circle class="pindot" cx="106" cy="734" r="2.2"/>
+<circle class="pindot" cx="250" cy="734" r="2.2"/>
+<circle class="pindot" cx="362" cy="734" r="2.2"/>
+<circle class="pindot" cx="506" cy="734" r="2.2"/>
+<circle class="pindot" cx="106" cy="750" r="2.2"/>
+<circle class="pindot" cx="250" cy="750" r="2.2"/>
+<circle class="pindot" cx="362" cy="750" r="2.2"/>
+<circle class="pindot" cx="506" cy="750" r="2.2"/>
+<circle class="pindot" cx="106" cy="766" r="2.2"/>
+<circle class="pindot" cx="250" cy="766" r="2.2"/>
+<circle class="pindot" cx="362" cy="766" r="2.2"/>
+<circle class="pindot" cx="506" cy="766" r="2.2"/>
+<circle class="pindot" cx="106" cy="782" r="2.2"/>
+<circle class="pindot" cx="250" cy="782" r="2.2"/>
+<circle class="pindot" cx="362" cy="782" r="2.2"/>
+<circle class="pindot" cx="506" cy="782" r="2.2"/>
+<circle class="pindot" cx="106" cy="798" r="2.2"/>
+<circle class="pindot" cx="250" cy="798" r="2.2"/>
+<circle class="pindot" cx="362" cy="798" r="2.2"/>
+<circle class="pindot" cx="506" cy="798" r="2.2"/>
+<circle class="pindot" cx="106" cy="814" r="2.2"/>
+<circle class="pindot" cx="250" cy="814" r="2.2"/>
+<circle class="pindot" cx="362" cy="814" r="2.2"/>
+<circle class="pindot" cx="506" cy="814" r="2.2"/>
+<circle class="pindot" cx="442" cy="366" r="2.2"/>
+<circle class="pindot" cx="458" cy="366" r="2.2"/>
+<circle class="pindot" cx="474" cy="366" r="2.2"/>
+<circle class="pindot" cx="490" cy="366" r="2.2"/>
+<text class="t pin" x="442" y="378" text-anchor="middle">GND</text>
+<text class="t pin" x="458" y="378" text-anchor="middle">3V3</text>
+<text class="t pin" x="474" y="378" text-anchor="middle">SCL</text>
+<text class="t pin" x="490" y="378" text-anchor="middle">SDA</text>
+<rect class="db9" x="90" y="828" width="150" height="46" rx="6"/>
+<text class="t pin" x="165" y="848" text-anchor="middle">DB9 / 端子（板下缘）</text>
+<rect class="db9" x="346" y="828" width="150" height="46" rx="6"/>
+<text class="t pin" x="421" y="848" text-anchor="middle">DB9 / 端子（板下缘）</text>
+<circle class="pindot" cx="1418" cy="142" r="2.2"/>
+<circle class="pindot" cx="1402" cy="142" r="2.2"/>
+<circle class="pindot" cx="1386" cy="142" r="2.2"/>
+<circle class="pindot" cx="1370" cy="142" r="2.2"/>
+<circle class="pindot" cx="1354" cy="142" r="2.2"/>
+<circle class="pindot" cx="1338" cy="142" r="2.2"/>
+<circle class="pindot" cx="1322" cy="142" r="2.2"/>
+<circle class="pindot" cx="1306" cy="142" r="2.2"/>
+<circle class="pindot" cx="1290" cy="142" r="2.2"/>
+<circle class="pindot" cx="1274" cy="142" r="2.2"/>
+<circle class="pindot" cx="1258" cy="142" r="2.2"/>
+<circle class="pindot" cx="1242" cy="142" r="2.2"/>
+<circle class="pindot" cx="1226" cy="142" r="2.2"/>
+<circle class="pindot" cx="1210" cy="142" r="2.2"/>
+<circle class="pindot" cx="1194" cy="142" r="2.2"/>
+<circle class="pindot" cx="1178" cy="142" r="2.2"/>
+<circle class="pindot" cx="1162" cy="142" r="2.2"/>
+<circle class="pindot" cx="1146" cy="142" r="2.2"/>
+<circle class="pindot" cx="1130" cy="142" r="2.2"/>
+<circle class="pindot" cx="1114" cy="142" r="2.2"/>
+<circle class="pindot" cx="1098" cy="142" r="2.2"/>
+<circle class="pindot" cx="1082" cy="142" r="2.2"/>
+<circle class="pindot" cx="1418" cy="302" r="2.2"/>
+<circle class="pindot" cx="1402" cy="302" r="2.2"/>
+<circle class="pindot" cx="1386" cy="302" r="2.2"/>
+<circle class="pindot" cx="1370" cy="302" r="2.2"/>
+<circle class="pindot" cx="1354" cy="302" r="2.2"/>
+<circle class="pindot" cx="1338" cy="302" r="2.2"/>
+<circle class="pindot" cx="1322" cy="302" r="2.2"/>
+<circle class="pindot" cx="1306" cy="302" r="2.2"/>
+<circle class="pindot" cx="1290" cy="302" r="2.2"/>
+<circle class="pindot" cx="1274" cy="302" r="2.2"/>
+<circle class="pindot" cx="1258" cy="302" r="2.2"/>
+<circle class="pindot" cx="1242" cy="302" r="2.2"/>
+<circle class="pindot" cx="1226" cy="302" r="2.2"/>
+<circle class="pindot" cx="1210" cy="302" r="2.2"/>
+<circle class="pindot" cx="1194" cy="302" r="2.2"/>
+<circle class="pindot" cx="1178" cy="302" r="2.2"/>
+<circle class="pindot" cx="1162" cy="302" r="2.2"/>
+<circle class="pindot" cx="1146" cy="302" r="2.2"/>
+<circle class="pindot" cx="1130" cy="302" r="2.2"/>
+<circle class="pindot" cx="1114" cy="302" r="2.2"/>
+<circle class="pindot" cx="1098" cy="302" r="2.2"/>
+<circle class="pindot" cx="1082" cy="302" r="2.2"/>
+<rect class="ghost" x="1070" y="132" width="360" height="180" rx="3"/>
+<text class="t modname" x="1250.0" y="128" text-anchor="middle" style="fill:#111827">ESP32-S3（横向：天线左，USB-C 右）</text>
+<rect class="ghost" x="1230" y="356" width="296" height="164" rx="3"/>
+<text class="t modname" x="1408.0" y="352" text-anchor="middle" style="fill:#111827">W5500（RJ45 朝左）</text>
+<rect class="ghost" x="1049" y="366" width="170" height="176" rx="3"/>
+<text class="t modname" x="1134" y="460" text-anchor="middle" style="fill:#111827">OLED 128×64（针脚朝上）</text>
+<text class="t note" x="1134" y="474" text-anchor="middle">屏幕朝板外 · 文字正向</text>
+<rect class="ghost" x="1342" y="692" width="168" height="132" rx="3"/>
+<text class="t modname" x="1426.0" y="712" text-anchor="middle" style="fill:#111827">CAN-FD 2</text>
+<rect class="ghost" x="1086" y="692" width="168" height="132" rx="3"/>
+<text class="t modname" x="1170.0" y="688" text-anchor="middle" style="fill:#111827">CAN-FD 1</text>
+<rect class="rj" x="1474" y="378" width="32" height="120" rx="3"/>
+<circle class="pindot" cx="1258" cy="398" r="2.2"/>
+<circle class="pindot" cx="1242" cy="398" r="2.2"/>
+<circle class="pindot" cx="1258" cy="414" r="2.2"/>
+<circle class="pindot" cx="1242" cy="414" r="2.2"/>
+<circle class="pindot" cx="1258" cy="430" r="2.2"/>
+<circle class="pindot" cx="1242" cy="430" r="2.2"/>
+<circle class="pindot" cx="1258" cy="446" r="2.2"/>
+<circle class="pindot" cx="1242" cy="446" r="2.2"/>
+<circle class="pindot" cx="1258" cy="462" r="2.2"/>
+<circle class="pindot" cx="1242" cy="462" r="2.2"/>
+<circle class="pindot" cx="1498" cy="702" r="2.2"/>
+<circle class="pindot" cx="1354" cy="702" r="2.2"/>
+<circle class="pindot" cx="1242" cy="702" r="2.2"/>
+<circle class="pindot" cx="1098" cy="702" r="2.2"/>
+<circle class="pindot" cx="1498" cy="718" r="2.2"/>
+<circle class="pindot" cx="1354" cy="718" r="2.2"/>
+<circle class="pindot" cx="1242" cy="718" r="2.2"/>
+<circle class="pindot" cx="1098" cy="718" r="2.2"/>
+<circle class="pindot" cx="1498" cy="734" r="2.2"/>
+<circle class="pindot" cx="1354" cy="734" r="2.2"/>
+<circle class="pindot" cx="1242" cy="734" r="2.2"/>
+<circle class="pindot" cx="1098" cy="734" r="2.2"/>
+<circle class="pindot" cx="1498" cy="750" r="2.2"/>
+<circle class="pindot" cx="1354" cy="750" r="2.2"/>
+<circle class="pindot" cx="1242" cy="750" r="2.2"/>
+<circle class="pindot" cx="1098" cy="750" r="2.2"/>
+<circle class="pindot" cx="1498" cy="766" r="2.2"/>
+<circle class="pindot" cx="1354" cy="766" r="2.2"/>
+<circle class="pindot" cx="1242" cy="766" r="2.2"/>
+<circle class="pindot" cx="1098" cy="766" r="2.2"/>
+<circle class="pindot" cx="1498" cy="782" r="2.2"/>
+<circle class="pindot" cx="1354" cy="782" r="2.2"/>
+<circle class="pindot" cx="1242" cy="782" r="2.2"/>
+<circle class="pindot" cx="1098" cy="782" r="2.2"/>
+<circle class="pindot" cx="1498" cy="798" r="2.2"/>
+<circle class="pindot" cx="1354" cy="798" r="2.2"/>
+<circle class="pindot" cx="1242" cy="798" r="2.2"/>
+<circle class="pindot" cx="1098" cy="798" r="2.2"/>
+<circle class="pindot" cx="1498" cy="814" r="2.2"/>
+<circle class="pindot" cx="1354" cy="814" r="2.2"/>
+<circle class="pindot" cx="1242" cy="814" r="2.2"/>
+<circle class="pindot" cx="1098" cy="814" r="2.2"/>
+<circle class="pindot" cx="1162" cy="366" r="2.2"/>
+<circle class="pindot" cx="1146" cy="366" r="2.2"/>
+<circle class="pindot" cx="1130" cy="366" r="2.2"/>
+<circle class="pindot" cx="1114" cy="366" r="2.2"/>
+<rect class="ghost" x="1364" y="828" width="150" height="46" rx="6"/>
+<rect class="ghost" x="1108" y="828" width="150" height="46" rx="6"/>
+<text class="t pin" x="186" y="150" text-anchor="middle">1</text>
+<text class="t pin" x="186" y="298" text-anchor="middle">1</text>
+<text class="t pin" x="202" y="150" text-anchor="middle">2</text>
+<text class="t pin" x="202" y="298" text-anchor="middle">2</text>
+<text class="t pin" x="218" y="150" text-anchor="middle">3</text>
+<text class="t pin" x="218" y="298" text-anchor="middle">3</text>
+<text class="t pin" x="234" y="150" text-anchor="middle">4</text>
+<text class="t pin" x="234" y="298" text-anchor="middle">4</text>
+<text class="t pin" x="250" y="150" text-anchor="middle">5</text>
+<text class="t pin" x="250" y="298" text-anchor="middle">5</text>
+<text class="t pin" x="266" y="150" text-anchor="middle">6</text>
+<text class="t pin" x="266" y="298" text-anchor="middle">6</text>
+<text class="t pin" x="282" y="150" text-anchor="middle">7</text>
+<text class="t pin" x="282" y="298" text-anchor="middle">7</text>
+<text class="t pin" x="298" y="150" text-anchor="middle">8</text>
+<text class="t pin" x="298" y="298" text-anchor="middle">8</text>
+<text class="t pin" x="314" y="150" text-anchor="middle">9</text>
+<text class="t pin" x="314" y="298" text-anchor="middle">9</text>
+<text class="t pin" x="330" y="150" text-anchor="middle">10</text>
+<text class="t pin" x="330" y="298" text-anchor="middle">10</text>
+<text class="t pin" x="346" y="150" text-anchor="middle">11</text>
+<text class="t pin" x="346" y="298" text-anchor="middle">11</text>
+<text class="t pin" x="362" y="150" text-anchor="middle">12</text>
+<text class="t pin" x="362" y="298" text-anchor="middle">12</text>
+<text class="t pin" x="378" y="150" text-anchor="middle">13</text>
+<text class="t pin" x="378" y="298" text-anchor="middle">13</text>
+<text class="t pin" x="394" y="150" text-anchor="middle">14</text>
+<text class="t pin" x="394" y="298" text-anchor="middle">14</text>
+<text class="t pin" x="410" y="150" text-anchor="middle">15</text>
+<text class="t pin" x="410" y="298" text-anchor="middle">15</text>
+<text class="t pin" x="426" y="150" text-anchor="middle">16</text>
+<text class="t pin" x="426" y="298" text-anchor="middle">16</text>
+<text class="t pin" x="442" y="150" text-anchor="middle">17</text>
+<text class="t pin" x="442" y="298" text-anchor="middle">17</text>
+<text class="t pin" x="458" y="150" text-anchor="middle">18</text>
+<text class="t pin" x="458" y="298" text-anchor="middle">18</text>
+<text class="t pin" x="474" y="150" text-anchor="middle">19</text>
+<text class="t pin" x="474" y="298" text-anchor="middle">19</text>
+<text class="t pin" x="490" y="150" text-anchor="middle">20</text>
+<text class="t pin" x="490" y="298" text-anchor="middle">20</text>
+<text class="t pin" x="506" y="150" text-anchor="middle">21</text>
+<text class="t pin" x="506" y="298" text-anchor="middle">21</text>
+<text class="t pin" x="522" y="150" text-anchor="middle">22</text>
+<text class="t pin" x="522" y="298" text-anchor="middle">22</text>
+<text class="t pin" transform="translate(257,704) rotate(90)">GND</text>
+<text class="t pin" transform="translate(99,704) rotate(-90)">GND</text>
+<text class="t pin" transform="translate(257,720) rotate(90)">3V3</text>
+<text class="t pin" transform="translate(99,720) rotate(-90)">5V</text>
+<text class="t pin" transform="translate(257,736) rotate(90)">SDI</text>
+<text class="t pin" transform="translate(99,736) rotate(-90)">NC</text>
+<text class="t pin" transform="translate(257,752) rotate(90)">SDO</text>
+<text class="t pin" transform="translate(99,752) rotate(-90)">NC</text>
+<text class="t pin" transform="translate(257,768) rotate(90)">SCK</text>
+<text class="t pin" transform="translate(99,768) rotate(-90)">INT1</text>
+<text class="t pin" transform="translate(257,784) rotate(90)">CS</text>
+<text class="t pin" transform="translate(99,784) rotate(-90)">INT0</text>
+<text class="t pin" transform="translate(257,800) rotate(90)">NS</text>
+<text class="t pin" transform="translate(99,800) rotate(-90)">CLKO</text>
+<text class="t pin" transform="translate(257,816) rotate(90)">STBY</text>
+<text class="t pin" transform="translate(99,816) rotate(-90)">NC</text>
+<text class="t pin" x="106" y="700" text-anchor="middle">C38</text>
+<text class="t pin" x="250" y="700" text-anchor="middle">L38</text>
+<text class="t pin" x="106" y="826" text-anchor="middle">C45</text>
+<text class="t pin" x="250" y="826" text-anchor="middle">L45</text>
+<text class="t pin" transform="translate(369,704) rotate(90)">GND</text>
+<text class="t pin" transform="translate(499,704) rotate(-90)">GND</text>
+<text class="t pin" transform="translate(369,720) rotate(90)">3V3</text>
+<text class="t pin" transform="translate(499,720) rotate(-90)">5V</text>
+<text class="t pin" transform="translate(369,736) rotate(90)">SDI</text>
+<text class="t pin" transform="translate(499,736) rotate(-90)">NC</text>
+<text class="t pin" transform="translate(369,752) rotate(90)">SDO</text>
+<text class="t pin" transform="translate(499,752) rotate(-90)">NC</text>
+<text class="t pin" transform="translate(369,768) rotate(90)">SCK</text>
+<text class="t pin" transform="translate(499,768) rotate(-90)">INT1</text>
+<text class="t pin" transform="translate(369,784) rotate(90)">CS</text>
+<text class="t pin" transform="translate(499,784) rotate(-90)">INT0</text>
+<text class="t pin" transform="translate(369,800) rotate(90)">NS</text>
+<text class="t pin" transform="translate(499,800) rotate(-90)">CLKO</text>
+<text class="t pin" transform="translate(369,816) rotate(90)">STBY</text>
+<text class="t pin" transform="translate(499,816) rotate(-90)">NC</text>
+<text class="t pin" x="506" y="700" text-anchor="middle">AB38</text>
+<text class="t pin" x="362" y="700" text-anchor="middle">S38</text>
+<text class="t pin" x="506" y="826" text-anchor="middle">AB45</text>
+<text class="t pin" x="362" y="826" text-anchor="middle">S45</text>
+<text class="t pin" fill="#b91c1c" x="97" y="720" text-anchor="end">5V 预留</text>
+<text class="t pin" fill="#b91c1c" x="515" y="720" text-anchor="start">5V 预留</text>
+<text class="t net" fill="#1d4ed8" transform="translate(1420,138) rotate(-90)">GND</text>
+<text class="t net" fill="#1d4ed8" transform="translate(1420,307) rotate(90)">3V3</text>
+<text class="t net" fill="#1d4ed8" transform="translate(1404,307) rotate(90)">3V3</text>
+<text class="t net" fill="#1d4ed8" transform="translate(1372,307) rotate(90)">RST</text>
+<text class="t net" fill="#1d4ed8" transform="translate(1356,307) rotate(90)">IO5</text>
+<text class="t net" fill="#1d4ed8" transform="translate(1340,307) rotate(90)">IO6</text>
+<text class="t net" fill="#1d4ed8" transform="translate(1324,307) rotate(90)">IO7</text>
+<text class="t net" fill="#1d4ed8" transform="translate(1292,307) rotate(90)">IO16</text>
+<text class="t net" fill="#1d4ed8" transform="translate(1276,138) rotate(-90)">IO38</text>
+<text class="t net" fill="#1d4ed8" transform="translate(1276,307) rotate(90)">IO17</text>
+<text class="t net" fill="#1d4ed8" transform="translate(1260,307) rotate(90)">IO18</text>
+<text class="t net" fill="#1d4ed8" transform="translate(1244,307) rotate(90)">IO8</text>
+<text class="t net" fill="#1d4ed8" transform="translate(1196,307) rotate(90)">IO9</text>
+<text class="t net" fill="#1d4ed8" transform="translate(1180,307) rotate(90)">IO10</text>
+<text class="t net" fill="#1d4ed8" transform="translate(1164,138) rotate(-90)">IO47</text>
+<text class="t net" fill="#1d4ed8" transform="translate(1164,307) rotate(90)">IO11</text>
+<text class="t net" fill="#1d4ed8" transform="translate(1148,307) rotate(90)">IO12</text>
+<text class="t net" fill="#1d4ed8" transform="translate(1132,307) rotate(90)">IO13</text>
+<text class="t net" fill="#db2777" transform="translate(1116,307) rotate(90)">IO14</text>
+<text class="t net" fill="#1d4ed8" transform="translate(1084,138) rotate(-90)">GND</text>
+<text class="t net" fill="#1d4ed8" transform="translate(1084,307) rotate(90)">GND</text>
+<polyline class="wire" stroke="#dc2626" points="1418,302 1418,286 1066,286 1066,830 1258,830 1258,718 1242,718"/>
+<polyline class="wire" stroke="#dc2626" points="1402,302 1402,286"/>
+<polyline class="wire" stroke="#dc2626" points="1258,830 1338,830 1338,718 1354,718"/>
+<polyline class="wire" stroke="#dc2626" points="1066,382 1258,382"/>
+<polyline class="wire" stroke="#dc2626" points="1354,798 1338,798"/>
+<polyline class="wire" stroke="#dc2626" points="1242,798 1258,798 1258,718"/>
+<polyline class="wire" stroke="#111827" points="1418,142 1434,142 1434,526"/>
+<polyline class="wire" stroke="#111827" points="1082,142 1066,142 1066,270 1082,270 1082,526"/>
+<polyline class="wire" stroke="#111827" points="1434,526 1082,526"/>
+<polyline class="wire" stroke="#111827" points="1162,366 1274,366 1274,526"/>
+<polyline class="wire" stroke="#111827" points="1258,526 1258,702 1242,702"/>
+<polyline class="wire" stroke="#111827" points="1258,702 1354,702"/>
+<polyline class="wire" stroke="#111827" points="1242,526 1242,478 1226,478 1226,414 1242,414"/>
+<polyline class="wire" stroke="#111827" points="1242,526 1242,462"/>
+<polyline class="wire" stroke="#111827" points="1354,814 1370,814"/>
+<polyline class="wire" stroke="#111827" points="1242,814 1226,814"/>
+<polyline class="wire" stroke="#0369a1" points="1258,414 1290,414"/>
+<polyline class="wire" stroke="#ea580c" points="1354,302 1354,334 1530,334 1530,782 1498,782"/>
+<polyline class="wire" stroke="#c2410c" points="1338,302 1338,318 1306,318 1306,782 1354,782"/>
+<polyline class="wire" stroke="#0d9488" points="1274,302 1274,318 1322,318 1322,734 1354,734"/>
+<polyline class="wire" stroke="#0369a1" points="1290,302 1290,750 1354,750"/>
+<polyline class="wire" stroke="#0891b2" points="1258,302 1258,318 1370,318 1370,766 1354,766"/>
+<polyline class="wire" stroke="#16a34a" points="1194,302 1194,830 1114,830 1114,782 1098,782"/>
+<polyline class="wire" stroke="#65a30d" points="1178,302 1178,782 1242,782"/>
+<polyline class="wire" stroke="#0f766e" points="1162,302 1162,350 1226,350 1226,558 1162,558 1162,734 1242,734"/>
+<polyline class="wire" stroke="#0284c7" points="1146,302 1146,334 1098,334 1098,526 1146,526 1146,766 1242,766"/>
+<polyline class="wire" stroke="#4338ca" points="1130,302 1130,318 1210,318 1210,542 1130,542 1130,750 1242,750"/>
+<polyline points="1098,798 1106,790 1106,310 1114,302" fill="none" stroke="#ffffff" stroke-width="4" opacity="0.9"/>
+<polyline class="wire" stroke="#db2777" stroke-dasharray="5 3" points="1098,798 1106,790 1106,310 1114,302"/>
+<polyline class="wire" stroke="#111827" points="1498,702 1354,702"/>
+<polyline class="wire" stroke="#111827" points="1098,702 1098,526"/>
+<polyline class="wire" stroke="#111827" points="1498,702 1502,702"/>
+<circle cx="1506" cy="702" r="3.2" fill="none" stroke="#111827" stroke-width="1.4"/>
+<polyline class="wire" stroke="#b91c1c" points="1498,718 1502,718"/>
+<circle cx="1506" cy="718" r="3.2" fill="none" stroke="#b91c1c" stroke-width="1.4"/>
+<polyline class="wire" stroke="#111827" points="1098,702 1094,702"/>
+<circle cx="1090" cy="702" r="3.2" fill="none" stroke="#111827" stroke-width="1.4"/>
+<polyline class="wire" stroke="#b91c1c" points="1098,718 1094,718"/>
+<circle cx="1090" cy="718" r="3.2" fill="none" stroke="#b91c1c" stroke-width="1.4"/>
+<text class="t net" fill="#b91c1c" x="1426" y="744" text-anchor="middle">外接 5V/GND 预留飞线：C38=GND、C39=5V</text>
+<text class="t net" fill="#b91c1c" x="1170" y="744" text-anchor="middle">外接 5V/GND 预留飞线：AB38=GND、AB39=5V</text>
+<line class="wire" stroke="#0d9488" x1="1258" y1="430" x2="1266" y2="430"/>
+<text class="t tag" fill="#0d9488" x="1268" y="426" text-anchor="start">MOSI</text>
+<text class="t tag" fill="#0369a1" x="1294" y="410" text-anchor="start">MISO</text>
+<line class="wire" stroke="#db2777" x1="1258" y1="446" x2="1266" y2="446"/>
+<text class="t tag" fill="#db2777" x="1268" y="450" text-anchor="start">SCS</text>
+<line class="wire" stroke="#0891b2" x1="1258" y1="462" x2="1266" y2="462"/>
+<text class="t tag" fill="#0891b2" x="1268" y="466" text-anchor="start">SCLK</text>
+<line class="wire" stroke="#7c3aed" x1="1242" y1="430" x2="1234" y2="430"/>
+<text class="t tag" fill="#7c3aed" x="1230" y="426" text-anchor="end">RST</text>
+<line class="wire" stroke="#be123c" x1="1242" y1="446" x2="1234" y2="446"/>
+<text class="t tag" fill="#be123c" x="1230" y="450" text-anchor="end">INT</text>
+<text class="t tag" fill="#b91c1c" x="1234" y="394" text-anchor="end">5V 不接</text>
+<text class="t tag" fill="#111827" x="1234" y="410" text-anchor="end">GND</text>
+<text class="t tag" fill="#111827" x="1234" y="466" text-anchor="end">GND</text>
+<text class="t tag" fill="#dc2626" x="1266" y="394" text-anchor="start">3V3</text>
+<text class="t tag" fill="#111827" x="1368" y="816" text-anchor="end">GND</text>
+<text class="t tag" fill="#111827" x="1228" y="816" text-anchor="start">GND</text>
+<line class="wire" stroke="#6b21a8" x1="1146" y1="366" x2="1146" y2="350"/>
+<text class="t tag" fill="#6b21a8" x="1150" y="346" text-anchor="start">3V3</text>
+<line class="wire" stroke="#a16207" x1="1130" y1="366" x2="1130" y2="350"/>
+<text class="t tag" fill="#a16207" x="1134" y="346" text-anchor="start">SCL→J1.12</text>
+<line class="wire" stroke="#ca8a04" x1="1114" y1="366" x2="1114" y2="350"/>
+<text class="t tag" fill="#ca8a04" x="1118" y="362" text-anchor="start">SDA→J1.7</text>
+<circle class="junction" fill="#dc2626" cx="1258" cy="398" r="2.6"/>
+<circle class="junction" fill="#111827" cx="1418" cy="142" r="2.6"/>
+<circle class="junction" fill="#111827" cx="1082" cy="142" r="2.6"/>
+<circle class="junction" fill="#111827" cx="1082" cy="302" r="2.6"/>
+<circle class="junction" fill="#111827" cx="1354" cy="702" r="2.6"/>
+<circle class="junction" fill="#111827" cx="1242" cy="702" r="2.6"/>
+<circle class="junction" fill="#111827" cx="1242" cy="526" r="2.6"/>
+<circle class="junction" fill="#111827" cx="1274" cy="526" r="2.6"/>
+<circle class="junction" fill="#111827" cx="1098" cy="526" r="2.6"/>
+<circle class="junction" fill="#ea580c" cx="1354" cy="302" r="2.6"/>
+<circle class="junction" fill="#ea580c" cx="1498" cy="782" r="2.6"/>
+<circle class="junction" fill="#c2410c" cx="1338" cy="302" r="2.6"/>
+<circle class="junction" fill="#c2410c" cx="1354" cy="782" r="2.6"/>
+<circle class="junction" fill="#0d9488" cx="1274" cy="302" r="2.6"/>
+<circle class="junction" fill="#0d9488" cx="1354" cy="734" r="2.6"/>
+<circle class="junction" fill="#0369a1" cx="1290" cy="302" r="2.6"/>
+<circle class="junction" fill="#0369a1" cx="1354" cy="750" r="2.6"/>
+<circle class="junction" fill="#0369a1" cx="1290" cy="414" r="2.6"/>
+<circle class="junction" fill="#0891b2" cx="1258" cy="302" r="2.6"/>
+<circle class="junction" fill="#0891b2" cx="1354" cy="766" r="2.6"/>
+<circle class="junction" fill="#16a34a" cx="1194" cy="302" r="2.6"/>
+<circle class="junction" fill="#16a34a" cx="1098" cy="782" r="2.6"/>
+<circle class="junction" fill="#65a30d" cx="1178" cy="302" r="2.6"/>
+<circle class="junction" fill="#65a30d" cx="1242" cy="782" r="2.6"/>
+<circle class="junction" fill="#0f766e" cx="1162" cy="302" r="2.6"/>
+<circle class="junction" fill="#0f766e" cx="1242" cy="734" r="2.6"/>
+<circle class="junction" fill="#0284c7" cx="1146" cy="302" r="2.6"/>
+<circle class="junction" fill="#0284c7" cx="1242" cy="766" r="2.6"/>
+<circle class="junction" fill="#4338ca" cx="1130" cy="302" r="2.6"/>
+<circle class="junction" fill="#4338ca" cx="1242" cy="750" r="2.6"/>
+<line stroke="#dc2626" stroke-width="2.4" x1="70" y1="930" x2="84" y2="930"/>
+<text class="t note" x="89" y="933">3V3</text>
+<line stroke="#111827" stroke-width="2.4" x1="166" y1="930" x2="180" y2="930"/>
+<text class="t note" x="185" y="933">GND</text>
+<line stroke="#7c3aed" stroke-width="2.4" x1="262" y1="930" x2="276" y2="930"/>
+<text class="t note" x="281" y="933">GPIO4 RST</text>
+<line stroke="#ea580c" stroke-width="2.4" x1="358" y1="930" x2="372" y2="930"/>
+<text class="t note" x="377" y="933">GPIO5/INT2</text>
+<line stroke="#c2410c" stroke-width="2.4" x1="454" y1="930" x2="468" y2="930"/>
+<text class="t note" x="473" y="933">GPIO6/CS2</text>
+<line stroke="#0d9488" stroke-width="2.4" x1="550" y1="930" x2="564" y2="930"/>
+<text class="t note" x="569" y="933">MOSI</text>
+<line stroke="#0369a1" stroke-width="2.4" x1="646" y1="930" x2="660" y2="930"/>
+<text class="t note" x="665" y="933">MISO</text>
+<line stroke="#0891b2" stroke-width="2.4" x1="742" y1="930" x2="756" y2="930"/>
+<text class="t note" x="761" y="933">SCK</text>
+<line stroke="#16a34a" stroke-width="2.4" x1="70" y1="946" x2="84" y2="946"/>
+<text class="t note" x="89" y="949">GPIO9/INT1</text>
+<line stroke="#65a30d" stroke-width="2.4" x1="166" y1="946" x2="180" y2="946"/>
+<text class="t note" x="185" y="949">GPIO10/CS1</text>
+<line stroke="#0f766e" stroke-width="2.4" x1="262" y1="946" x2="276" y2="946"/>
+<text class="t note" x="281" y="949">GPIO11</text>
+<line stroke="#0284c7" stroke-width="2.4" x1="358" y1="946" x2="372" y2="946"/>
+<text class="t note" x="377" y="949">GPIO12</text>
+<line stroke="#4338ca" stroke-width="2.4" x1="454" y1="946" x2="468" y2="946"/>
+<text class="t note" x="473" y="949">GPIO13</text>
+<line stroke="#db2777" stroke-width="2.4" x1="550" y1="946" x2="564" y2="946"/>
+<text class="t note" x="569" y="949">GPIO47</text>
+<line stroke="#be123c" stroke-width="2.4" x1="646" y1="946" x2="660" y2="946"/>
+<text class="t note" x="665" y="949">GPIO38</text>
+<line stroke="#db2777" stroke-width="2.4" x1="742" y1="946" x2="756" y2="946"/>
+<text class="t note" x="761" y="949">GPIO14/CLKO</text>
+<text class="t note" x="70" y="964">图例：实心圆=焊点；空心圆=预留飞线端点；无点交叉=绝缘跨越，严禁同孔焊接；标签=就近引至该排针。W5500 2×5：R 列＝3.3V/MISO/MOSI/SCS/SCLK，S 列＝5V/GND/RST/INT/GND（5V 不接），焊前万用表复核。</text>
+<text class="t note" x="70" y="976">OLED 4 针在行 17 横排：X17=GND、Y17=3V3、Z17=SCL、AA17=SDA；GND 向左接 Q 列再下行并入行 27 地干。CAN1 的 IO11/IO12/IO13 分别在行 16/15/14 绕至 T/AB/U 列，避开 OLED 针孔。</text>
+<text class="t note" fill="#be185d" x="70" y="992">CAN-FD1 AB44 CLKO→GPIO14 为约 4 MHz 监测绝缘飞线；CAN-FD2 C44 CLKO 不接。三颗 40 MHz 晶振独立运行，固件以 CAN1 TBC 为唯一逻辑主时基。</text>
 </svg>

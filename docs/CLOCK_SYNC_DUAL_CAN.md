@@ -4,6 +4,13 @@
 > `clock_sync.c` 单实例；本文说明增加第二路 MCP2518FD 时的目标方案，
 > 按“方案 B”执行。
 
+## 0. 物理时钟与逻辑时基
+
+当前板卡有 **3 个物理 40 MHz 时钟源**：ESP32 模块晶振、CAN1 MCP 模块板载
+晶振、CAN2 MCP 模块板载晶振。它们独立运行，不共享晶振。
+本文只把逻辑时间戳统一到 **1 个主时基（CAN1 TBC）**，并不是让三颗芯片共用
+一个物理时钟。CLKO 是 MCP 的时钟输出，仅用于监测，不参与方案 B 的映射。
+
 ## 1. 目标
 
 两路 CAN-FD 的时间戳进入**同一个时间域**：
@@ -215,7 +222,7 @@ TIME_MASTER_CAN1
    - 当前 `mcp2518fd.c` 是单实例；
    - 增加 `mcp2518fd_t` 或 channel 参数，保存 SPI device、TBC 扩展状态、
      ready/offline、TDC 等；
-   - CAN1/CAN2 共用 SPI2，但 CS/INT 独立。
+   - CAN1 使用 SPI2，CAN2 使用 SPI3，CS/INT 独立。
 
 2. **拆分 clock_sync**
    - 从单例改为 `clock_sync_t can1/can2`；
