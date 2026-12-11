@@ -1,77 +1,475 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1200" viewBox="0 0 1200 1200" role="img" aria-labelledby="title description">
-  <title id="title">A01-to-AD48 perforated-board coordinate layout</title>
-  <desc id="description">30 columns A through Z and AA through AD, 48 rows 01 through 48. Left upper hole is A01.</desc>
-  <defs>
-    <pattern id="holes" width="20" height="20" patternUnits="userSpaceOnUse">
-      <rect width="20" height="20" fill="#c98a54"/>
-      <circle cx="10" cy="10" r="6.4" fill="#fffaf5" stroke="#64748b" stroke-width="1.8"/>
-    </pattern>
-    <style>
-      .board{fill:url(#holes);stroke:#475569;stroke-width:5}.title{font:700 30px sans-serif;fill:#102a43}.label{font:700 12px monospace;fill:#334155}.small{font:13px sans-serif;fill:#64748b}.head{font:700 18px sans-serif;fill:#102a43}.esp{fill:#dbeafe;fill-opacity:.92;stroke:#2563eb;stroke-width:4}.can1{fill:#dcfce7;fill-opacity:.92;stroke:#16a34a;stroke-width:4}.can2{fill:#ede9fe;fill-opacity:.92;stroke:#7c3aed;stroke-width:4}.w5500{fill:#e0f2fe;fill-opacity:.92;stroke:#0284c7;stroke-width:4}.oled{fill:#f1f5f9;fill-opacity:.92;stroke:#475569;stroke-width:3}.legend{fill:#fff;stroke:#94a3b8;stroke-width:2}.node{fill:#fffaf5;stroke-width:4}
-    </style>
-  </defs>
-
-  <rect class="board" x="75" y="70" width="1000" height="960" rx="16"/>
-  <text x="75" y="36" class="title">洞洞板丝印坐标（A01 = 左上角）</text>
-  <text x="75" y="58" class="small">30 列：A–Z、AA–AD；48 行：01–48；板上丝印优先于本图虚线</text>
-  <text x="75" y="78" class="small">最终布局：ESP32 上中；OLED 中部；两块 MCP 最下方左右；W5500 右侧中下方。</text>
-
-  <g class="label">
-    <text x="85" y="62">A</text><text x="125" y="62">C</text><text x="165" y="62">E</text>
-    <text x="205" y="62">G</text><text x="245" y="62">I</text><text x="285" y="62">K</text>
-    <text x="325" y="62">M</text><text x="365" y="62">O</text><text x="405" y="62">Q</text>
-    <text x="445" y="62">S</text><text x="485" y="62">U</text><text x="525" y="62">W</text>
-    <text x="565" y="62">Y</text><text x="605" y="62">AA</text><text x="645" y="62">AC</text>
-    <text x="685" y="62">AD</text>
-  </g>
-  <g class="label">
-    <text x="48" y="82">01</text><text x="48" y="162">05</text><text x="48" y="242">09</text>
-    <text x="48" y="322">13</text><text x="48" y="402">17</text><text x="48" y="482">21</text>
-    <text x="48" y="562">25</text><text x="48" y="642">29</text><text x="48" y="722">33</text>
-    <text x="48" y="802">37</text><text x="48" y="882">41</text><text x="48" y="962">45</text>
-    <text x="48" y="1020">48</text>
-  </g>
-
-  <rect x="445" y="150" width="260" height="460" rx="16" class="esp"/>
-  <text x="575" y="185" text-anchor="middle" class="head">ESP32-S3</text>
-  <circle cx="725" cy="170" r="9" class="node" stroke="#dc2626"/>
-  <text x="740" y="176" class="label">ESP32 四角：C03 / H03 / C13 / H13</text>
-  <circle cx="725" cy="250" r="9" class="node" stroke="#7c3aed"/>
-  <text x="740" y="256" class="label">J1.4 E29 / GPIO4 RST</text>
-  <circle cx="725" cy="330" r="9" class="node" stroke="#0284c7"/>
-  <text x="740" y="336" class="label">实际 J1/J2 排针逐脚以实物板确认</text>
-  <circle cx="725" cy="450" r="9" class="node" stroke="#16a34a"/>
-  <text x="740" y="456" class="label">J1.15-J1.19 / CAN1 SPI2</text>
-  <circle cx="725" cy="590" r="9" class="node" stroke="#334155"/>
-  <text x="740" y="596" class="label">J1.22 E20 / GND</text>
-
-  <circle cx="420" cy="170" r="9" class="node" stroke="#334155"/>
-  <text x="245" y="176" class="label">USB-C 朝洞洞板外侧放置</text>
-  <circle cx="420" cy="350" r="9" class="node" stroke="#7c3aed"/>
-  <text x="245" y="356" class="label">天线端远离 MCP2518FD DB9</text>
-  <circle cx="420" cy="490" r="9" class="node" stroke="#7c3aed"/>
-  <text x="245" y="496" class="label">ESP32 周围再保留一圈孔</text>
-
-  <rect x="105" y="620" width="210" height="180" rx="14" class="oled"/>
-  <text x="210" y="655" text-anchor="middle" class="head">OLED</text>
-  <text x="210" y="690" text-anchor="middle" class="small">B29 SDA / B30 SCL</text>
-  <text x="210" y="720" text-anchor="middle" class="small">B31 3V3 / B32 GND</text>
-
-  <rect x="105" y="840" width="390" height="170" rx="14" class="can1"/>
-  <text x="300" y="875" text-anchor="middle" class="head">CAN-FD 1 MCP2518FD</text>
-  <text x="300" y="910" text-anchor="middle" class="small">E42–M42 横排 / SPI2</text>
-
-  <rect x="560" y="840" width="390" height="170" rx="14" class="can2"/>
-  <text x="755" y="875" text-anchor="middle" class="head">CAN-FD 2 MCP2518FD</text>
-  <text x="755" y="910" text-anchor="middle" class="small">W42–AD42 横排 / SPI3</text>
-
-  <rect x="970" y="600" width="90" height="250" rx="14" class="w5500"/>
-  <text x="1015" y="635" text-anchor="middle" class="head">W5500</text>
-  <text x="1015" y="665" text-anchor="middle" class="small">AB31</text>
-  <text x="1015" y="695" text-anchor="middle" class="small">–AB35</text>
-  <text x="1015" y="730" text-anchor="middle" class="small">AD列反侧</text>
-
-  <rect x="75" y="1050" width="1000" height="100" rx="12" class="legend"/>
-  <text x="95" y="1080" class="small">本图只使用板上丝印：列 A–Z、AA–AD；行 01–48。</text>
-  <text x="95" y="1110" class="small">左上孔为 A01；镀铜接线面左右镜像，但字母列和数字行不重新编号。</text>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1500" viewBox="0 0 900 1500">
+<defs>
+<style>
+ .bg{fill:#ffffff}
+ .board{fill:#faf6ea;stroke:#8a7f66;stroke-width:2;rx:6}
+ .hole{fill:#e4dcc8;stroke:#c9bfa6;stroke-width:.5}
+ .t{font-family:"Microsoft YaHei",Arial,sans-serif;fill:#1f2937}
+ .title{font-size:20px;font-weight:700}
+ .sub{font-size:12px;fill:#4b5563}
+ .grid{font-size:9px;fill:#6b7280}
+ .pin-num{font-size:6.5px;fill:#374151;text-anchor:middle}
+ .net{font-size:7px;font-weight:700;text-anchor:middle}
+ .mod{font-size:11px;font-weight:700}
+ .small{font-size:8px;fill:#374151}
+ .tiny{font-size:7px;fill:#4b5563}
+ .warn{font-size:9px;fill:#b91c1c;font-weight:700}
+ .esp-body{fill:#dbeafe;stroke:#1d4ed8;stroke-width:2.5}
+ .esp-pin{fill:#1d4ed8}
+ .antenna{fill:none;stroke:#1d4ed8;stroke-width:2}
+ .usb{fill:#94a3b8;stroke:#334155;stroke-width:1}
+ .m1-body{fill:#fee2e2;stroke:#b91c1c;stroke-width:2}
+ .m2-body{fill:#fef3c7;stroke:#b45309;stroke-width:2}
+ .m-pin{stroke-width:1.6}
+ .m1-pin{fill:#b91c1c}
+ .m2-pin{fill:#b45309}
+ .db9{fill:#e5e7eb;stroke:#374151;stroke-width:1.5;rx:4}
+ .w5-body{fill:#dcfce7;stroke:#15803d;stroke-width:2}
+ .w5-pin{fill:#15803d}
+ .rj45{fill:#fde68a;stroke:#92400e;stroke-width:1.5;rx:3}
+ .oled-body{fill:#ede9fe;stroke:#6b21a8;stroke-width:2}
+ .leader{stroke:#4b5563;stroke-width:.8;fill:none}
+ .tag{font-size:8.5px;fill:#111827}
+ .noise{font-size:9px;fill:#9a3412;font-weight:700}
+</style>
+<pattern id="holes" x="78" y="118" width="24" height="24" patternUnits="userSpaceOnUse">
+  <rect width="24" height="24" fill="none"/>
+  <circle class="hole" cx="12" cy="12" r="5.2"/>
+</pattern>
+</defs>
+<rect class="bg" x="0" y="0" width="900" height="1500"/>
+<text class="t title" x="450" y="40" text-anchor="middle">ESP32-S3 + 双 MCP2518FD + W5500 洞洞板布局</text>
+<text class="t sub" x="450" y="62" text-anchor="middle">元件面俯视 · FY 09CM×15CM（30 列 A–AD × 48 行）· 行 01 在上，A 列在左</text>
+<text class="t sub" x="450" y="80" text-anchor="middle">焊接面（镀铜面）为此图的左右镜像；本图只标元件位置，飞线见 wiring 图</text>
+<rect class="board" x="74" y="114" width="752" height="1184"/>
+<rect x="78" y="118" width="744" height="1176" fill="url(#holes)"/>
+<text class="t grid" x="90" y="108" text-anchor="middle">A</text>
+<text class="t grid" x="90" y="1312" text-anchor="middle">A</text>
+<text class="t grid" x="114" y="108" text-anchor="middle">B</text>
+<text class="t grid" x="114" y="1312" text-anchor="middle">B</text>
+<text class="t grid" x="138" y="108" text-anchor="middle">C</text>
+<text class="t grid" x="138" y="1312" text-anchor="middle">C</text>
+<text class="t grid" x="162" y="108" text-anchor="middle">D</text>
+<text class="t grid" x="162" y="1312" text-anchor="middle">D</text>
+<text class="t grid" x="186" y="108" text-anchor="middle">E</text>
+<text class="t grid" x="186" y="1312" text-anchor="middle">E</text>
+<text class="t grid" x="210" y="108" text-anchor="middle">F</text>
+<text class="t grid" x="210" y="1312" text-anchor="middle">F</text>
+<text class="t grid" x="234" y="108" text-anchor="middle">G</text>
+<text class="t grid" x="234" y="1312" text-anchor="middle">G</text>
+<text class="t grid" x="258" y="108" text-anchor="middle">H</text>
+<text class="t grid" x="258" y="1312" text-anchor="middle">H</text>
+<text class="t grid" x="282" y="108" text-anchor="middle">I</text>
+<text class="t grid" x="282" y="1312" text-anchor="middle">I</text>
+<text class="t grid" x="306" y="108" text-anchor="middle">J</text>
+<text class="t grid" x="306" y="1312" text-anchor="middle">J</text>
+<text class="t grid" x="330" y="108" text-anchor="middle">K</text>
+<text class="t grid" x="330" y="1312" text-anchor="middle">K</text>
+<text class="t grid" x="354" y="108" text-anchor="middle">L</text>
+<text class="t grid" x="354" y="1312" text-anchor="middle">L</text>
+<text class="t grid" x="378" y="108" text-anchor="middle">M</text>
+<text class="t grid" x="378" y="1312" text-anchor="middle">M</text>
+<text class="t grid" x="402" y="108" text-anchor="middle">N</text>
+<text class="t grid" x="402" y="1312" text-anchor="middle">N</text>
+<text class="t grid" x="426" y="108" text-anchor="middle">O</text>
+<text class="t grid" x="426" y="1312" text-anchor="middle">O</text>
+<text class="t grid" x="450" y="108" text-anchor="middle">P</text>
+<text class="t grid" x="450" y="1312" text-anchor="middle">P</text>
+<text class="t grid" x="474" y="108" text-anchor="middle">Q</text>
+<text class="t grid" x="474" y="1312" text-anchor="middle">Q</text>
+<text class="t grid" x="498" y="108" text-anchor="middle">R</text>
+<text class="t grid" x="498" y="1312" text-anchor="middle">R</text>
+<text class="t grid" x="522" y="108" text-anchor="middle">S</text>
+<text class="t grid" x="522" y="1312" text-anchor="middle">S</text>
+<text class="t grid" x="546" y="108" text-anchor="middle">T</text>
+<text class="t grid" x="546" y="1312" text-anchor="middle">T</text>
+<text class="t grid" x="570" y="108" text-anchor="middle">U</text>
+<text class="t grid" x="570" y="1312" text-anchor="middle">U</text>
+<text class="t grid" x="594" y="108" text-anchor="middle">V</text>
+<text class="t grid" x="594" y="1312" text-anchor="middle">V</text>
+<text class="t grid" x="618" y="108" text-anchor="middle">W</text>
+<text class="t grid" x="618" y="1312" text-anchor="middle">W</text>
+<text class="t grid" x="642" y="108" text-anchor="middle">X</text>
+<text class="t grid" x="642" y="1312" text-anchor="middle">X</text>
+<text class="t grid" x="666" y="108" text-anchor="middle">Y</text>
+<text class="t grid" x="666" y="1312" text-anchor="middle">Y</text>
+<text class="t grid" x="690" y="108" text-anchor="middle">Z</text>
+<text class="t grid" x="690" y="1312" text-anchor="middle">Z</text>
+<text class="t grid" x="714" y="108" text-anchor="middle">AA</text>
+<text class="t grid" x="714" y="1312" text-anchor="middle">AA</text>
+<text class="t grid" x="738" y="108" text-anchor="middle">AB</text>
+<text class="t grid" x="738" y="1312" text-anchor="middle">AB</text>
+<text class="t grid" x="762" y="108" text-anchor="middle">AC</text>
+<text class="t grid" x="762" y="1312" text-anchor="middle">AC</text>
+<text class="t grid" x="786" y="108" text-anchor="middle">AD</text>
+<text class="t grid" x="786" y="1312" text-anchor="middle">AD</text>
+<text class="t grid" x="64" y="133" text-anchor="end">01</text>
+<text class="t grid" x="836" y="133" text-anchor="start">01</text>
+<text class="t grid" x="64" y="157" text-anchor="end">02</text>
+<text class="t grid" x="836" y="157" text-anchor="start">02</text>
+<text class="t grid" x="64" y="181" text-anchor="end">03</text>
+<text class="t grid" x="836" y="181" text-anchor="start">03</text>
+<text class="t grid" x="64" y="205" text-anchor="end">04</text>
+<text class="t grid" x="836" y="205" text-anchor="start">04</text>
+<text class="t grid" x="64" y="229" text-anchor="end">05</text>
+<text class="t grid" x="836" y="229" text-anchor="start">05</text>
+<text class="t grid" x="64" y="253" text-anchor="end">06</text>
+<text class="t grid" x="836" y="253" text-anchor="start">06</text>
+<text class="t grid" x="64" y="277" text-anchor="end">07</text>
+<text class="t grid" x="836" y="277" text-anchor="start">07</text>
+<text class="t grid" x="64" y="301" text-anchor="end">08</text>
+<text class="t grid" x="836" y="301" text-anchor="start">08</text>
+<text class="t grid" x="64" y="325" text-anchor="end">09</text>
+<text class="t grid" x="836" y="325" text-anchor="start">09</text>
+<text class="t grid" x="64" y="349" text-anchor="end">10</text>
+<text class="t grid" x="836" y="349" text-anchor="start">10</text>
+<text class="t grid" x="64" y="373" text-anchor="end">11</text>
+<text class="t grid" x="836" y="373" text-anchor="start">11</text>
+<text class="t grid" x="64" y="397" text-anchor="end">12</text>
+<text class="t grid" x="836" y="397" text-anchor="start">12</text>
+<text class="t grid" x="64" y="421" text-anchor="end">13</text>
+<text class="t grid" x="836" y="421" text-anchor="start">13</text>
+<text class="t grid" x="64" y="445" text-anchor="end">14</text>
+<text class="t grid" x="836" y="445" text-anchor="start">14</text>
+<text class="t grid" x="64" y="469" text-anchor="end">15</text>
+<text class="t grid" x="836" y="469" text-anchor="start">15</text>
+<text class="t grid" x="64" y="493" text-anchor="end">16</text>
+<text class="t grid" x="836" y="493" text-anchor="start">16</text>
+<text class="t grid" x="64" y="517" text-anchor="end">17</text>
+<text class="t grid" x="836" y="517" text-anchor="start">17</text>
+<text class="t grid" x="64" y="541" text-anchor="end">18</text>
+<text class="t grid" x="836" y="541" text-anchor="start">18</text>
+<text class="t grid" x="64" y="565" text-anchor="end">19</text>
+<text class="t grid" x="836" y="565" text-anchor="start">19</text>
+<text class="t grid" x="64" y="589" text-anchor="end">20</text>
+<text class="t grid" x="836" y="589" text-anchor="start">20</text>
+<text class="t grid" x="64" y="613" text-anchor="end">21</text>
+<text class="t grid" x="836" y="613" text-anchor="start">21</text>
+<text class="t grid" x="64" y="637" text-anchor="end">22</text>
+<text class="t grid" x="836" y="637" text-anchor="start">22</text>
+<text class="t grid" x="64" y="661" text-anchor="end">23</text>
+<text class="t grid" x="836" y="661" text-anchor="start">23</text>
+<text class="t grid" x="64" y="685" text-anchor="end">24</text>
+<text class="t grid" x="836" y="685" text-anchor="start">24</text>
+<text class="t grid" x="64" y="709" text-anchor="end">25</text>
+<text class="t grid" x="836" y="709" text-anchor="start">25</text>
+<text class="t grid" x="64" y="733" text-anchor="end">26</text>
+<text class="t grid" x="836" y="733" text-anchor="start">26</text>
+<text class="t grid" x="64" y="757" text-anchor="end">27</text>
+<text class="t grid" x="836" y="757" text-anchor="start">27</text>
+<text class="t grid" x="64" y="781" text-anchor="end">28</text>
+<text class="t grid" x="836" y="781" text-anchor="start">28</text>
+<text class="t grid" x="64" y="805" text-anchor="end">29</text>
+<text class="t grid" x="836" y="805" text-anchor="start">29</text>
+<text class="t grid" x="64" y="829" text-anchor="end">30</text>
+<text class="t grid" x="836" y="829" text-anchor="start">30</text>
+<text class="t grid" x="64" y="853" text-anchor="end">31</text>
+<text class="t grid" x="836" y="853" text-anchor="start">31</text>
+<text class="t grid" x="64" y="877" text-anchor="end">32</text>
+<text class="t grid" x="836" y="877" text-anchor="start">32</text>
+<text class="t grid" x="64" y="901" text-anchor="end">33</text>
+<text class="t grid" x="836" y="901" text-anchor="start">33</text>
+<text class="t grid" x="64" y="925" text-anchor="end">34</text>
+<text class="t grid" x="836" y="925" text-anchor="start">34</text>
+<text class="t grid" x="64" y="949" text-anchor="end">35</text>
+<text class="t grid" x="836" y="949" text-anchor="start">35</text>
+<text class="t grid" x="64" y="973" text-anchor="end">36</text>
+<text class="t grid" x="836" y="973" text-anchor="start">36</text>
+<text class="t grid" x="64" y="997" text-anchor="end">37</text>
+<text class="t grid" x="836" y="997" text-anchor="start">37</text>
+<text class="t grid" x="64" y="1021" text-anchor="end">38</text>
+<text class="t grid" x="836" y="1021" text-anchor="start">38</text>
+<text class="t grid" x="64" y="1045" text-anchor="end">39</text>
+<text class="t grid" x="836" y="1045" text-anchor="start">39</text>
+<text class="t grid" x="64" y="1069" text-anchor="end">40</text>
+<text class="t grid" x="836" y="1069" text-anchor="start">40</text>
+<text class="t grid" x="64" y="1093" text-anchor="end">41</text>
+<text class="t grid" x="836" y="1093" text-anchor="start">41</text>
+<text class="t grid" x="64" y="1117" text-anchor="end">42</text>
+<text class="t grid" x="836" y="1117" text-anchor="start">42</text>
+<text class="t grid" x="64" y="1141" text-anchor="end">43</text>
+<text class="t grid" x="836" y="1141" text-anchor="start">43</text>
+<text class="t grid" x="64" y="1165" text-anchor="end">44</text>
+<text class="t grid" x="836" y="1165" text-anchor="start">44</text>
+<text class="t grid" x="64" y="1189" text-anchor="end">45</text>
+<text class="t grid" x="836" y="1189" text-anchor="start">45</text>
+<text class="t grid" x="64" y="1213" text-anchor="end">46</text>
+<text class="t grid" x="836" y="1213" text-anchor="start">46</text>
+<text class="t grid" x="64" y="1237" text-anchor="end">47</text>
+<text class="t grid" x="836" y="1237" text-anchor="start">47</text>
+<text class="t grid" x="64" y="1261" text-anchor="end">48</text>
+<text class="t grid" x="836" y="1261" text-anchor="start">48</text>
+<g id="esp32">
+<rect class="esp-body" x="240" y="174" width="540" height="248"/>
+<g transform="translate(212,212)"><path class="antenna" d="M0,0 h6 v10 h6 v-10 h6 v10 h6 v-10 h6 v10 h6"/></g>
+<text class="t small" transform="translate(196,274) rotate(-90)" text-anchor="middle">2.4GHz 天线（朝左）</text>
+<rect class="usb" x="774" y="256" width="26" height="42" rx="4"/>
+<text class="t small" transform="translate(814,277) rotate(90)" text-anchor="middle">USB-C 朝右外沿</text>
+<text class="t mod" x="510.0" y="230" text-anchor="middle">ESP32-S3 开发板（横向）</text>
+<text class="t small" x="510.0" y="248" text-anchor="middle">J2 上排（行 03）· J1 下排（行 13）· 22 针/排 · 孔距 2.54mm</text>
+<text class="t small" x="510.0" y="266" text-anchor="middle">引脚 1 = H 列；引脚 22 = AC 列</text>
+<circle class="esp-pin" cx="258" cy="178" r="3.4"/>
+<text class="t pin-num" x="258" y="189">1</text>
+<text class="t net" fill="#1d4ed8" transform="translate(256,170) rotate(-90)">GND</text>
+<circle class="esp-pin" cx="282" cy="178" r="3.4"/>
+<text class="t pin-num" x="282" y="189">2</text>
+<circle class="esp-pin" cx="306" cy="178" r="3.4"/>
+<text class="t pin-num" x="306" y="189">3</text>
+<circle class="esp-pin" cx="330" cy="178" r="3.4"/>
+<text class="t pin-num" x="330" y="189">4</text>
+<circle class="esp-pin" cx="354" cy="178" r="3.4"/>
+<text class="t pin-num" x="354" y="189">5</text>
+<circle class="esp-pin" cx="378" cy="178" r="3.4"/>
+<text class="t pin-num" x="378" y="189">6</text>
+<circle class="esp-pin" cx="402" cy="178" r="3.4"/>
+<text class="t pin-num" x="402" y="189">7</text>
+<circle class="esp-pin" cx="426" cy="178" r="3.4"/>
+<text class="t pin-num" x="426" y="189">8</text>
+<circle class="esp-pin" cx="450" cy="178" r="3.4"/>
+<text class="t pin-num" x="450" y="189">9</text>
+<circle class="esp-pin" cx="474" cy="178" r="3.4"/>
+<text class="t pin-num" x="474" y="189">10</text>
+<text class="t net" fill="#1d4ed8" transform="translate(472,170) rotate(-90)">GPIO38</text>
+<circle class="esp-pin" cx="498" cy="178" r="3.4"/>
+<text class="t pin-num" x="498" y="189">11</text>
+<circle class="esp-pin" cx="522" cy="178" r="3.4"/>
+<text class="t pin-num" x="522" y="189">12</text>
+<circle class="esp-pin" cx="546" cy="178" r="3.4"/>
+<text class="t pin-num" x="546" y="189">13</text>
+<circle class="esp-pin" cx="570" cy="178" r="3.4"/>
+<text class="t pin-num" x="570" y="189">14</text>
+<circle class="esp-pin" cx="594" cy="178" r="3.4"/>
+<text class="t pin-num" x="594" y="189">15</text>
+<circle class="esp-pin" cx="618" cy="178" r="3.4"/>
+<text class="t pin-num" x="618" y="189">16</text>
+<circle class="esp-pin" cx="642" cy="178" r="3.4"/>
+<text class="t pin-num" x="642" y="189">17</text>
+<text class="t net" fill="#1d4ed8" transform="translate(640,170) rotate(-90)">GPIO47</text>
+<circle class="esp-pin" cx="666" cy="178" r="3.4"/>
+<text class="t pin-num" x="666" y="189">18</text>
+<circle class="esp-pin" cx="690" cy="178" r="3.4"/>
+<text class="t pin-num" x="690" y="189">19</text>
+<circle class="esp-pin" cx="714" cy="178" r="3.4"/>
+<text class="t pin-num" x="714" y="189">20</text>
+<circle class="esp-pin" cx="738" cy="178" r="3.4"/>
+<text class="t pin-num" x="738" y="189">21</text>
+<circle class="esp-pin" cx="762" cy="178" r="3.4"/>
+<text class="t pin-num" x="762" y="189">22</text>
+<text class="t net" fill="#1d4ed8" transform="translate(760,170) rotate(-90)">GND</text>
+<circle class="esp-pin" cx="258" cy="418" r="3.4"/>
+<text class="t pin-num" x="258" y="413">1</text>
+<text class="t net" fill="#1d4ed8" transform="translate(256,427) rotate(90)">3V3</text>
+<circle class="esp-pin" cx="282" cy="418" r="3.4"/>
+<text class="t pin-num" x="282" y="413">2</text>
+<text class="t net" fill="#1d4ed8" transform="translate(280,427) rotate(90)">3V3</text>
+<circle class="esp-pin" cx="306" cy="418" r="3.4"/>
+<text class="t pin-num" x="306" y="413">3</text>
+<circle class="esp-pin" cx="330" cy="418" r="3.4"/>
+<text class="t pin-num" x="330" y="413">4</text>
+<text class="t net" fill="#1d4ed8" transform="translate(328,427) rotate(90)">GPIO4</text>
+<circle class="esp-pin" cx="354" cy="418" r="3.4"/>
+<text class="t pin-num" x="354" y="413">5</text>
+<text class="t net" fill="#1d4ed8" transform="translate(352,427) rotate(90)">GPIO5</text>
+<circle class="esp-pin" cx="378" cy="418" r="3.4"/>
+<text class="t pin-num" x="378" y="413">6</text>
+<text class="t net" fill="#1d4ed8" transform="translate(376,427) rotate(90)">GPIO6</text>
+<circle class="esp-pin" cx="402" cy="418" r="3.4"/>
+<text class="t pin-num" x="402" y="413">7</text>
+<text class="t net" fill="#1d4ed8" transform="translate(400,427) rotate(90)">GPIO7</text>
+<circle class="esp-pin" cx="426" cy="418" r="3.4"/>
+<text class="t pin-num" x="426" y="413">8</text>
+<circle class="esp-pin" cx="450" cy="418" r="3.4"/>
+<text class="t pin-num" x="450" y="413">9</text>
+<text class="t net" fill="#1d4ed8" transform="translate(448,427) rotate(90)">GPIO16</text>
+<circle class="esp-pin" cx="474" cy="418" r="3.4"/>
+<text class="t pin-num" x="474" y="413">10</text>
+<text class="t net" fill="#1d4ed8" transform="translate(472,427) rotate(90)">GPIO17</text>
+<circle class="esp-pin" cx="498" cy="418" r="3.4"/>
+<text class="t pin-num" x="498" y="413">11</text>
+<text class="t net" fill="#1d4ed8" transform="translate(496,427) rotate(90)">GPIO18</text>
+<circle class="esp-pin" cx="522" cy="418" r="3.4"/>
+<text class="t pin-num" x="522" y="413">12</text>
+<text class="t net" fill="#1d4ed8" transform="translate(520,427) rotate(90)">GPIO8</text>
+<circle class="esp-pin" cx="546" cy="418" r="3.4"/>
+<text class="t pin-num" x="546" y="413">13</text>
+<circle class="esp-pin" cx="570" cy="418" r="3.4"/>
+<text class="t pin-num" x="570" y="413">14</text>
+<circle class="esp-pin" cx="594" cy="418" r="3.4"/>
+<text class="t pin-num" x="594" y="413">15</text>
+<text class="t net" fill="#1d4ed8" transform="translate(592,427) rotate(90)">GPIO9</text>
+<circle class="esp-pin" cx="618" cy="418" r="3.4"/>
+<text class="t pin-num" x="618" y="413">16</text>
+<text class="t net" fill="#1d4ed8" transform="translate(616,427) rotate(90)">GPIO10</text>
+<circle class="esp-pin" cx="642" cy="418" r="3.4"/>
+<text class="t pin-num" x="642" y="413">17</text>
+<text class="t net" fill="#1d4ed8" transform="translate(640,427) rotate(90)">GPIO11</text>
+<circle class="esp-pin" cx="666" cy="418" r="3.4"/>
+<text class="t pin-num" x="666" y="413">18</text>
+<text class="t net" fill="#1d4ed8" transform="translate(664,427) rotate(90)">GPIO12</text>
+<circle class="esp-pin" cx="690" cy="418" r="3.4"/>
+<text class="t pin-num" x="690" y="413">19</text>
+<text class="t net" fill="#1d4ed8" transform="translate(688,427) rotate(90)">GPIO13</text>
+<circle class="esp-pin" cx="714" cy="418" r="3.4"/>
+<text class="t pin-num" x="714" y="413">20</text>
+<text class="t net" fill="#db2777" transform="translate(712,427) rotate(90)">GPIO14</text>
+<circle class="esp-pin" cx="738" cy="418" r="3.4"/>
+<text class="t pin-num" x="738" y="413">21</text>
+<circle class="esp-pin" cx="762" cy="418" r="3.4"/>
+<text class="t pin-num" x="762" y="413">22</text>
+<text class="t net" fill="#1d4ed8" transform="translate(760,427) rotate(90)">GND</text>
+</g>
+<g id="can1">
+<rect class="m1-body" x="718" y="996" width="-176" height="210" rx="4"/>
+<text class="t mod" x="630.0" y="988" text-anchor="middle">CAN-FD 1（MCP2518FD Pro）</text>
+<circle class="m1-pin" cx="522" cy="1018" r="3.4"/>
+<circle class="m1-pin" cx="738" cy="1018" r="3.4"/>
+<text class="t tiny" transform="translate(531,1021) rotate(90)">GND</text>
+<text class="t tiny" transform="translate(729,1021) rotate(-90)">GND</text>
+<circle class="m1-pin" cx="522" cy="1042" r="3.4"/>
+<circle class="m1-pin" cx="738" cy="1042" r="3.4"/>
+<text class="t tiny" transform="translate(531,1045) rotate(90)">3V3</text>
+<text class="t tiny" transform="translate(729,1045) rotate(-90)">5V</text>
+<circle class="m1-pin" cx="522" cy="1066" r="3.4"/>
+<circle class="m1-pin" cx="738" cy="1066" r="3.4"/>
+<text class="t tiny" transform="translate(531,1069) rotate(90)">SDI</text>
+<text class="t tiny" transform="translate(729,1069) rotate(-90)">NC</text>
+<circle class="m1-pin" cx="522" cy="1090" r="3.4"/>
+<circle class="m1-pin" cx="738" cy="1090" r="3.4"/>
+<text class="t tiny" transform="translate(531,1093) rotate(90)">SDO</text>
+<text class="t tiny" transform="translate(729,1093) rotate(-90)">NC</text>
+<circle class="m1-pin" cx="522" cy="1114" r="3.4"/>
+<circle class="m1-pin" cx="738" cy="1114" r="3.4"/>
+<text class="t tiny" transform="translate(531,1117) rotate(90)">SCK</text>
+<text class="t tiny" transform="translate(729,1117) rotate(-90)">INT1</text>
+<circle class="m1-pin" cx="522" cy="1138" r="3.4"/>
+<circle class="m1-pin" cx="738" cy="1138" r="3.4"/>
+<text class="t tiny" transform="translate(531,1141) rotate(90)">CS</text>
+<text class="t tiny" transform="translate(729,1141) rotate(-90)">INT0</text>
+<circle class="m1-pin" cx="522" cy="1162" r="3.4"/>
+<circle class="m1-pin" cx="738" cy="1162" r="3.4"/>
+<text class="t tiny" transform="translate(531,1165) rotate(90)">NS</text>
+<text class="t tiny" transform="translate(729,1165) rotate(-90)">CLKO</text>
+<circle class="m1-pin" cx="522" cy="1186" r="3.4"/>
+<circle class="m1-pin" cx="738" cy="1186" r="3.4"/>
+<text class="t tiny" transform="translate(531,1189) rotate(90)">STBY</text>
+<text class="t tiny" transform="translate(729,1189) rotate(-90)">NC</text>
+<text class="t tiny" x="736" y="1010" text-anchor="middle">AB38</text>
+<text class="t tiny" x="736" y="1200" text-anchor="middle">AB45</text>
+<text class="t tiny" x="524" y="1010" text-anchor="middle">S38</text>
+<text class="t tiny" x="524" y="1200" text-anchor="middle">S45</text>
+<rect class="db9" x="512" y="1216" width="150" height="52" rx="8"/>
+<text class="t small" x="587" y="1236" text-anchor="middle">DB9 / 接线端子</text>
+<text class="t tiny" x="587" y="1250" text-anchor="middle">CAN_H · CAN_L · GND</text>
+<text class="t tiny" x="587" y="1262" text-anchor="middle">朝板下缘（复核外伸）</text>
+<text class="t tiny" x="630.0" y="1212" text-anchor="middle">NS→3V3 · STBY→GND · INT0→GPIO9 · CLKO→GPIO14</text>
+</g>
+<g id="can2">
+<rect class="m2-body" x="118" y="996" width="256" height="210" rx="4"/>
+<text class="t mod" x="246.0" y="1040" text-anchor="middle">CAN-FD 2（MCP2518FD Pro）</text>
+<circle class="m2-pin" cx="354" cy="1018" r="3.4"/>
+<circle class="m2-pin" cx="138" cy="1018" r="3.4"/>
+<text class="t tiny" transform="translate(363,1021) rotate(90)">GND</text>
+<text class="t tiny" transform="translate(129,1021) rotate(-90)">GND</text>
+<circle class="m2-pin" cx="354" cy="1042" r="3.4"/>
+<circle class="m2-pin" cx="138" cy="1042" r="3.4"/>
+<text class="t tiny" transform="translate(363,1045) rotate(90)">3V3</text>
+<text class="t tiny" transform="translate(129,1045) rotate(-90)">5V</text>
+<circle class="m2-pin" cx="354" cy="1066" r="3.4"/>
+<circle class="m2-pin" cx="138" cy="1066" r="3.4"/>
+<text class="t tiny" transform="translate(363,1069) rotate(90)">SDI</text>
+<text class="t tiny" transform="translate(129,1069) rotate(-90)">NC</text>
+<circle class="m2-pin" cx="354" cy="1090" r="3.4"/>
+<circle class="m2-pin" cx="138" cy="1090" r="3.4"/>
+<text class="t tiny" transform="translate(363,1093) rotate(90)">SDO</text>
+<text class="t tiny" transform="translate(129,1093) rotate(-90)">NC</text>
+<circle class="m2-pin" cx="354" cy="1114" r="3.4"/>
+<circle class="m2-pin" cx="138" cy="1114" r="3.4"/>
+<text class="t tiny" transform="translate(363,1117) rotate(90)">SCK</text>
+<text class="t tiny" transform="translate(129,1117) rotate(-90)">INT1</text>
+<circle class="m2-pin" cx="354" cy="1138" r="3.4"/>
+<circle class="m2-pin" cx="138" cy="1138" r="3.4"/>
+<text class="t tiny" transform="translate(363,1141) rotate(90)">CS</text>
+<text class="t tiny" transform="translate(129,1141) rotate(-90)">INT0</text>
+<circle class="m2-pin" cx="354" cy="1162" r="3.4"/>
+<circle class="m2-pin" cx="138" cy="1162" r="3.4"/>
+<text class="t tiny" transform="translate(363,1165) rotate(90)">NS</text>
+<text class="t tiny" transform="translate(129,1165) rotate(-90)">CLKO</text>
+<circle class="m2-pin" cx="354" cy="1186" r="3.4"/>
+<circle class="m2-pin" cx="138" cy="1186" r="3.4"/>
+<text class="t tiny" transform="translate(363,1189) rotate(90)">STBY</text>
+<text class="t tiny" transform="translate(129,1189) rotate(-90)">NC</text>
+<text class="t tiny" x="136" y="1010" text-anchor="middle">C38</text>
+<text class="t tiny" x="136" y="1200" text-anchor="middle">C45</text>
+<text class="t tiny" x="356" y="1010" text-anchor="middle">L38</text>
+<text class="t tiny" x="356" y="1200" text-anchor="middle">L45</text>
+<rect class="db9" x="120" y="1216" width="150" height="52" rx="8"/>
+<text class="t small" x="195" y="1236" text-anchor="middle">DB9 / 接线端子</text>
+<text class="t tiny" x="195" y="1250" text-anchor="middle">CAN_H · CAN_L · GND</text>
+<text class="t tiny" x="195" y="1262" text-anchor="middle">朝板下缘（复核外伸）</text>
+<text class="t tiny" x="246.0" y="1212" text-anchor="middle">NS→3V3 · STBY→GND · INT0→GPIO</text>
+</g>
+<g id="w5500">
+<rect class="w5-body" x="102" y="500" width="436" height="244" rx="4"/>
+<text class="t mod" x="320.0" y="492" text-anchor="middle">W5500 以太网模块（LiteW5500）</text>
+<rect class="rj45" x="104" y="532" width="92" height="180" rx="4"/>
+<text class="t small" transform="translate(138,622.0) rotate(-90)" text-anchor="middle">HR911105A</text>
+<text class="t tiny" transform="translate(152,622.0) rotate(-90)" text-anchor="middle">网线口朝左外沿</text>
+<circle class="w5-pin" cx="498" cy="562" r="3.4"/>
+<circle class="w5-pin" cx="522" cy="562" r="3.4"/>
+<circle class="w5-pin" cx="498" cy="586" r="3.4"/>
+<circle class="w5-pin" cx="522" cy="586" r="3.4"/>
+<circle class="w5-pin" cx="498" cy="610" r="3.4"/>
+<circle class="w5-pin" cx="522" cy="610" r="3.4"/>
+<circle class="w5-pin" cx="498" cy="634" r="3.4"/>
+<circle class="w5-pin" cx="522" cy="634" r="3.4"/>
+<circle class="w5-pin" cx="498" cy="658" r="3.4"/>
+<circle class="w5-pin" cx="522" cy="658" r="3.4"/>
+<text class="t tiny" x="498" y="554" text-anchor="middle">黄色 2×5 排针</text>
+<text class="t tiny" x="490" y="566" text-anchor="end">3.3V</text>
+<text class="t tiny" x="530" y="566" text-anchor="start">5V✕</text>
+<text class="t tiny" x="490" y="590" text-anchor="end">MISO</text>
+<text class="t tiny" x="530" y="590" text-anchor="start">GND</text>
+<text class="t tiny" x="490" y="614" text-anchor="end">MOSI</text>
+<text class="t tiny" x="530" y="614" text-anchor="start">RST</text>
+<text class="t tiny" x="490" y="638" text-anchor="end">SCS</text>
+<text class="t tiny" x="530" y="638" text-anchor="start">INT</text>
+<text class="t tiny" x="490" y="662" text-anchor="end">SCLK</text>
+<text class="t tiny" x="530" y="662" text-anchor="start">GND</text>
+<text class="t tiny" x="204" y="668">背面丝印：远离 RJ45 的一排＝S 列，靠近 RJ45 的一排＝R 列</text>
+<text class="t tiny" x="204" y="682">R 列＝3.3V·MISO·MOSI·SCS·SCLK</text>
+<text class="t tiny" x="204" y="696">S 列＝5V·GND·RST·INT·GND（5V 不接）</text>
+<text class="t tiny" x="204" y="710">焊前用万用表复核；引脚 1＝S23（方焊盘）</text>
+</g>
+<g id="oled">
+<rect class="oled-body" x="550" y="514" width="256" height="264" rx="3"/>
+<circle class="oled-body" cx="642" cy="514" r="3.4"/>
+<text class="t tiny" x="642" y="530" text-anchor="middle">GND</text>
+<circle class="oled-body" cx="666" cy="514" r="3.4"/>
+<text class="t tiny" x="666" y="530" text-anchor="middle">3V3</text>
+<circle class="oled-body" cx="690" cy="514" r="3.4"/>
+<text class="t tiny" x="690" y="530" text-anchor="middle">SCL</text>
+<circle class="oled-body" cx="714" cy="514" r="3.4"/>
+<text class="t tiny" x="714" y="530" text-anchor="middle">SDA</text>
+<text class="t mod" x="678" y="566" text-anchor="middle">OLED 128×64</text>
+<text class="t small" x="678" y="584" text-anchor="middle">针脚在屏幕上方 → 文字正向</text>
+<text class="t tiny" x="678" y="598" text-anchor="middle">4 针横排在行 17（X17–AA17），屏幕朝板外</text>
+<text class="t tiny" x="678" y="612" text-anchor="middle">与 W5500 并排；行 16 太挤，取行 17</text>
+<text class="t tiny" x="678" y="762" text-anchor="middle">本体约 27×27mm；下方保留行 28–37 走线空间</text>
+</g>
+<text class="t noise" x="88" y="148">ESP32 天线区：远离 CAN 差分线与 W5500</text>
+<text class="t tiny" fill="#be185d" x="360" y="918">物理时钟源：ESP32 + CAN-FD1 + CAN-FD2 三颗 40 MHz 晶振独立；逻辑主时基：CAN1 TBC。</text>
+<text class="t warn" x="360" y="946">CAN_H/CAN_L 不要贴天线、Wi-Fi 与 W5500 走线</text>
+<text class="t tiny" x="360" y="962">行 38–45：MCP2518FD 2×8 排针；DB9 朝板下缘（复核外伸）。</text>
+<text class="t tiny" x="360" y="976">STBY→GND、NS→3V3；模块 5V 不接，只留外接 5V/GND 预留飞线。</text>
+<text class="t tiny" fill="#be185d" x="360" y="932">CAN-FD1 AB44 CLKO→GPIO14（绝缘飞线，约 4 MHz 监测）；CAN-FD2 C44 CLKO 不接。</text>
+<g id="legend" transform="translate(86,1330)">
+<text class="t small" font-weight="700">图例</text>
+<circle class="esp-pin" cx="18" cy="16" r="3.4"/><text class="t small" x="28" y="19">ESP32 引脚</text>
+<circle class="m1-pin" cx="18" cy="34" r="3.4"/><text class="t small" x="28" y="37">MCP 排针</text>
+<circle class="w5-pin" cx="18" cy="52" r="3.4"/><text class="t small" x="28" y="55">W5500 排针</text>
+<text class="t small" x="160" y="19">四角引脚坐标：ESP32 H03 / AC03 / H13 / AC13</text>
+<text class="t small" x="160" y="37">右 MCP：S38 / S45 / AB38 / AB45；左 MCP 左右镜像：C38 / C45 / L38 / L45</text>
+<text class="t small" x="160" y="55">引脚 1 均在行 03 / 38，靠天线端（H 列一侧为 ESP32 引脚 1）</text>
+</g>
 </svg>

@@ -2,8 +2,20 @@
 
 ## 当前固件
 
-**不需要额外接线。** ESP32 与 MCP2518FD 的时钟同步通过 SPI 读取 MCP TBC，
-在 `clock_sync.c` 中估计 offset/drift；周期发送使用同步后的时基。
+**时钟同步不需要 CLKO 接线。** ESP32 与 MCP2518FD 的时钟同步通过 SPI 读取
+MCP TBC，在 `clock_sync.c` 中估计 offset/drift；周期发送使用同步后的时基。
+但当前固件会配置 CLKO 输出约 4 MHz，并在 GPIO14 上用 PCNT 监测，因此开发板
+建议保留 `CLKO→GPIO14`；不接时同步仍可工作，但 `clko` 监测不可用。
+
+## 晶振与时钟源边界
+
+当前整板有 **3 个物理 40 MHz 时钟源**：ESP32 模块晶振、CAN-FD1 MCP 模块
+板载晶振、CAN-FD2 MCP 模块板载晶振。三者独立运行，不需要共享一颗晶振，
+也不需要把 MCP 的 CLKO 接回 ESP32 当作系统时钟。
+
+固件只使用 **1 个逻辑主时基**：CAN1 TBC。ESP32 与 CAN2 的本地时间通过
+TBC 采样和软件映射统一到 CAN1；这不减少物理时钟源数量。
+CLKO 是 MCP 本地时钟的分频输出，不是晶振输入，也不参与主时基映射。
 
 ## 可选 CLKO 接线（开发板临时）
 
