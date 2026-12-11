@@ -2,7 +2,7 @@
 
 ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / TSMaster**。
 
-**最终产品目标**：3 路独立 CAN2.0B + 2 路独立 CAN-FD + W5500 以太网；两路 CAN-FD 目标数据段速率最高 8 Mbps（典型负载，待定义验收负载）。**当前开发阶段先做 CAN-FD 1**；另外 4 路 CAN 与 W5500 的软件通道和 GPIO/SPI 资源已按完整产品预留，见 `docs/HARDWARE_PINOUT.md`。总线并发吞吐仍待验证。
+**最终产品目标**：3 路独立 CAN2.0B + 2 路独立 CAN-FD + W5500 以太网；两路 CAN-FD 目标数据段速率最高 8 Mbps（典型负载，待定义验收负载）。**双路 CAN-FD 软件适配已完成**，端点 0/3 分别对应两路 MCP2518FD；另外 4 路 CAN 与 W5500 的软件通道和 GPIO/SPI 资源已按完整产品预留，见 `docs/HARDWARE_PINOUT.md`。固件、上位机、BSTP 与时钟映射已完成构建和本机回归；外部总线长时验收仍待完成。
 
 > **当前是独立工具**，不依赖任何专用测试框架。
 
@@ -32,15 +32,16 @@ ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / 
 | BSTP 协议 / 传输层 / 数据库 | ✅ 已实现；以目标 commit 的回归结果为准 |
 | 模拟设备 | ✅ 可用，**无硬件也能完整演示** |
 | 信号收发 / E2E | ✅ 发送页支持按 DBC/ARXML 报文编辑信号、编码为原始帧；E2E 从 ARXML `END-TO-END-PROTECTION-SET` 自动解析，旧式 G 与标准 Profile 1/2/4/5/6/7/11/22 的 TX Protect/RX Check 已接入，含 `Fault=crc/counter` 注入、counter 连续性检查与参考向量；固件周期槽支持 P01/P11 pre-TX。详见 [`docs/E2E_PROFILES.md`](docs/E2E_PROFILES.md) |
-| ESP32 固件 | 🧪 `firmware/VERSION` 当前为 0.3.2；新增 `GET_DEVICE_INFO`/`DEVICE_INFO` 硬件 profile 与端点清单、主机能力协商/legacy 兼容和端点 gating。验收计划见 [`docs/TEST_PLAN_0.3.1.md`](docs/TEST_PLAN_0.3.1.md) |
-| 多路 CAN / W5500 | ⏳ 端点 ID 与接口预留不等于控制器已接入；多路控制器、并发负载和 W5500 固件仍未完成 |
+| ESP32 固件 | 🧪 双 MCP2518FD 软件适配完成，固件 `0.4.0` 已通过 ESP-IDF v6.1.1 构建、烧录和双路内部 Loopback 验证；端点 0/3、独立状态和 `clock_valid=True` 已验证。外部总线中 MFD2→TFD2 通过 FD/BRS 双向与 50 帧压力测试，MFD1→TFD1 仍有发送错误，实机链路验收尚未完成 |
+| 多路 CAN / W5500 | ⏳ 双路 CAN-FD 的固件、上位机和协议适配完成；外部链路问题待隔离，另外 4 路 CAN、W5500 固件、并发负载与双路硬件长时验收仍未完成 |
 | ASC/BLF 录制 | ⏳ 目前只有有限 Trace 缓冲导出 CSV；实时 ASC 尚未实现，BLF 读写范围未决定 |
 | 构建/烧录环境 | Linux 工作站见 [`docs/LINUX_WORKSTATION.md`](docs/LINUX_WORKSTATION.md)；macOS 使用 [`docs/MACOS_BUILD_FLASH.md`](docs/MACOS_BUILD_FLASH.md)，支持 ESP-IDF v6.1.1 |
 | 能力基线（对齐同星 CAN-FD） | 📋 [`docs/TOSUN_PARITY.md`](docs/TOSUN_PARITY.md)，含 IniMap 反编译结论与分阶段验收 |
 | P0 测试计划（单路 CAN-FD） | 📋 [`docs/P0_TEST_PLAN.md`](docs/P0_TEST_PLAN.md)，内部回环 / ZQWL 对端 / 5–8 Mbps 分级；对端工具 `tools/zqwl_peer.py` |
 
-上位机与固件版本分开管理；固件版本由 `firmware/VERSION` 定义，上位机版本由
-根目录 `HOST_VERSION` 定义（当前 `1.0.1.0`，变更见 [`CHANGELOG.md`](CHANGELOG.md)）。
+上位机与固件版本分开管理；固件版本由 `firmware/VERSION` 定义（当前 `0.4.0`），上位机版本由
+根目录 `HOST_VERSION` 定义（当前 `1.1.0.0`，变更见 [`CHANGELOG.md`](CHANGELOG.md)）；
+当前开发原型硬件版本为 `BSP-HW-0.2.0`，由设备在 `DEVICE_INFO` 中上报。
 
 ## Wi-Fi 射频（默认关闭）
 
@@ -85,15 +86,14 @@ ESP-IDF `esp_wifi_set_max_tx_power()` 的硬件下限（单位 0.25 dBm，范围
 
 1. 加载 ARXML/DBC，在数据库对话框选择逻辑通道和要模拟的节点；
 2. `信号` 页默认不铺开数据库信号；用“添加信号…”精确选择，或从当前 ARXML 通道的 RX 报文选择需要监视的信号；
-3. `发送` 页选择 `ARXML 通道`，物理通道自动锁定为 **CAN-FD 1**；
+3. `发送` 页选择 `ARXML 通道`，再选择物理端点 **CAN-FD 1（0）** 或 **CAN-FD 2（3）**；已有报文和发送项保留各自绑定的物理通道；
 4. 点 `从数据库选…` 选择报文，再点 `信号编辑…` 修改信号物理值；
 5. ARXML 的 `END-TO-END-PROTECTION-SET` 会自动解析为 E2E 组；
    旧 E40 `*.py` 生成类仅作为兼容数据源保留；
 6. E2E 帧周期发送时由上位机按帧更新 counter/CRC；非 E2E 帧仍由固件
    `CYC_SET` 调度。
 
-注意：当前只有一路物理 CAN-FD；ARXML 的 ZCU/Chassis/Safety 等逻辑通道
-都映射到 CAN-FD 1。逻辑 channel 与物理 endpoint 是两种身份，不可互相替代。
+注意：双路 CAN-FD 适配使用物理端点 0 和 3；ARXML 的 ZCU/Chassis/Safety 等逻辑通道不会自动映射到某个物理端点。逻辑 channel 与物理 endpoint 是两种身份，不可互相替代。
 
 ## 快速开始（不需要任何硬件）
 
@@ -157,10 +157,12 @@ Trace 解码匹配当前物理端点/逻辑通道的报文，信号页和波形�
 
 ```bash
 python -m BusSpyTool.cli ports                       # 列出串口
-python -m BusSpyTool.cli monitor --usb COM5          # 实时帧流
-python -m BusSpyTool.cli send --usb COM5 --id 123 --fd --data "00 11 22"
-python -m BusSpyTool.cli cyc  --usb COM5 --id 123 --period 10
-python -m BusSpyTool.cli stat --usb COM5
+python -m BusSpyTool.cli monitor --usb COM5           # 实时帧流（默认全部端点）
+python -m BusSpyTool.cli monitor --usb COM5 --channel 3 # 只看 CAN-FD 2
+python -m BusSpyTool.cli send --usb COM5 --chn 0 --id 123 --fd --data "00 11 22"
+python -m BusSpyTool.cli cyc  --usb COM5 --chn 3 --id 123 --period 10
+python -m BusSpyTool.cli stat --usb COM5 --channel 0
+python -m BusSpyTool.cli bus --usb COM5 off --channel 3
 ```
 
 `cli.py` 只 import `core`，**不 import `ui`** —— 无 X 的机器上 import tkinter 会失败。
@@ -190,18 +192,18 @@ BusSpyTool/
 
 ## 硬件产品架构与当前器件边界
 
-产品系统架构按 3 路独立 CAN2.0B、2 路独立 CAN-FD 和 W5500 规划。当前先交付 CAN-FD 1，不缩减最终产品功能范围。产品 GPIO/SPI 预留方案已列出，并保持当前 CAN-FD 1 引脚不变；PCB 定版前仍须核对 2025-V1.4 板级资料并完成接口/供电及并发吞吐验证。
+产品系统架构按 3 路独立 CAN2.0B、2 路独立 CAN-FD 和 W5500 规划。当前正在把第二路 MCP2518FD 接入固件与上位机，端点固定为 0/3；双路构建和硬件验收尚未完成。产品 GPIO/SPI 预留方案已列出，并保持当前 CAN-FD 1 引脚不变；PCB 定版前仍须核对 2025-V1.4 板级资料并完成接口/供电及并发吞吐验证。
 
 | 件 | 型号 | 备注 |
 |---|---|---|
 | 主控 | ESP32-S3 N16R8（当前评估对象） | **Octal PSRAM 在芯片层面占用 GPIO 33–37**（模块仅引出 35–37）；仅 1 个 TWAI 和 2 个通用 SPI 主机，五路全负载能力待验证 |
-| CAN-FD | 最终目标 2 路；当前阶段 1 路 | 当前接 MCP2518FD；第二路控制器/收发器预留，双路吞吐待验证 |
+| CAN-FD | 最终目标 2 路；双路适配中 | 两路均为 MCP2518FD，端点 0/3；双路吞吐与硬件验收待验证 |
 | CAN 2.0B | 最终目标 3 路 | 1 路计划用内置 TWAI，另外 2 路需外部控制器；通道 ID 已预留，驱动未实现 |
 | 以太网 | W5500 | **专用于被测网络**（接被测 ECU），不接上位机 |
 | 显示 | 0.96 英寸 I2C OLED | I2C 预留 GPIO 8/7；可与模式控制 GPIO 扩展器共总线；控制器版本以实物核对 |
 | 供电/隔离 | USB-C 5 V；非隔离 | CAN 总线与设备地共地；每路保护、终端和电源预算需产品级设计 |
 
-各通道固定 ID、固件接口与未决硬件风险见 [`docs/HARDWARE_PINOUT.md`](docs/HARDWARE_PINOUT.md)。ID 0–2 保持现有 BSTP v1 含义，新增端点追加 ID；上位机连接计划走 **USB CDC**，ESP32-S3 原生 USB OTG 为 Full-Speed（12 Mbps），五路总线的无损实时上传能力尚未验证。
+各通道固定 ID、固件接口与未决硬件风险见 [`docs/HARDWARE_PINOUT.md`](docs/HARDWARE_PINOUT.md)。当前两路 CAN-FD 使用 BSTP v1 端点 ID 0 和 3；ID 1/2 仍保留给 CAN2.0B，ID 4/5 预留。上位机连接计划走 **USB CDC**，ESP32-S3 原生 USB OTG 为 Full-Speed（12 Mbps），五路总线的无损实时上传能力尚未验证。
 
 ## 依赖
 

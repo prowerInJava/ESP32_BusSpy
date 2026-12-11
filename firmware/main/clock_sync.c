@@ -1,119 +1,197 @@
 #include "clock_sync.h"
 
-#include "clock_ref.h"
-
 #include <stddef.h>
 
-#include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "mcp2518fd.h"
 
-static const char *TAG = "clock_sync";
+#define SYNC_MAX_AGE_US 3000000
+#define SYNC_MAX_READ_US 2000
 
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
-static bool s_valid;
-static uint32_t s_samples;
-static uint64_t s_ref_mcp_us;
-static int64_t s_ref_esp_us;
-static double s_mcp_per_esp = 1.0;   /* MCP ticks per ESP tick */
-static int64_t s_offset_us;
+
+typedef struct {
+    bool valid;
+    uint32_t samples;
+    uint32_t generation;
+    uint32_t timestamp_generation;
+    uint64_t local_ref;
+    int64_t master_ref;
+    int64_t sampled_at;
+    double master_per_local;
+} clock_mapping_t;
+
+static clock_mapping_t s_master = {.master_per_local = 1.0};
+static clock_mapping_t s_follower = {.master_per_local = 1.0};
+
+static bool fresh(const clock_mapping_t *map, int64_t now)
+{
+    return map->valid && now - map->sampled_at <= SYNC_MAX_AGE_US;
+}
+
+static int64_t mapped(const clock_mapping_t *map, uint64_t local)
+{
+    return map->master_ref +
+           (int64_t)(((int64_t)local - (int64_t)map->local_ref) *
+                     map->master_per_local);
+}
+
+static void invalidate(clock_mapping_t *map)
+{
+    map->valid = false;
+    map->samples = 0;
+    map->master_per_local = 1.0;
+    map->generation++;
+}
+
+void clock_sync_invalidate(unsigned index)
+{
+    taskENTER_CRITICAL(&s_lock);
+    if (index == 0) {
+        invalidate(&s_master);
+        invalidate(&s_follower);
+    } else if (index == 1) {
+        invalidate(&s_follower);
+    }
+    taskEXIT_CRITICAL(&s_lock);
+}
 
 void clock_sync_reset(void)
 {
-    taskENTER_CRITICAL(&s_lock);
-    s_valid = false;
-    s_samples = 0;
-    s_ref_mcp_us = 0;
-    s_ref_esp_us = 0;
-    s_mcp_per_esp = 1.0;
-    s_offset_us = 0;
-    taskEXIT_CRITICAL(&s_lock);
+    clock_sync_invalidate(0);
+}
+
+static bool read_sample(unsigned index, uint64_t *tbc, int64_t *midpoint,
+                        uint32_t *generation)
+{
+    mcp2518fd_t *dev = mcp2518fd_get(index);
+    if (!mcp2518fd_is_ready(dev)) {
+        return false;
+    }
+    const int64_t before = esp_timer_get_time();
+    const esp_err_t err = mcp2518fd_read_timestamp(dev, tbc, generation);
+    const int64_t after = esp_timer_get_time();
+    *midpoint = before + (after - before) / 2;
+    return err == ESP_OK && *tbc != 0 && after - before <= SYNC_MAX_READ_US;
+}
+
+static void update(clock_mapping_t *map, uint64_t local, int64_t master,
+                   int64_t sampled_at, uint32_t timestamp_generation)
+{
+    if (!fresh(map, sampled_at) || local < map->local_ref ||
+        master < map->master_ref ||
+        map->timestamp_generation != timestamp_generation) {
+        invalidate(map);
+    }
+    if (map->valid) {
+        const int64_t delta_local = (int64_t)local - (int64_t)map->local_ref;
+        const int64_t delta_master = master - map->master_ref;
+        if (delta_local >= 100000 && delta_master > 0) {
+            const double ratio = (double)delta_master / (double)delta_local;
+            if (ratio > 0.98 && ratio < 1.02) {
+                map->master_per_local = map->master_per_local * 0.95 + ratio * 0.05;
+            }
+        }
+    }
+    map->local_ref = local;
+    map->master_ref = master;
+    map->sampled_at = sampled_at;
+    map->timestamp_generation = timestamp_generation;
+    map->samples++;
+    map->valid = true;
 }
 
 bool clock_sync_sample(void)
 {
-    if (!mcp2518fd_is_ready()) {
-        return false;
-    }
+    uint32_t master_generation;
+    uint32_t follower_generation;
+    taskENTER_CRITICAL(&s_lock);
+    master_generation = s_master.generation;
+    follower_generation = s_follower.generation;
+    taskEXIT_CRITICAL(&s_lock);
 
-    /* Read the TBC and bracket it with the ESP timer; the midpoint removes
-     * most of the SPI transaction latency from the offset estimate. */
-    const int64_t esp_before = esp_timer_get_time();
-    const uint64_t mcp = mcp2518fd_timestamp_us64();
-    const int64_t esp_after = esp_timer_get_time();
-    if (mcp == 0) {
+    uint64_t master_tbc = 0, follower_tbc = 0;
+    uint32_t master_epoch = 0, follower_epoch = 0;
+    int64_t master_mid = 0, follower_mid = 0;
+    if (!read_sample(0, &master_tbc, &master_mid, &master_epoch)) {
         return false;
     }
-    const int64_t esp = (esp_before + esp_after) / 2;
+    const bool follower_ok = read_sample(1, &follower_tbc, &follower_mid,
+                                         &follower_epoch);
 
     taskENTER_CRITICAL(&s_lock);
-    if (!s_valid) {
-        s_ref_mcp_us = mcp;
-        s_ref_esp_us = esp;
-        s_offset_us = (int64_t)mcp - esp;
-        s_samples = 1;
-        s_valid = true;
-        taskEXIT_CRITICAL(&s_lock);
-        ESP_LOGI(TAG, "initial offset=%lld us", (long long)s_offset_us);
-        return true;
-    }
-
-    const int64_t dmcp = (int64_t)(mcp - s_ref_mcp_us);
-    const int64_t desp = esp - s_ref_esp_us;
-    if (dmcp < 0 || desp <= 0) {
-        /* TBC wrap/reset or a non-monotonic ESP sample: rebase only. */
-        s_ref_mcp_us = mcp;
-        s_ref_esp_us = esp;
-        s_offset_us = (int64_t)mcp - esp;
+    if (master_generation != s_master.generation) {
         taskEXIT_CRITICAL(&s_lock);
         return false;
     }
+    const bool follower_unchanged = follower_generation == s_follower.generation;
+    if (!fresh(&s_master, master_mid) ||
+        (int64_t)master_tbc < s_master.master_ref ||
+        master_epoch != s_master.timestamp_generation) {
+        invalidate(&s_follower);
+    }
+    update(&s_master, (uint64_t)master_mid, (int64_t)master_tbc, master_mid,
+           master_epoch);
+    if (follower_ok && follower_unchanged) {
+        // Align the two SPI read midpoints before fitting CAN2 directly to CAN1.
+        const int64_t aligned_master = (int64_t)master_tbc +
+            (int64_t)((follower_mid - master_mid) * s_master.master_per_local);
+        update(&s_follower, follower_tbc, aligned_master, follower_mid,
+               follower_epoch);
+    }
+    taskEXIT_CRITICAL(&s_lock);
+    return true;
+}
 
-    if (desp >= 100000) {  /* at least 100 ms of separation */
-        const double ratio = (double)dmcp / (double)desp;
-        if (ratio > 0.98 && ratio < 1.02) {
-            /* EWMA keeps the estimate stable without hiding real drift. */
-            s_mcp_per_esp = s_mcp_per_esp * 0.95 + ratio * 0.05;
+bool clock_sync_channel_valid(unsigned index)
+{
+    const int64_t now = esp_timer_get_time();
+    taskENTER_CRITICAL(&s_lock);
+    const bool valid = index < MCP2518FD_COUNT && fresh(&s_master, now) &&
+                       (index == 0 || fresh(&s_follower, now));
+    taskEXIT_CRITICAL(&s_lock);
+    return valid;
+}
+
+uint64_t clock_sync_local_to_master(unsigned index, uint64_t local_us,
+                                    uint32_t timestamp_generation)
+{
+    const int64_t now = esp_timer_get_time();
+    taskENTER_CRITICAL(&s_lock);
+    int64_t out = 0;
+    if (local_us != 0 && fresh(&s_master, now)) {
+        if (index == 0 && timestamp_generation == s_master.timestamp_generation) {
+            out = (int64_t)local_us;
+        } else if (index == 1 && fresh(&s_follower, now) &&
+                   timestamp_generation == s_follower.timestamp_generation) {
+            out = mapped(&s_follower, local_us);
         }
     }
-    s_ref_mcp_us = mcp;
-    s_ref_esp_us = esp;
-    s_offset_us = (int64_t)mcp - esp;
-    s_samples++;
-    const uint32_t samples = s_samples;
-    const int64_t offset = s_offset_us;
-    const double scale = s_mcp_per_esp;
     taskEXIT_CRITICAL(&s_lock);
-    if ((samples % 20u) == 0u) {
-        ESP_LOGI(TAG,
-                 "samples=%lu mcp=%llu esp=%lld offset=%lld us "
-                 "drift=%d ppm clko=%lu Hz",
-                 (unsigned long)samples, (unsigned long long)mcp,
-                 (long long)esp, (long long)offset,
-                 (int)((scale - 1.0) * 1000000.0),
-                 (unsigned long)clock_ref_hz());
-    }
-    return true;
+    return out > 0 ? (uint64_t)out : 0;
 }
 
 int64_t clock_sync_esp_to_mcp(int64_t esp_us)
 {
+    const int64_t now = esp_timer_get_time();
     taskENTER_CRITICAL(&s_lock);
-    const int64_t out = (int64_t)s_ref_mcp_us +
-                        (int64_t)((esp_us - s_ref_esp_us) * s_mcp_per_esp);
+    const int64_t out = fresh(&s_master, now)
+                            ? mapped(&s_master, (uint64_t)esp_us) : 0;
     taskEXIT_CRITICAL(&s_lock);
-    return out;
+    return out > 0 ? out : 0;
 }
 
 int64_t clock_sync_mcp_to_esp(uint64_t mcp_us)
 {
+    const int64_t now = esp_timer_get_time();
     taskENTER_CRITICAL(&s_lock);
-    const double scale = s_mcp_per_esp > 0.0 ? s_mcp_per_esp : 1.0;
-    const int64_t out = s_ref_esp_us +
-                        (int64_t)(((int64_t)(mcp_us - s_ref_mcp_us)) / scale);
+    const int64_t out = fresh(&s_master, now)
+        ? (int64_t)s_master.local_ref +
+          (int64_t)(((int64_t)mcp_us - s_master.master_ref) /
+                    s_master.master_per_local) : 0;
     taskEXIT_CRITICAL(&s_lock);
-    return out;
+    return out > 0 ? out : 0;
 }
 
 void clock_sync_get_status(clock_sync_status_t *out)
@@ -121,10 +199,11 @@ void clock_sync_get_status(clock_sync_status_t *out)
     if (out == NULL) {
         return;
     }
+    const int64_t now = esp_timer_get_time();
     taskENTER_CRITICAL(&s_lock);
-    out->valid = s_valid;
-    out->samples = s_samples;
-    out->offset_us = s_offset_us;
-    out->drift_ppm = (int32_t)((s_mcp_per_esp - 1.0) * 1000000.0);
+    out->valid = fresh(&s_master, now);
+    out->samples = s_master.samples;
+    out->offset_us = s_master.master_ref - (int64_t)s_master.local_ref;
+    out->drift_ppm = (int32_t)((s_master.master_per_local - 1.0) * 1000000.0);
     taskEXIT_CRITICAL(&s_lock);
 }

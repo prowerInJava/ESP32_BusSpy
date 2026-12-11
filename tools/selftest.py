@@ -14,6 +14,7 @@ import json
 import os
 import struct
 import sys
+import threading
 import time
 
 from BusSpyTool.core import bstp
@@ -57,20 +58,20 @@ def test_channel_ids():
     check("legacy CAN-FD ID preserved", Chn.CANFD == 0)
     check("legacy TWAI ID preserved", Chn.TWAI == 1)
     check("legacy ETH ID preserved", Chn.ETH == 2)
-    check("reserved CAN-FD ID appended", Chn.CANFD_2 == 3)
+    check("second CAN-FD ID remains 3", Chn.CANFD_2 == 3)
     check("reserved classic CAN IDs appended",
           (Chn.CAN_CLASSIC_2, Chn.CAN_CLASSIC_3) == (4, 5))
     ids = (Chn.CANFD_1, Chn.CAN_CLASSIC_1, Chn.ETH,
            Chn.CANFD_2, Chn.CAN_CLASSIC_2, Chn.CAN_CLASSIC_3)
     check("all endpoint IDs are unique", len(set(ids)) == Chn.ENDPOINT_COUNT)
     check("all endpoints have names", set(CHANNEL_NAMES) == set(ids))
-    reserved_ids = (Chn.CAN_CLASSIC_1, Chn.ETH, Chn.CANFD_2,
+    reserved_ids = (Chn.CAN_CLASSIC_1, Chn.ETH,
                     Chn.CAN_CLASSIC_2, Chn.CAN_CLASSIC_3)
     check("all deferred endpoints are visibly reserved",
           all("预留" in CHANNEL_NAMES[channel_id]
               for channel_id in reserved_ids))
     from BusSpyTool.cli import CHN_ALIASES
-    check("CLI aliases target reserved endpoints",
+    check("CLI aliases retain physical endpoint IDs",
           CHN_ALIASES["canfd2"] == Chn.CANFD_2
           and CHN_ALIASES["can2"] == Chn.CAN_CLASSIC_2
           and CHN_ALIASES["can3"] == Chn.CAN_CLASSIC_3)
@@ -246,6 +247,9 @@ def test_mock_device():
     check("frames carry timestamps", all(f.ts_us >= 0 for f in received))
     check("emitted stat", len(stats) >= 1, f"{len(stats)}")
     check("stat has bus load", stats[0].bus_load_permille > 0 if stats else False)
+    check("mock traffic uses both MCP endpoints, never absent TWAI",
+          {frame.chn for frame in received} == {0, 3})
+    check("mock emits independently identified stats", {stat.channel for stat in stats} == {0, 3})
 
 
 def test_filter_and_ctrl():
@@ -305,7 +309,12 @@ def test_device_seq_and_ctrl():
           device.last_ctrl_ack == (bstp.Ctrl.BUS_OFF, 1))
     device._dispatch(Packet(MsgType.CTRL_ACK,
                             payload=bytes([bstp.Ctrl.RESET, 0])))
-    check("reset clears seq baseline", device._last_rx_seq is None)
+    check("unsolicited reset does not clear seq baseline", device._last_rx_seq == 2)
+    device.capabilities = device._legacy_capabilities()
+    seq, _pending = device._new_pending(MsgType.CTRL_ACK, 0, bstp.Ctrl.RESET)
+    device._dispatch(Packet(MsgType.CTRL_ACK, seq,
+                            payload=bytes([bstp.Ctrl.RESET, 0])))
+    check("correlated legacy reset clears seq baseline", device._last_rx_seq is None)
 
 
 def test_boundaries_and_channel_db():
@@ -695,7 +704,7 @@ def test_protocol_extensions():
     stat.rx_extended = 7
     stat.rx_pending = True
     stat_back = Stat.decode(stat.encode())
-    check("STAT ext size", len(stat.encode()) == 43 + 32,
+    check("STAT ext size", len(stat.encode()) == 43 + 32 + 2,
           len(stat.encode()))
     check("STAT peak load", stat_back.peak_load_permille == 250)
     check("STAT extended count", stat_back.rx_extended == 7)
@@ -746,14 +755,14 @@ def test_device_info():
                             bstp.EndpointMode.CLASSIC, 1000, 0, 0,
                             "CAN 2.0B 1")
     info = bstp.DeviceInfo(model="BusSpy CAN-FD",
-                           hw_version="BSP-HW-0.1.0",
+                           hw_version="BSP-HW-0.2.0",
                            hw_profile="ESP32-S3 + MCP2518FD",
                            serial="AABBCCDDEEFF",
                            firmware="0.3.1",
                            endpoints={0: ep0, 1: ep1})
     back = bstp.DeviceInfo.decode(info.encode())
     check("DEVICE_INFO model", back.model == info.model)
-    check("DEVICE_INFO hw version", back.hw_version == "BSP-HW-0.1.0")
+    check("DEVICE_INFO hw version", back.hw_version == "BSP-HW-0.2.0")
     check("DEVICE_INFO firmware", back.firmware == "0.3.1")
     check("DEVICE_INFO serial", back.serial == "AABBCCDDEEFF")
     check("DEVICE_INFO endpoint count", len(back.endpoints) == 2)
@@ -850,7 +859,7 @@ def test_project_errors():
         check("project v1 migrates", project.name == "旧工程" and
               project.hardware == {})
         project.path = os.path.join(tmp, "v2.bsp")
-        project.hardware = {"profile": "BSP-HW-0.1.0",
+        project.hardware = {"profile": "BSP-HW-0.2.0",
                             "endpoints": [0]}
         check("project v2 save", project.save())
         with open(project.path, encoding="utf-8") as handle:
@@ -858,7 +867,7 @@ def test_project_errors():
         check("project v2 version", saved["version"] == PROJECT_VERSION)
         reopened = Project.load(project.path)
         check("project hardware round-trip",
-              reopened.hardware.get("profile") == "BSP-HW-0.1.0" and
+              reopened.hardware.get("profile") == "BSP-HW-0.2.0" and
               reopened.hardware.get("endpoints") == [0])
 
         future = os.path.join(tmp, "future.bsp")
@@ -867,6 +876,480 @@ def test_project_errors():
                       handle)
         check("project higher version still opens",
               Project.load(future).name == "future")
+
+
+class _RecordingTransport:
+    """No I/O: tests can interleave replies independently of request order."""
+    description = "selftest"
+
+    def __init__(self):
+        self.packets = []
+        self.condition = threading.Condition()
+        self.on_send = None
+        self.send_ok = True
+
+    def send(self, packet):
+        with self.condition:
+            self.packets.append(packet)
+            self.condition.notify_all()
+        if self.on_send is not None:
+            self.on_send(packet)
+        return self.send_ok
+
+    def wait_packets(self, count):
+        with self.condition:
+            return self.condition.wait_for(lambda: len(self.packets) >= count, 1.0)
+
+    def close(self):
+        pass
+
+
+def _dual_device():
+    from BusSpyTool.core.device import Device, DeviceCapabilities
+    from BusSpyTool.core.mock import MockDevice
+    transport = _RecordingTransport()
+    device = Device(transport)
+    device.capabilities = DeviceCapabilities("device", True, MockDevice._make_device_info())
+    return device, transport
+
+
+def _ack_payload(channel=0, arb=500):
+    payload = bytearray(struct.pack(bstp.CFG_ACK_FMT, 0, 0, 0, 80, arb, 2000, -1))
+    payload[13] = channel
+    return bytes(payload)
+
+
+def test_dual_protocol():
+    print("dual MCP wire compatibility")
+    stat = Stat(channel=3, clock_valid=True, rx_frames=123, rx_fd=91)
+    payload = stat.encode()
+    check("dual STAT is exactly 77 bytes", len(payload) == 77)
+    check("STAT channel and clock appended without shifting legacy fields",
+          payload[75:] == b"\x03\x01" and Stat.decode(payload).rx_fd == 91)
+    check("dual STAT round-trip", Stat.decode(payload).channel == 3 and
+          Stat.decode(payload).clock_valid)
+    for length in (43, 75):
+        old = Stat.decode(payload[:length])
+        check(f"legacy {length}-byte STAT is channel 0 with unknown clock",
+              old.channel == 0 and not old.clock_valid and old.rx_frames == 123)
+    marker_only = Stat.decode(payload[:76])
+    check("76-byte STAT marker does not imply clock validity",
+          marker_only.channel == 3 and not marker_only.clock_valid)
+    check("empty STAT request remains endpoint 0", bstp.stat_packet().payload == b"")
+    check("second STAT request is one byte", bstp.stat_packet(3).payload == b"\x03")
+    info = bstp.CfgInfo(channel=3, arb_kbps=250, reserved=0x12345600)
+    encoded = info.encode()
+    check("CFG_INFO channel occupies reserved byte 28",
+          len(encoded) == 32 and encoded[28] == 3 and
+          encoded[29:] == bytes.fromhex("56 34 12"))
+    check("CFG_INFO channel round-trip", bstp.CfgInfo.decode(encoded).channel == 3)
+    check("CFG_ACK channel occupies reserved byte 13",
+          bstp.ConfigAck.decode(_ack_payload(3)).channel == 3)
+    check("legacy CFG replies default to endpoint 0",
+          bstp.ConfigAck.decode(_ack_payload()).channel == 0 and
+          bstp.CfgInfo.decode(bstp.CfgInfo().encode()).channel == 0)
+    for command in (bstp.Ctrl.BUS_ON, bstp.Ctrl.BUS_OFF, bstp.Ctrl.RESET):
+        check(f"CTRL {command} targets endpoint 3",
+              struct.unpack("<BBH", bstp.ctrl_packet(command, 7, channel=3).payload)
+              == (command, 3, 7))
+    for command in (bstp.Ctrl.WIFI_ON, bstp.Ctrl.WIFI_POWER, bstp.Ctrl.DOWNLOAD):
+        check(f"global CTRL {command} ignores channel",
+              bstp.ctrl_packet(command, channel=3).payload[1] == 0)
+    entry = bstp.E2EEntry(data_id=0x123)
+    check("E2E header selects table without changing records",
+          bstp.e2e_packet([entry], channel=3).payload == b"\x01\x03\x00\x00" + entry.encode())
+
+
+def test_dual_device_state():
+    print("dual endpoint stats / counters / filters / cycles")
+    device, transport = _dual_device()
+    seen = []
+    device.add_stat_listener(seen.append)
+    device.selected_channel = 3
+    for ch, uptime, rx, tx in ((0, 1_000_000, 10, 5), (3, 10_000_000, 100, 40),
+                               (0, 2_000_000, 30, 11), (3, 12_000_000, 300, 80)):
+        device._dispatch(Packet(MsgType.STAT, payload=Stat(
+            channel=ch, uptime_us=uptime, rx_frames=rx, tx_frames=tx).encode()))
+    check("stat compatibility view is always CAN-FD 1",
+          device.stat.channel == 0 and device.stat.rx_frames == 30)
+    check("interleaved rate baselines are independent",
+          device.rates_by_channel == {0: (20.0, 6.0), 3: (100.0, 20.0)} and
+          (device.rx_fps, device.tx_fps) == (20.0, 6.0))
+    check("each STAT invokes listeners exactly once",
+          [stat.channel for stat in seen] == [0, 3, 0, 3])
+    device._poll_stats()
+    check("poll includes both present CAN endpoints",
+          [packet.payload for packet in transport.packets] == [b"", b"\x03"])
+    device._tx_echo_capable = True
+    frames = [Frame(0x123, chn=0), Frame(0x123, chn=3), Frame(0x124, chn=3, tx=True)]
+    device._dispatch(Packet(MsgType.RX_FRAME, payload=b"".join(frame.encode() for frame in frames)))
+    check("host counters separate channels and TX echoes",
+          device.channel_counters[0].rx_frames == 1 and
+          device.channel_counters[3].rx_frames == 1 and
+          device.channel_counters[3].tx_frames == 1 and device.counters.rx_frames == 2)
+    entries = [bstp.FilterEntry(0x123, 0x7FF)]
+    device.set_filters(entries, bstp.FilterTarget.SOFTWARE, channel=0)
+    device.set_filters([bstp.FilterEntry(0x456, 0x7FF)], bstp.FilterTarget.SOFTWARE, channel=3)
+    check("software filters use frame endpoint",
+          device._passes_filter(Frame(0x123, chn=0)) and
+          not device._passes_filter(Frame(0x123, chn=3)))
+    device.clear_software_filters(channel=0)
+    check("software clear leaves other table intact",
+          device._passes_filter(Frame(0x999, chn=0)) and
+          not device._passes_filter(Frame(0x123, chn=3)))
+    device.set_filters([], bstp.FilterTarget.SOFTWARE, bstp.FilterAction.CLEAR, channel=3)
+    check("FILTER clear encodes target endpoint", transport.packets[-1].payload == b"\x02\x01\x00\x03")
+    device._wait_frames.clear()
+    device._wait_id = 0x123
+    device._wait_channel = 3
+    device._wait_event.clear()
+    device._buffer_wait_frame(Frame(0x123, chn=0))
+    check("wait ignores matching ID on wrong channel", not device._wait_event.is_set())
+    device._buffer_wait_frame(Frame(0x123, chn=3))
+    check("wait accepts matching ID on requested channel",
+          device._wait_event.is_set() and device._wait_frames[0].chn == 3)
+    slot0 = device.add_cyc(Frame(0x123, chn=0), 1000)
+    slot3 = device.add_cyc(Frame(0x123, chn=3), 2000)
+    sent = len(transport.packets)
+    check("cyclic replacement cannot move between controllers",
+          not device.update_cyc(slot0, Frame(0x123, chn=3)) and
+          not device.update_cyc(slot0, Frame(0x123, chn=1)) and
+          len(transport.packets) == sent and device._cyc_slots[slot0].frame.chn == 0)
+    check("same-channel cyclic update succeeds",
+          device.update_cyc(slot3, Frame(0x456, chn=3)))
+    device.clear_cyc(channel=0)
+    check("clear_cyc channel keeps other slots", list(device._cyc_slots) == [slot3])
+    check("clear_cyc defaults to all", device.clear_cyc() and not device.cyc_slots)
+    cycle0 = device.add_cyc(Frame(0x111, chn=0), 1000)
+    cycle3 = device.add_cyc(Frame(0x222, chn=3), 1000)
+    device._last_rx_seq = 50
+    device.reset(channel=3)
+    request = transport.packets[-1]
+    device._dispatch(Packet(MsgType.CTRL_ACK, (request.seq + 1) & 0xFFFF,
+                            payload=bytes((bstp.Ctrl.RESET, 0))))
+    check("wrong-sequence reset ACK leaves state untouched",
+          device.channel_counters[3].rx_frames == 1)
+    device._dispatch(Packet(MsgType.CTRL_ACK, request.seq,
+                            payload=bytes((bstp.Ctrl.BUS_OFF, 0))))
+    check("wrong-command CTRL_ACK leaves reset pending", request.seq in device._pending)
+    device._dispatch(Packet(MsgType.CTRL_ACK, request.seq,
+                            payload=bytes((bstp.Ctrl.RESET, 0))))
+    check("reset clears only requested endpoint",
+          device.channel_counters[3].rx_frames == 0 and
+          device.channel_counters[0].rx_frames == 1 and
+          device.stats_by_channel[3].rx_frames == 0 and device.stat.rx_frames == 30 and
+          device.rates_by_channel[3] == (0.0, 0.0) and device.rx_fps == 20.0)
+    check("reset removes only its cyclic slots",
+          cycle0 in device._cyc_slots and cycle3 not in device._cyc_slots)
+    check("dual reset keeps global packet sequence baseline", device._last_rx_seq == 50)
+
+
+def test_dual_gating():
+    print("absent / unknown / legacy endpoint gates")
+    from BusSpyTool.core.device import DeviceCapabilities
+    device, transport = _dual_device()
+    check("dual manifest has exactly endpoints 0 and 3",
+          device.capabilities.available_channels == [0, 3])
+    for source, channels in (("device", (1, 2, 4, 5, 99)), ("unknown", (0, 3))):
+        if source == "unknown":
+            device.capabilities = DeviceCapabilities()
+        for channel in channels:
+            before = len(transport.packets)
+            config = bstp.CanFdConfig(channel=channel)
+            blocked = (
+                not device.send_frame(Frame(1, chn=channel)) and
+                device.add_cyc(Frame(1, chn=channel), 1000) == -1 and
+                device.set_config(config, timeout=0) is None and
+                device.get_config(channel, timeout=0) is None and
+                device.calibrate_tdc(config, timeout=0) is None and
+                not device.set_filter(1, channel, bstp.FilterAction.ADD) and
+                not device.clear_filters(channel) and
+                not device.set_filters([], channel=channel) and
+                not device.clear_software_filters(channel) and
+                not device.upload_e2e([], channel=channel) and
+                not device.bus_on(channel) and not device.bus_off(channel) and
+                not device.reset(channel))
+            check(f"{source} endpoint {channel} cannot mutate or configure",
+                  blocked and len(transport.packets) == before)
+    check("unknown still permits channel-0 diagnostics only",
+          device.request_stat(0) and not device.request_stat(3))
+    check("global Wi-Fi controls do not require a CAN endpoint", device.set_wifi_enabled(False))
+    device.capabilities = device._legacy_capabilities()
+    check("legacy only transmits endpoint 0",
+          device.send_frame(Frame(1, chn=0)) and not device.send_frame(Frame(1, chn=3)))
+    before = len(transport.packets)
+    device._poll_stats()
+    check("legacy polls only original empty STAT",
+          len(transport.packets) == before + 1 and transport.packets[-1].payload == b"")
+
+
+def test_dual_reply_correlation():
+    print("interleaved configuration reply correlation")
+    device, transport = _dual_device()
+    infos, acks, results = [], [], {}
+    device.add_cfg_info_listener(infos.append)
+    device.add_config_listener(acks.append)
+    threads = [threading.Thread(target=lambda ch=channel: results.update(
+        {ch: device.get_config(ch, timeout=2.0)})) for channel in (0, 3)]
+    for thread in threads:
+        thread.start()
+    ready = transport.wait_packets(2)
+    check("both config reads can be in flight", ready)
+    if ready:
+        requests = {packet.payload[0]: packet for packet in transport.packets}
+        p0, p3 = requests[0], requests[3]
+        device._dispatch(Packet(MsgType.CFG_ACK, p0.seq, payload=_ack_payload()))
+        device._dispatch(Packet(MsgType.CFG_INFO, 0x8000, payload=bstp.CfgInfo().encode()))
+        check("wrong kind/sequence never signal config waiters",
+              not device._pending[p0.seq].event.is_set() and not infos and not acks)
+        # Channel marker deliberately zero: request correlation also supports
+        # older firmware that leaves the reserved byte unchanged.
+        reply3 = Packet(MsgType.CFG_INFO, p3.seq,
+                        payload=bstp.CfgInfo(arb_kbps=250).encode())
+        device._dispatch(reply3)
+        device._dispatch(reply3)
+        device._dispatch(Packet(MsgType.CFG_INFO, p0.seq,
+                                payload=bstp.CfgInfo(arb_kbps=500).encode()))
+    for thread in threads:
+        thread.join(timeout=3.0)
+    check("reversed config replies retain request channel",
+          results.get(0) is not None and results.get(3) is not None and
+          results[0].channel == 0 and results[0].arb_kbps == 500 and
+          results[3].channel == 3 and results[3].arb_kbps == 250)
+    check("config listeners fire once per request, not duplicate/stale replies",
+          [info.channel for info in infos] == [3, 0])
+    check("config compatibility view stays endpoint 0",
+          device.cfg_info is not None and device.cfg_info.channel == 0)
+    transport.packets.clear()
+    results.clear()
+    threads = [
+        threading.Thread(target=lambda: results.update(
+            {0: device.set_config(bstp.CanFdConfig(channel=0), timeout=2.0)})),
+        threading.Thread(target=lambda: results.update(
+            {3: device.calibrate_tdc(bstp.CanFdConfig(channel=3), timeout=2.0)})),
+    ]
+    for thread in threads:
+        thread.start()
+    ready = transport.wait_packets(2)
+    check("set and calibration can be pending independently", ready)
+    if ready:
+        requests = {packet.payload[0]: packet for packet in transport.packets}
+        for channel, arb in ((3, 250), (0, 500)):
+            reply = Packet(MsgType.CFG_ACK, requests[channel].seq,
+                           payload=_ack_payload(0, arb))
+            device._dispatch(reply)
+            device._dispatch(reply)
+    for thread in threads:
+        thread.join(timeout=3.0)
+    check("set/calibration replies do not cross channels",
+          results.get(0) is not None and results.get(3) is not None and
+          results[0].channel == 0 and results[3].channel == 3 and
+          results[3].arb_kbps == 250)
+    check("ACK listeners preserve exactly-once callback count",
+          [ack.channel for ack in acks] == [3, 0])
+    check("timed-out config request returns None", device.get_config(3, timeout=0) is None)
+    late = transport.packets[-1]
+    device._dispatch(Packet(MsgType.CFG_INFO, late.seq, payload=bstp.CfgInfo(channel=3).encode()))
+    check("late reply cannot overwrite channel cache or notify listeners",
+          len(infos) == 2 and device.configs_by_channel.get(3).arb_kbps == 250 and
+          not device._pending and not device._reserved_seqs)
+
+
+def test_reconnect_pending_isolation():
+    print("disconnect / reconnect pending reply isolation")
+    device, transport = _dual_device()
+    device.connected = True
+    infos, results = [], {}
+    device.add_cfg_info_listener(infos.append)
+    worker = threading.Thread(target=lambda: results.update(
+        {0: device.get_config(3, timeout=2.0)}))
+    worker.start()
+    ready = transport.wait_packets(1)
+    old_cfg_seq = transport.packets[-1].seq if ready else -1
+    device.disconnect()
+    worker.join(timeout=3.0)
+    check("disconnect wakes pending config waiter", results.get(0) is None)
+    check("disconnect retires old sequences until reply expiry",
+          old_cfg_seq in device._stale_seqs and
+          old_cfg_seq in device._reserved_seqs and not device._pending)
+
+    device._connection_generation += 1
+    transport.packets.clear()
+    worker = threading.Thread(target=lambda: results.update(
+        {1: device.get_config(3, timeout=2.0)}))
+    worker.start()
+    ready = transport.wait_packets(1)
+    new_cfg_seq = transport.packets[-1].seq if ready else -1
+    check("reconnect cannot reuse an outstanding old sequence",
+          ready and new_cfg_seq != old_cfg_seq)
+    device._dispatch(Packet(MsgType.CFG_INFO, old_cfg_seq,
+                            payload=bstp.CfgInfo(channel=3, arb_kbps=250).encode()))
+    pending = device._pending.get(new_cfg_seq)
+    check("late old config reply cannot complete new session",
+          pending is not None and not pending.event.is_set() and not infos)
+    device._dispatch(Packet(MsgType.CFG_INFO, new_cfg_seq,
+                            payload=bstp.CfgInfo(channel=3, arb_kbps=500).encode()))
+    worker.join(timeout=3.0)
+    check("new session accepts its own config reply",
+          results.get(1) is not None and results[1].arb_kbps == 500 and
+          [info.arb_kbps for info in infos] == [500])
+
+    tx_results = {}
+    before = len(transport.packets)
+    worker = threading.Thread(target=lambda: tx_results.update(
+        {0: device.send_frame(Frame(0x123, chn=3), sync=True, timeout=2.0)}))
+    worker.start()
+    ready = transport.wait_packets(before + 1)
+    old_tx_seq = transport.packets[-1].seq if ready else -1
+    device.disconnect()
+    worker.join(timeout=3.0)
+    check("disconnect wakes pending synchronous TX", tx_results.get(0) is False)
+
+    device._connection_generation += 1
+    transport.packets.clear()
+    worker = threading.Thread(target=lambda: tx_results.update(
+        {1: device.send_frame(Frame(0x123, chn=3), sync=True, timeout=2.0)}))
+    worker.start()
+    ready = transport.wait_packets(1)
+    new_tx_seq = transport.packets[-1].seq if ready else -1
+    check("reconnect reserves a different TX sequence",
+          ready and new_tx_seq != old_tx_seq)
+    ack = struct.pack("<BBHII", 1, 0, 0, 0xFFFFFFFF, 0)
+    device._dispatch(Packet(MsgType.TX_ACK, old_tx_seq, payload=ack))
+    pending = device._pending.get(new_tx_seq)
+    check("late old TX ACK cannot complete new session",
+          pending is not None and not pending.event.is_set())
+    device._dispatch(Packet(MsgType.TX_ACK, new_tx_seq, payload=ack))
+    worker.join(timeout=3.0)
+    check("new session accepts its own TX ACK", tx_results.get(1) is True)
+    device.connected = True
+    device.disconnect()
+
+
+def test_tx_sequence_reservations():
+    print("TX batch sequence reservations")
+    device, transport = _dual_device()
+    device._seq = 0xFFFE
+    held_seq, held = device._new_pending(MsgType.CFG_INFO, 3)
+    device._seq = 0xFFFE
+    interleaved = []
+
+    def reply(packet):
+        if not interleaved:
+            interleaved.append(device._new_pending(MsgType.CFG_ACK, 0)[0])
+        device._dispatch(Packet(MsgType.CFG_INFO, packet.seq, payload=bstp.CfgInfo().encode()))
+        device._dispatch(Packet(MsgType.TX_ACK, packet.seq,
+                                payload=struct.pack("<BBHII", len(packet.frames()), 0, 0, 0xFFFFFFFF, 0)))
+
+    transport.on_send = reply
+    frames = [Frame(0x123, bytes(8), chn=3) for _ in range(200)]
+    check("multi-packet synchronous TX succeeds", device.send_frames(frames, sync=True))
+    seqs = [packet.seq for packet in transport.packets]
+    check("batch sequences wrap, remain unique and skip existing reservations",
+          len(seqs) > 1 and len(seqs) == len(set(seqs)) and
+          seqs[0] == 0 and held_seq not in seqs and interleaved[0] not in seqs)
+    check("TX replies cannot satisfy config requests", not held.event.is_set())
+    check("synchronous legacy TX accounting is per channel",
+          device.counters.tx_frames == 200 and device.channel_counters[3].tx_frames == 200)
+    device._release_seq(held_seq)
+    device._release_seq(interleaved[0])
+    check("completed batch reservations released", not device._reserved_seqs)
+    transport.on_send = None
+    check("timed-out TX releases reservations",
+          not device.send_frame(Frame(1), sync=True, timeout=0) and not device._reserved_seqs)
+    transport.send_ok = False
+    check("failed send releases reservations",
+          not device.send_frame(Frame(1), sync=True) and not device._reserved_seqs)
+
+
+def test_dual_mock_and_cli():
+    print("dual mock isolation / CLI channel arguments")
+    from BusSpyTool.core.mock import MockDevice
+    from BusSpyTool.cli import build_parser
+    mock = MockDevice(frame_rate=0)
+    infos, acks, received = [], [], []
+    mock.add_cfg_info_listener(infos.append)
+    mock.add_config_listener(acks.append)
+    mock.add_listener(received.extend)
+    mock.set_config(bstp.CanFdConfig(channel=3, arb_kbps=250, data_kbps=1000))
+    check("mock configuration readbacks are independent",
+          mock.get_config(0).arb_kbps == 500 and mock.get_config(3).arb_kbps == 250)
+    mock.calibrate_tdc(bstp.CanFdConfig(channel=3, arb_kbps=250))
+    check("mock configuration listeners carry channel exactly once",
+          [ack.channel for ack in acks] == [3, 3] and [info.channel for info in infos] == [0, 3])
+    frames = [Frame(0x123, chn=0), Frame(0x123, chn=3), Frame(0x123, chn=1)]
+    mock._deliver_frames(frames)
+    check("mock rejects data from absent classic endpoint", [frame.chn for frame in received] == [0, 3])
+    mock.bus_off(3)
+    received.clear()
+    mock._deliver_frames(frames)
+    check("bus-off affects only selected mock endpoint", [frame.chn for frame in received] == [0])
+    check("bus state never changes static presence", mock.capabilities.available_channels == [0, 3])
+    mock.bus_on(3)
+    mock.reset(3)
+    check("mock reset preserves other endpoint counters",
+          mock.channel_counters[0].rx_frames == 2 and mock.channel_counters[3].rx_frames == 0)
+    reset_slot0 = mock.add_cyc(Frame(0x111, chn=0), 1000)
+    reset_slot3 = mock.add_cyc(Frame(0x222, chn=3), 1000)
+    mock.pause_cyc(reset_slot3)
+    mock.reset(3)
+    check("mock reset clears only its active and paused cyclic slots",
+          reset_slot0 in mock._cyc_slots and reset_slot3 not in mock._cyc_slots and
+          reset_slot3 not in mock._paused and mock._fw_stats[3].cyc_slots_active == 0)
+    mock.clear_cyc()
+    mock.set_filters([bstp.FilterEntry(0x456, 0x7FF)], channel=3)
+    received.clear()
+    mock._deliver_frames(frames)
+    check("mock hardware filter table is per endpoint", [frame.chn for frame in received] == [0])
+    mock.clear_filters(0)
+    check("clearing other hardware table does not change endpoint 3",
+          mock.get_config(3).filter_count == 1)
+    mock.set_filter(0x456, 3, bstp.FilterAction.DELETE)
+    check("single-ID delete selects the requested mock table",
+          mock.get_config(3).filter_count == 0)
+    mock.clear_filters(3)
+    mock.set_filters([bstp.FilterEntry(0x456, 0x7FF)], bstp.FilterTarget.SOFTWARE, channel=0)
+    received.clear()
+    mock._deliver_frames(frames)
+    check("mock software filtering is per endpoint", [frame.chn for frame in received] == [3])
+    mock.upload_e2e([bstp.E2EEntry(data_id=1)], channel=0)
+    mock.upload_e2e([bstp.E2EEntry(data_id=2)], channel=3)
+    mock.upload_e2e([], channel=0)
+    check("mock E2E tables are isolated", mock._e2e_tables[0] == [] and
+          mock._e2e_tables[3] == [bstp.E2EEntry(data_id=2).encode()])
+    slot0 = mock.add_cyc(Frame(1, chn=0), 1000)
+    slot3 = mock.add_cyc(Frame(1, chn=3), 1000)
+    mock.pause_cyc(slot3)
+    mock.clear_cyc(channel=0)
+    check("mock cycles and pause state are isolated",
+          slot0 not in mock._cyc_slots and slot3 in mock._cyc_slots and slot3 in mock._paused)
+    check("mock cyclic update cannot reroute channel", not mock.update_cyc(slot3, Frame(1, chn=0)))
+    mock.request_stat(0)
+    mock.request_stat(3)
+    check("mock stats retain both channel identities and clock health",
+          mock.stat.channel == 0 and mock.stats_by_channel[3].channel == 3 and
+          mock.stats_by_channel[3].clock_valid)
+    mock._fw_stats[3].clock_valid = False
+    mock._fw_stats[3].err_state = bstp.ErrState.DEVICE_MISSING
+    mock.request_stat(3)
+    check("missing controller health does not erase physical SKU",
+          mock.capabilities.is_present(3) and not mock.stats_by_channel[3].clock_valid)
+    legacy = MockDevice(capability_mode="legacy")
+    check("legacy mock still exposes only endpoint 0",
+          legacy.capabilities.available_channels == [0] and not legacy.send_frame(Frame(1, chn=3)))
+    unknown = MockDevice(capability_mode="unknown")
+    check("unknown mock exposes no public manifest and keeps mutation gates closed",
+          unknown.device_info is None and unknown.capabilities.source == "unknown" and
+          unknown.capabilities.available_channels == [] and
+          not unknown.send_frame(Frame(1, chn=0)) and not unknown.get_config(0))
+    parser = build_parser()
+    for command in ("stat", "monitor", "wait"):
+        check(f"CLI {command} --channel", parser.parse_args([command, "--channel", "3"]).channel == 3)
+    check("CLI bus command targets endpoint", parser.parse_args(["bus", "off", "--channel", "3"]).channel == 3)
+    check("CLI default channels preserve compatibility",
+          parser.parse_args(["stat"]).channel == 0 and
+          parser.parse_args(["wait"]).channel is None and
+          parser.parse_args(["monitor"]).channel is None)
 
 
 def main():
@@ -879,8 +1362,11 @@ def main():
                  test_trace_and_database_ownership, test_arxml_network,
                  test_native_dbc, test_native_arxml,
                  test_e2e, test_e2e_standard, test_protocol_extensions,
-                 test_device_info, test_project_errors,
-                 test_project, test_mock_device):
+                 test_device_info, test_dual_protocol, test_dual_device_state,
+                 test_dual_gating, test_dual_reply_correlation,
+                 test_reconnect_pending_isolation,
+                 test_tx_sequence_reservations, test_dual_mock_and_cli,
+                 test_project_errors, test_project, test_mock_device):
         test()
     print("=" * 56)
     if _failures:

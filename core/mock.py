@@ -1,389 +1,339 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""
-@File         :mock.py
-@Description  :模拟设备 —— 没有 ESP32 硬件时让界面完整跑起来
-
-用途有三个，都不是玩具：
-  1. W5500 到货前、固件写好前就能把 UI 调完
-  2. 演示与截图
-  3. 回归测试 UI 的热路径（高帧率下 Trace 不卡、不漏）
-
-对外接口与 core.device.Device 完全一致（鸭子类型），UI 不需要知道
-自己连的是真设备还是模拟器。
-"""
+"""Dual MCP mock using the same endpoint routing and reply path as Device."""
 import math
 import random
+import struct
 import threading
 import time
-from typing import Callable, Dict, List, Optional
+from dataclasses import replace
+from typing import Dict, List, Optional
 
 from BusSpyTool.core import bstp
-from BusSpyTool.core.bstp import Chn, Ctrl, Frame, Stat
-from BusSpyTool.core.device import Counters, DeviceCapabilities
+from BusSpyTool.core.bstp import Chn, Ctrl, Frame, MsgType, Packet, Stat
+from BusSpyTool.core.device import Counters, Device, DeviceCapabilities
 from BusSpyTool.utils.logger import logger
 
-# (can_id, 字节数, 周期 ms, 是否 FD)
 _DEFAULT_TRAFFIC = (
-    (0x123, 8, 10, False),
-    (0x1A0, 8, 20, False),
-    (0x245, 64, 10, True),
-    (0x2B1, 32, 50, True),
-    (0x300, 8, 100, False),
-    (0x18FEF100, 8, 1000, False),
+    (0x123, 8, False),
+    (0x1A0, 8, False),
+    (0x245, 64, True),
+    (0x2B1, 32, True),
+    (0x300, 8, False),
+    (0x18FEF100, 8, False),
 )
 
 
-class MockDevice:
-    """假装是一台 ESP32-BusSpyTool。
+class MockDevice(Device):
+    """Static dual CAN-FD SKU (0/3); ``legacy`` exposes endpoint 0 only.
 
-    时间戳用自己的单调时钟模拟固件侧硬件 TBC，所以 Trace 上的时序
-    看起来与真设备一致（真设备的 ts_us 来自 MCP2518FD 的 TBC）。
+    Configuration, filters, E2E tables, bus state and statistics are independent
+    of the selected UI channel. Physical presence is not controller health.
     """
 
     def __init__(self, host: str = "mock", port: int = 0, frame_rate: int = 400,
                  capability_mode: str = "device"):
+        super().__init__(None)
         self.host = host
         self.port = port
         self.frame_rate = frame_rate
         self.capability_mode = capability_mode
-        self.connected = False
-        self.counters = Counters()
-        self.stat = Stat(link_up=False, wifi_up=False)
-        self.firmware_version = "0.3.2-mock"
-        self.device_info = self._make_device_info()
+        self.firmware_version = "0.4.0-mock"
+        manifest = self._make_device_info(capability_mode != "legacy")
+        self.device_info = manifest if capability_mode != "unknown" else None
         if capability_mode == "legacy":
-            self.capabilities = DeviceCapabilities(
-                source="legacy", confirmed=False, info=self.device_info)
+            self.capabilities = self._legacy_capabilities()
+        elif capability_mode == "unknown":
+            self.capabilities = DeviceCapabilities()
         else:
-            self.capabilities = DeviceCapabilities(
-                source="device", confirmed=True, info=self.device_info)
-
-        self._stop = threading.Event()
+            self.capabilities = DeviceCapabilities("device", True, self.device_info)
+        self._tx_echo_capable = True
+        self._rx_seq_capable = True
+        self._mock_seq = 0
+        self._mock_lock = threading.RLock()
         self._thread: Optional[threading.Thread] = None
-        self._listeners: List[Callable[[List[Frame]], None]] = []
-        self._stat_listeners: List[Callable[[Stat], None]] = []
-        self._cyc_slots: Dict[int, bstp.CycSlot] = {}
-        self._next_slot = 0
         self._t0 = time.monotonic()
+        channels = [ep.endpoint_id for ep in manifest.present_endpoints]
+        self._configs = {ch: bstp.CanFdConfig(channel=ch) for ch in channels}
+        self._bus_enabled = {ch: True for ch in channels}
+        self._fw_stats = {ch: Stat(channel=ch, clock_valid=True) for ch in channels}
+        for ch in channels:
+            self.stats_by_channel.setdefault(ch, Stat(channel=ch))
+            self.channel_counters.setdefault(ch, Counters())
+            self.rates_by_channel.setdefault(ch, (0.0, 0.0))
+        self._hw_filters: Dict[int, List[bstp.FilterEntry]] = {}
+        self._e2e_tables: Dict[int, List[bytes]] = {}
+        self._paused = set()
         self._extra: List[Frame] = []
-        self._extra_lock = threading.Lock()
-        # (can_id, 字节数, 是否FD, 是否扩展帧)
-        self._traffic = [(i, n, fd, i > 0x7FF)
-                         for i, n, _c, fd in _DEFAULT_TRAFFIC]
+        self._traffic = [(i, n, fd, i > 0x7FF) for i, n, fd in _DEFAULT_TRAFFIC]
+
+    @property
+    def description(self) -> str:
+        return "Mock dual CAN-FD" if self.capability_mode != "legacy" else "Mock CAN-FD"
 
     @staticmethod
-    def _make_device_info() -> bstp.DeviceInfo:
+    def _make_device_info(dual: bool = True) -> bstp.DeviceInfo:
         modes = (bstp.EndpointMode.CLASSIC | bstp.EndpointMode.FD |
                  bstp.EndpointMode.ISO | bstp.EndpointMode.NON_ISO |
                  bstp.EndpointMode.BRS | bstp.EndpointMode.LISTEN_ONLY |
                  bstp.EndpointMode.LOOPBACK)
-        features = 0x3F
-        endpoints = {
-            Chn.CANFD_1: bstp.EndpointInfo(
-                Chn.CANFD_1, bstp.EndpointBus.CAN, True, modes,
-                1000, 8000, features, "CAN-FD 1"),
-            Chn.CAN_CLASSIC_1: bstp.EndpointInfo(
-                Chn.CAN_CLASSIC_1, bstp.EndpointBus.CAN, False,
-                bstp.EndpointMode.CLASSIC, 1000, 0, 0, "CAN 2.0B 1"),
-            Chn.ETH: bstp.EndpointInfo(
-                Chn.ETH, bstp.EndpointBus.ETHERNET, False, 0, 0, 0, 0,
-                "Ethernet"),
-            Chn.CANFD_2: bstp.EndpointInfo(
-                Chn.CANFD_2, bstp.EndpointBus.CAN, False, modes,
-                1000, 8000, 0, "CAN-FD 2"),
-            Chn.CAN_CLASSIC_2: bstp.EndpointInfo(
-                Chn.CAN_CLASSIC_2, bstp.EndpointBus.CAN, False,
-                bstp.EndpointMode.CLASSIC, 1000, 0, 0, "CAN 2.0B 2"),
-            Chn.CAN_CLASSIC_3: bstp.EndpointInfo(
-                Chn.CAN_CLASSIC_3, bstp.EndpointBus.CAN, False,
-                bstp.EndpointMode.CLASSIC, 1000, 0, 0, "CAN 2.0B 3"),
-        }
+        endpoints = {}
+        for channel in range(Chn.ENDPOINT_COUNT):
+            present = channel == Chn.CANFD_1 or (dual and channel == Chn.CANFD_2)
+            is_fd = channel in (Chn.CANFD_1, Chn.CANFD_2)
+            is_eth = channel == Chn.ETH
+            endpoints[channel] = bstp.EndpointInfo(
+                channel, bstp.EndpointBus.ETHERNET if is_eth else bstp.EndpointBus.CAN,
+                present, modes if is_fd else (0 if is_eth else bstp.EndpointMode.CLASSIC),
+                0 if is_eth else 1000, 8000 if is_fd else 0,
+                0x3F if present else 0, bstp.CHANNEL_NAMES[channel])
         return bstp.DeviceInfo(
-            model="BusSpy Mock", hw_version="BSP-HW-0.1.0",
-            hw_profile="mock single CAN-FD", serial="MOCK00000001",
-            firmware="0.3.2-mock", endpoints=endpoints)
-
-    def get_device_info(self, timeout: float = 1.0):
-        return self.device_info
-
-    def add_cfg_info_listener(self, callback):
-        pass
-
-    def add_device_info_listener(self, callback):
-        pass
+            model="BusSpy Mock", hw_version="BSP-HW-0.2.0",
+            hw_profile="mock dual MCP CAN-FD" if dual else "mock single CAN-FD",
+            serial="MOCK00000001", firmware="0.4.0-mock", endpoints=endpoints)
 
     def load_traffic(self, messages, limit: int = 40):
-        """按真实数据库的报文定义产流量。
-
-        不这么做的话 mock 的 ID 匹配不上任何数据库，Trace 的报文名、
-        信号解码、波形图全都验证不到 —— 只能看到一堆 hex。
-        """
         traffic = []
         for info in messages[:limit]:
             size = max(1, min(64, info.length))
-            traffic.append((info.frame_id, size,
-                            bool(info.is_fd or size > 8),
+            traffic.append((info.frame_id, size, bool(info.is_fd or size > 8),
                             bool(info.is_extended)))
         if traffic:
             self._traffic = traffic
-            logger.info("模拟流量已按数据库重建：%d 条报文", len(traffic))
-
-    # ---------- 生命周期 ----------
 
     def connect(self) -> bool:
         if self.connected:
             return True
         self._stop.clear()
+        self._connection_generation += 1
+        self._invalidate_pending()
         self._t0 = time.monotonic()
+        self._rate_baselines.clear()
         self.connected = True
-        self.stat = Stat(link_up=True, wifi_up=False)
+        for channel, stat in self._fw_stats.items():
+            stat.link_up = self._bus_enabled[channel]
+        self._emit_stat()
         self._thread = threading.Thread(target=self._loop, name="mock-dev", daemon=True)
         self._thread.start()
         logger.info("模拟设备已启动（%d 帧/秒）", self.frame_rate)
         return True
 
     def disconnect(self):
-        if not self.connected:
-            return
         self._stop.set()
         self.connected = False
+        self._invalidate_pending()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=1.0)
-        logger.info("模拟设备已停止")
 
-    # ---------- 订阅 ----------
+    def _reset_channel_state(self, channel: int):
+        removed = {slot_id for slot_id, slot in self._cyc_slots.items()
+                   if slot.frame.chn == channel}
+        super()._reset_channel_state(channel)
+        self._paused.difference_update(removed)
 
-    def add_listener(self, callback):
-        self._listeners.append(callback)
+    def _reply(self, request: Packet, kind: int, payload: bytes):
+        self._dispatch(Packet(kind, request.seq, payload=payload))
 
-    def add_stat_listener(self, callback):
-        self._stat_listeners.append(callback)
-
-    def add_config_listener(self, callback):
-        pass
-
-    def set_canfd_config(self, config, timeout: float = 2.0):
-        return bstp.ConfigAck(status=0, tdc_mode=config.tdc_mode,
-                              tdc_offset=config.tdc_offset,
-                              sample_point=config.sample_point,
-                              arb_kbps=config.arb_kbps,
-                              data_kbps=config.data_kbps,
-                              recommended=-1)
-
-    def calibrate_tdc(self, config=None, timeout: float = 60.0):
-        config = config or bstp.CanFdConfig()
-        return bstp.ConfigAck(status=0, tdc_mode=bstp.TdcMode.MANUAL,
-                              tdc_offset=0, sample_point=config.sample_point,
-                              arb_kbps=config.arb_kbps,
-                              data_kbps=config.data_kbps, recommended=0)
-
-    # ---------- 发送 ----------
-
-    def send_frames(self, frames: List[Frame], sync: bool = False,
-                    timeout: float = 1.0) -> bool:
-        """模拟发送：回显为 Tx 方向的帧，这样 Trace 里能看到自己发的东西。"""
-        now = self._now_us()
-        with self._extra_lock:
-            for frame in frames:
-                echo = Frame(
-                    can_id=frame.can_id, data=frame.data, chn=frame.chn,
-                    ts_us=now, fd=frame.fd, brs=frame.brs, tx=True,
-                    ide=frame.ide, rtr=frame.rtr)
-                self._extra.append(echo)
-        self.counters.tx_frames += len(frames)
-        return True
-
-    def send_frame(self, frame: Frame, sync: bool = False,
-                   timeout: float = 1.0) -> bool:
-        return self.send_frames([frame], sync=sync, timeout=timeout)
-
-    def wait_for_frame(self, can_id: Optional[int] = None,
-                       extended: Optional[bool] = None,
-                       timeout: float = 2.0) -> Optional[Frame]:
-        time.sleep(min(max(timeout, 0.0), 0.05))
-        return Frame(can_id=0x123 if can_id is None else can_id,
-                     data=bytes(8), ts_us=self._now_us(),
-                     ide=bool(extended), tx=False)
-
-    # ---------- 周期发送 ----------
-
-    def add_cyc(self, frame: Frame, period_us: int, precise: bool = False,
-                e2e_cfg_idx: int = 0xFFFF,
-                no_compensation: bool = False) -> int:
-        slot_id = self._next_slot
-        self._next_slot += 1
-        mode_flags = (bstp.CYC_FLAG_NO_COMPENSATION
-                      if no_compensation else 0)
-        self._cyc_slots[slot_id] = bstp.CycSlot(
-            slot_id, frame, period_us, e2e_cfg_idx, precise, mode_flags)
-        return slot_id
-
-    def pause_cyc(self, slot_id: int) -> bool:
-        return slot_id in self._cyc_slots
-
-    def resume_cyc(self, slot_id: int) -> bool:
-        return slot_id in self._cyc_slots
-
-    def get_config(self, channel: int = 0, timeout: float = 1.5):
+    def _config_info(self, channel: int) -> bstp.CfgInfo:
+        config = self._configs[channel]
         return bstp.CfgInfo(
-            capabilities=0x3FFF, ctrl_type=bstp.CtrlType.ISO_FD,
-            ctrl_mode=bstp.CtrlMode.NORMAL, sample_point=80,
-            arb_kbps=500, data_kbps=2000, arb_nbcfg=0x003E0F03,
-            data_nbcfg=0x000E0303, opt_flags=0x03)
+            capabilities=0x3FFF, ctrl_type=config.ctrl_type,
+            ctrl_mode=config.ctrl_mode, timing_mode=config.timing_mode,
+            sample_point=config.sample_point, tdc_mode=config.tdc_mode,
+            tdc_offset=config.tdc_offset,
+            filter_count=len(self._hw_filters.get(channel, [])),
+            opt_flags=config.opt_flags, arb_kbps=config.arb_kbps,
+            data_kbps=config.data_kbps, arb_nbcfg=config.arb_nbcfg,
+            data_nbcfg=config.data_nbcfg, channel=channel)
 
-    def set_filters(self, entries, target=bstp.FilterTarget.HARDWARE,
-                    action=bstp.FilterAction.ADD) -> bool:
-        return True
-
-    def upload_e2e(self, entries) -> bool:
-        return True
-
-    def update_cyc(self, slot_id: int, frame: Optional[Frame] = None,
-                   period_us: Optional[int] = None) -> bool:
-        slot = self._cyc_slots.get(slot_id)
-        if slot is None:
-            return False
-        if frame is not None:
-            slot.frame = frame
-        if period_us is not None:
-            slot.period_us = period_us
-        return True
-
-    def remove_cyc(self, slot_id: int) -> bool:
-        return self._cyc_slots.pop(slot_id, None) is not None
-
-    def clear_cyc(self):
-        self._cyc_slots.clear()
-
-    @property
-    def cyc_slots(self) -> List[bstp.CycSlot]:
-        return list(self._cyc_slots.values())
-
-    # ---------- 过滤 / 控制 ----------
-
-    def set_filter(self, can_id: int, chn: int, action: int) -> bool:
-        return True
-
-    def clear_filters(self, chn: int = Chn.CANFD) -> bool:
-        return True
-
-    def control(self, command: int, arg: int = 0) -> bool:
-        if command == Ctrl.WIFI_OFF:
-            self.stat.wifi_up = False
-        elif command == Ctrl.WIFI_ON:
-            self.stat.wifi_up = True
-        elif command == Ctrl.WIFI_POWER:
-            self.stat.wifi_power_dbm = max(2, min(20, int(arg)))
-        elif command == Ctrl.DOWNLOAD:
-            pass
-        return True
-
-    def set_wifi_enabled(self, enabled: bool) -> bool:
-        return self.control(Ctrl.WIFI_ON if enabled else Ctrl.WIFI_OFF)
-
-    def set_wifi_power(self, dbm: int) -> bool:
-        return self.control(Ctrl.WIFI_POWER, int(dbm))
-
-    def bus_on(self):
-        return True
-
-    def bus_off(self):
-        return True
-
-    def reset(self):
-        self.counters = Counters()
-        return True
-
-    # ---------- 内部 ----------
+    def _send(self, packet: Packet) -> bool:
+        # Synchronous local responses deliberately exercise sequence correlation.
+        with self._mock_lock:
+            kind, payload = packet.msg_type, packet.payload
+            if kind == MsgType.GET_DEVICE_INFO:
+                if self.capability_mode != "unknown":
+                    self._reply(packet, MsgType.DEVICE_INFO, self.device_info.encode())
+            elif kind == MsgType.STAT:
+                channel = payload[0] if payload else Chn.CANFD_1
+                if channel not in self._fw_stats:
+                    return False
+                self._emit_stat(channel, packet.seq)
+            elif kind == MsgType.CFG_GET:
+                channel = payload[0] if payload else Chn.CANFD_1
+                if not self._endpoint_allowed(channel):
+                    return False
+                self._reply(packet, MsgType.CFG_INFO, self._config_info(channel).encode())
+            elif kind in (MsgType.CFG_SET, MsgType.CFG_CALIBRATE):
+                values = struct.unpack_from(bstp.CFG_FMT, payload)
+                channel = values[0]
+                if not self._endpoint_allowed(channel):
+                    return False
+                config = bstp.CanFdConfig(*values)
+                (config.ctrl_type, config.ctrl_mode, config.timing_mode,
+                 config.opt_flags, config.arb_nbcfg, config.data_nbcfg,
+                 _reserved) = struct.unpack_from(bstp.CFG_EXT_FMT, payload, 16)
+                recommended = -1
+                if kind == MsgType.CFG_CALIBRATE:
+                    config.tdc_mode = bstp.TdcMode.MANUAL
+                    config.tdc_offset = recommended = 0
+                self._configs[channel] = config
+                ack = bytearray(struct.pack(
+                    bstp.CFG_ACK_FMT, 0, config.tdc_mode, config.tdc_offset,
+                    config.sample_point, config.arb_kbps, config.data_kbps, recommended))
+                ack[13] = channel
+                ack.extend(struct.pack(
+                    bstp.CFG_ACK_EXT_FMT, config.ctrl_type, config.ctrl_mode,
+                    len(self._hw_filters.get(channel, [])), config.opt_flags,
+                    config.arb_nbcfg, config.data_nbcfg))
+                self._reply(packet, MsgType.CFG_ACK, bytes(ack))
+            elif kind == MsgType.TX_FRAME:
+                frames = packet.frames()
+                accepted = [frame for frame in frames
+                            if self._endpoint_allowed(frame.chn) and
+                            self._bus_enabled[frame.chn]]
+                self._extra.extend(replace(frame, tx=True, ts_us=self._now_us())
+                                   for frame in accepted)
+                if packet.flags & bstp.HDR_FLAG_ACK_REQ:
+                    failed = len(frames) - len(accepted)
+                    first_error = next((i for i, frame in enumerate(frames)
+                                        if not self._bus_enabled.get(frame.chn, False)),
+                                       0xFFFFFFFF)
+                    self._reply(packet, MsgType.TX_ACK, struct.pack(
+                        "<BBHII", len(accepted), failed, 0, first_error, int(failed > 0)))
+            elif kind == MsgType.FILTER_SET:
+                action, target, count, channel = struct.unpack_from("<BBBB", payload)
+                if not self._endpoint_allowed(channel):
+                    return False
+                if target == bstp.FilterTarget.HARDWARE:
+                    entries = []
+                    for index in range(count):
+                        can_id, mask, flags = struct.unpack_from("<IIB3x", payload, 4 + index * 12)
+                        entries.append(bstp.FilterEntry(can_id, mask, bool(flags & 1),
+                                                        bool(flags & 2), bool(flags & 4)))
+                    table = self._hw_filters.setdefault(channel, [])
+                    if action == bstp.FilterAction.CLEAR:
+                        table.clear()
+                    elif action == bstp.FilterAction.DELETE:
+                        ids = {entry.can_id for entry in entries}
+                        table[:] = [entry for entry in table if entry.can_id not in ids]
+                    else:
+                        table.extend(entries)
+            elif kind == MsgType.E2E_SET:
+                count, channel = payload[:2]
+                if not self._endpoint_allowed(channel):
+                    return False
+                self._e2e_tables[channel] = [payload[4 + i * 16:20 + i * 16]
+                                             for i in range(count)]
+            elif kind == MsgType.CYC_SET:
+                offset = 0
+                while offset < len(payload):
+                    period, slot_id, _e2e, _precise, _flags, op = struct.unpack_from(
+                        bstp.CYC_FMT, payload, offset)
+                    frame, offset = Frame.decode(memoryview(payload), offset + bstp.CYC_HDR_SIZE)
+                    if not self._endpoint_allowed(frame.chn):
+                        return False
+                    if op == bstp.CycOp.PAUSE:
+                        self._paused.add(slot_id)
+                    elif op in (bstp.CycOp.RESUME, bstp.CycOp.DELETE) or not period:
+                        self._paused.discard(slot_id)
+            elif kind == MsgType.CTRL:
+                command, channel, arg = struct.unpack_from("<BBH", payload)
+                scoped = command in (Ctrl.BUS_ON, Ctrl.BUS_OFF, Ctrl.RESET)
+                if scoped and not self._endpoint_allowed(channel):
+                    return False
+                if command in (Ctrl.BUS_ON, Ctrl.BUS_OFF):
+                    self._bus_enabled[channel] = command == Ctrl.BUS_ON
+                    self._fw_stats[channel].link_up = command == Ctrl.BUS_ON
+                elif command == Ctrl.RESET:
+                    old = self._fw_stats[channel]
+                    self._fw_stats[channel] = Stat(
+                        channel=channel, clock_valid=old.clock_valid,
+                        link_up=old.link_up, wifi_up=old.wifi_up,
+                        wifi_power_dbm=old.wifi_power_dbm)
+                    self._extra[:] = [frame for frame in self._extra if frame.chn != channel]
+                elif command in (Ctrl.WIFI_ON, Ctrl.WIFI_OFF, Ctrl.WIFI_POWER):
+                    for stat in self._fw_stats.values():
+                        if command == Ctrl.WIFI_POWER:
+                            stat.wifi_power_dbm = max(2, min(20, arg))
+                        else:
+                            stat.wifi_up = command == Ctrl.WIFI_ON
+                self._reply(packet, MsgType.CTRL_ACK, bytes((command, 0)))
+                self._emit_stat(channel if scoped else None)
+            return True
 
     def _now_us(self) -> int:
         return int((time.monotonic() - self._t0) * 1_000_000)
 
-    def _loop(self):
-        """按 frame_rate 产出批量帧，并 1 Hz 推状态。
+    def _deliver_frames(self, frames: List[Frame]):
+        delivered = []
+        for frame in frames:
+            if not self._endpoint_allowed(frame.chn) or not self._bus_enabled[frame.chn]:
+                continue
+            stat = self._fw_stats[frame.chn]
+            if frame.tx:
+                stat.tx_frames += 1
+                stat.tx_echo += 1
+            else:
+                stat.rx_frames += 1
+                stat.rx_standard += int(not frame.ide)
+                stat.rx_extended += int(frame.ide)
+                stat.rx_remote += int(frame.rtr)
+                stat.rx_fd += int(frame.fd)
+                stat.rx_classic += int(not frame.fd)
+                if not self._matches_filters(frame, self._hw_filters.get(frame.chn, [])):
+                    continue
+            delivered.append(frame)
+        for packet in bstp.pack_frames(delivered, MsgType.RX_FRAME):
+            self._mock_seq = (self._mock_seq + 1) & 0xFFFF
+            packet.seq = self._mock_seq
+            self.counters.rx_packets += 1
+            self._dispatch(packet)
 
-        刻意做成**批量**投递（与真设备的 BSTP 批量包一致），这样 UI 的
-        热路径就是按批处理的，不会在真设备上才发现逐帧刷新卡顿。
-        """
-        tick = 0.05                       # 50ms 一批，20 批/秒
-        per_batch = max(1, int(self.frame_rate * tick))
+    def _loop(self):
+        tick = 0.05
+        per_batch = max(0, int(self.frame_rate * tick))
         phase: Dict[int, float] = {}
         next_stat = time.monotonic() + 1.0
-
         while not self._stop.is_set():
-            batch: List[Frame] = []
-            now_us = self._now_us()
-            elapsed_s = now_us / 1e6
-
-            for index in range(per_batch):
-                can_id, size, is_fd, is_ext = self._traffic[index % len(self._traffic)]
-                # 让信号值随时间平滑变化，波形图上才看得出曲线而不是噪声
-                wave = int((math.sin(elapsed_s * 0.8 + can_id * 0.01) * 0.5 + 0.5) * 255)
-                data = bytearray(random.getrandbits(8) for _ in range(size))
-                data[0] = wave
-                if size > 1:
-                    data[1] = (wave * 2) % 256
-                batch.append(Frame(
-                    can_id=can_id, data=bytes(data),
-                    chn=Chn.CANFD if is_fd else Chn.TWAI,
-                    ts_us=now_us + index * 120,
-                    fd=is_fd, brs=is_fd,
-                    ide=is_ext,
-                ))
-
-            # 周期槽也产帧，让 Trace 上能看到周期报文
-            for slot in list(self._cyc_slots.values()):
-                if not slot.period_us:
-                    continue
-                period_s = slot.period_us / 1e6
-                last = phase.get(slot.slot_id, 0.0)
-                elapsed = (time.monotonic() - self._t0)
-                if elapsed - last >= period_s:
-                    phase[slot.slot_id] = elapsed
-                    frame = slot.frame
+            with self._mock_lock:
+                now_us = self._now_us()
+                elapsed_s = now_us / 1e6
+                channels = [ch for ch in self.capabilities.available_channels
+                            if self.capabilities.is_can(ch)]
+                batch = []
+                for index in range(per_batch if channels else 0):
+                    can_id, size, is_fd, is_ext = self._traffic[index % len(self._traffic)]
+                    wave = int((math.sin(elapsed_s * 0.8 + can_id * 0.01) * 0.5 + 0.5) * 255)
+                    data = bytearray(random.getrandbits(8) for _ in range(size))
+                    data[0] = wave
                     batch.append(Frame(
-                        can_id=frame.can_id, data=frame.data, chn=frame.chn,
-                        ts_us=now_us, fd=frame.fd, brs=frame.brs, tx=True,
-                        ide=frame.ide))
-
-            with self._extra_lock:
-                if self._extra:
-                    batch.extend(self._extra)
-                    self._extra.clear()
-
-            if batch:
-                self.counters.rx_frames += sum(1 for f in batch if not f.tx)
-                self.counters.rx_packets += 1
-                for callback in self._listeners:
-                    try:
-                        callback(batch)
-                    except Exception as error:
-                        logger.debug("模拟帧回调异常: %s", error)
-
-            if time.monotonic() >= next_stat:
-                next_stat += 1.0
-                self._emit_stat()
-
+                        can_id=can_id, data=bytes(data), chn=channels[index % len(channels)],
+                        ts_us=now_us + index * 120, fd=is_fd, brs=is_fd, ide=is_ext))
+                for slot in list(self._cyc_slots.values()):
+                    if (not slot.period_us or slot.slot_id in self._paused or
+                            not self._bus_enabled.get(slot.frame.chn, False)):
+                        continue
+                    if elapsed_s - phase.get(slot.slot_id, 0.0) >= slot.period_us / 1e6:
+                        phase[slot.slot_id] = elapsed_s
+                        batch.append(replace(slot.frame, ts_us=now_us, tx=True))
+                batch.extend(self._extra)
+                self._extra.clear()
+                self._deliver_frames(batch)
+                if time.monotonic() >= next_stat:
+                    next_stat += 1.0
+                    self._emit_stat()
             self._stop.wait(tick)
 
-    def _emit_stat(self):
-        self.stat = Stat(
-            uptime_us=self._now_us(),
-            rx_frames=self.counters.rx_frames,
-            tx_frames=self.counters.tx_frames,
-            rx_drop=0, tx_fail=0,
-            cyc_slots_active=sum(1 for s in self._cyc_slots.values() if s.period_us),
-            cyc_miss=0,
-            jitter_p99_us=random.randint(20, 80),
-            bus_load_permille=random.randint(250, 480),
-            err_state=bstp.ErrState.ACTIVE,
-            tec=0, rec=0, link_up=True,
-            wifi_up=self.stat.wifi_up,
-            wifi_power_dbm=self.stat.wifi_power_dbm,
-        )
-        for callback in self._stat_listeners:
-            try:
-                callback(self.stat)
-            except Exception as error:
-                logger.debug("模拟状态回调异常: %s", error)
+    def _emit_stat(self, channel: Optional[int] = None, seq: int = 0):
+        channels = [channel] if channel is not None else [
+            ch for ch in self.capabilities.available_channels if self.capabilities.is_can(ch)]
+        for ch in channels:
+            stat = self._fw_stats[ch]
+            stat.uptime_us = self._now_us()
+            stat.cyc_slots_active = sum(1 for slot in self._cyc_slots.values()
+                                        if slot.frame.chn == ch and slot.period_us
+                                        and slot.slot_id not in self._paused)
+            stat.jitter_p99_us = random.randint(20, 80)
+            stat.bus_load_permille = random.randint(250, 480) if self._bus_enabled[ch] else 0
+            stat.peak_load_permille = max(stat.peak_load_permille, stat.bus_load_permille)
+            self._dispatch(Packet(MsgType.STAT, seq, payload=stat.encode()))

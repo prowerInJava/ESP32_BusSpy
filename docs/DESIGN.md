@@ -7,7 +7,7 @@
 >
 > 另一种树莓派 + SocketCAN 方案尚未实现；本文描述 MCU 固件路线，两者无代码共用。
 
-## 当前状态（当前固件 0.3.2）
+## 当前状态（固件 0.4.0 / 上位机 1.1.0.0）
 
 | 部分 | 状态 |
 |---|---|
@@ -17,10 +17,10 @@
 | DBC / ARXML | ✅ 运行时加载、信号编解码、ARXML 节点方向和 E2E 元数据 |
 | 上位机 GUI / CLI | ✅ 已实现；测试报告记录过 Windows/Linux GUI 与真实单路硬件验证 |
 | 工程文件 | ✅ `.bsp` 保存/加载已实现；详见 5.4 |
-| **ESP32 产品固件** | ✅ `firmware/VERSION` 为 0.3.2；单路 MCP2518FD、BSTP、配置、周期调度、E2E 与 `DEVICE_INFO` 端点清单已实现 |
-| **多物理 CAN 控制器** | ❌ 尚未实现；通道 ID 已预留，不能据此宣称多路并发可用 |
+| **ESP32 产品固件** | ✅ `firmware/VERSION` 为 0.4.0；双路 MCP2518FD、BSTP、独立配置/过滤/统计/复位、周期调度、E2E 与 `DEVICE_INFO` 端点清单已实现 |
+| **多物理 CAN 控制器** | ✅ 双路 CAN-FD 已实现端点 0/3；双路内部 Loopback 通过，外部链路与并发长时验收仍待完成 |
 | W5500 裸 UDP / SOME-IP | ❌ 固件侧尚未实现；上位机页面/协议规划不代表设备端可用 |
-| **正式验收目标** | ✅ 0.3.2 候选版；按 `TEST_PLAN_0.3.1.md` 执行并记录证据。0.3.0 历史结果不作为 0.3.1 验收证据 |
+| **正式验收目标** | 🧪 0.4.0 软件回归与双路内部 Loopback 已执行；外部总线、长时精度和并发负载尚未验收完成 |
 
 > **CAN-FD 能力对齐基线（同星 TOSUN）**：见 [`TOSUN_PARITY.md`](TOSUN_PARITY.md)。
 > 该文列出设备层/控制器层/工具层全部 CAN-FD 能力、IniMap 反编译证据
@@ -32,8 +32,8 @@
 > 详见 [`LINUX_WORKSTATION.md`](LINUX_WORKSTATION.md)。
 
 固件版本由 `firmware/VERSION` 管理，并由设备在 `HELLO_ACK` 与 `DEVICE_INFO` 上报；上位机版本独立管理，
-两者不绑定。当前源码版本仍为 0.3.0；按本轮决策，待新设计功能完成后将以 0.3.1 发布并正式测试。
-历史报告中的 0.3.0 结果不替代 0.3.1 验收，也不能把固件版本号本身当成测试通过证明。
+当前源码版本为固件 `0.4.0`、上位机 `1.1.0.0`。历史报告中的旧版本结果不替代
+0.4.0 的双路验收，也不能把版本号本身当成测试通过证明。
 
 ## 命名规范
 
@@ -337,7 +337,7 @@ PC → 设备                          设备 → PC
 0x03 CFG_GET        配置读回        0x84 CFG_INFO    类型/模式/时序/过滤/能力
 0x04 GET_DEVICE_INFO 设备清单        0x85 DEVICE_INFO  型号/硬件 profile/端点/能力
 0x10 TX_FRAME       发帧(可批量)    0x90 RX_FRAME    收帧(批量)
-0x11 CYC_SET        周期表增删改    0x91 STAT        状态心跳 1Hz
+0x11 CYC_SET        周期表增删改    0x91 STAT        按通道请求的状态回复
 0x12 FILTER_SET     过滤表          0x92 TX_ACK      同步发送结果
 0x13 CTRL           控制命令
 0x14 CFG_CALIBRATE  TDC 扫参
@@ -347,7 +347,7 @@ PC → 设备                          设备 → PC
 包头 `flags` bit0 = `ACK_REQ`：置位后固件对该 `TX_FRAME` 批次回
 `TX_ACK`（成功/失败帧数、首个失败索引、整体状态）。
 
-`FILTER_SET` 负载：`<action, target, count, reserved>` + `count` 条
+`FILTER_SET` 负载：`<action, target, count, channel>` + `count` 条
 `<can_id, mask, flags>`（flags: bit0 扩展帧、bit1 RTR、bit2 FD）。
 `target=0` 写 MCP2518FD 硬件 filter，`target=1` 由上位机在分发前过滤。
 
@@ -361,6 +361,15 @@ PC → 设备                          设备 → PC
 
 `CTRL` 子命令：`START` / `STOP` / `RESET` / `BUS_ON` / `BUS_OFF` / `WIFI_ON` / `WIFI_OFF` /
 `CYC_START` / `CYC_STOP` / `E2E_FAULT`。
+
+双 MCP 适配保留端点号 `0=CAN-FD1`、`3=CAN-FD2`，其余预留端点仍不可用。
+`CTRL` 的 `<command, channel, arg:uint16>` 中，BUS_ON/BUS_OFF/RESET 只作用于
+指定通道；Wi-Fi 与下载模式仍为设备级操作。`E2E_SET` 四字节前缀的 byte1
+为通道号，E2E 配置和计数按通道独立。周期槽以 `(channel, slot_id)` 定位。
+`CFG_INFO` 的 byte28、`CFG_ACK` 的 byte13 从保留字节改为通道号；上位机同时
+通过请求序号关联配置响应，避免迟到的另一通道响应覆盖当前配置。
+`CFG_GET` 必须带端点字节，`CFG_CALIBRATE` 必须带完整配置；通道控制的 `CTRL`
+至少包含 `command, channel, arg:uint16` 四字节，不再把截断请求默认到 CAN-FD1。
 
 #### 帧记录（TX / RX 共用，变长）
 
@@ -422,7 +431,7 @@ ESP32-S3 处理 4000 pps 会直接吃掉一个核，而 67 pps 几乎无感。
 1 ms 聚合窗口对最小 10 ms 周期的用例判定无影响（误差 < 10%），
 但把包率压到了可接受范围。若后续有严格时延场景，窗口可配到 0（退化为一帧一包）。
 
-#### 状态心跳（`STAT`，1 Hz）
+#### 状态查询（`STAT`，上位机周期轮询）
 
 ```c
 typedef struct __attribute__((packed)) {
@@ -439,6 +448,14 @@ typedef struct __attribute__((packed)) {
 
 > 这把旧版实现「不回总线负载、无状态查询」的两个缺陷一次补上。
 > `cyc_miss` 与 `jitter_p99_us` 是第 7 节 P2 验收判据的数据来源 —— 设备自己报告时序质量。
+
+双 MCP 适配中，STAT 请求为空时仍查询 CAN-FD1，也可用一个字节指定端点 0/3。
+回复由请求触发，不向旧上位机交替推送两路统计。
+回复保留原有 75 字节（43 字节基础统计与 32 字节扩展），追加 byte75=`channel`、
+byte76=`clock_valid`，共 77 字节；旧的 43/75 字节回复归入通道 0。
+收发计数、负载、TEC/REC、错误与周期统计均属于指定通道；运行时间、Wi-Fi 状态
+仍为整机信息。上位机分别缓存、轮询已装配 CAN 端点，不能用最后收到的一路统计
+覆盖另一路。`clock_valid=false` 时帧时间戳可能为 0，不应作为跨通道时序依据。
 
 ---
 
@@ -518,7 +535,7 @@ CAN-FD 1 保留当前联调 GPIO：SPI2 使用 GPIO 12/11/13，CS GPIO 10，INT 
 [ESP32-S3、MCP2518FD 与 OLED 硬件针脚说明](./HARDWARE_PINOUT.md)和
 [OLED 接线说明](./OLED接线说明.md)。新款资料标注 SSD1315，控制器兼容性与当前 I2C 地址仍需上电测试/扫描后确定固件配置。
 
-**产品边界：3 路经典 CAN + 2 路 CAN-FD + W5500。** 按实施阶段先交付 CAN-FD 1；上位机和固件已固定六个 BSTP endpoint ID，并提供 CAN 控制器与 Ethernet 分离的接口骨架。产品引脚按完整系统分配，CAN-FD 1 保留当前接线；最终 PCB 仍需核对板级版本、器件电气要求和总线并发性能。
+**产品边界：3 路经典 CAN + 2 路 CAN-FD + W5500。** 当前已交付双路 CAN-FD（端点 0/3），其余端点保留固定 ID 和接口骨架；最终 PCB 仍需核对板级版本、器件电气要求和总线并发性能。
 
 #### 设备硬件身份、版本与端点能力发现
 
@@ -535,9 +552,9 @@ BSP-HW-MAJOR.MINOR.PATCH
 - **PATCH**：不改变外部接口和端点能力的制造修正或等效器件替代。
 - BOM 修订号、生产批次号与 PCB 丝印分别管理；等效替料只更新 BOM，不因批次变化误增硬件版本。供应商开发板丝印（例如 `V1.4`）不是 BusSpy 产品硬件版本。
 
-当前 ESP32-S3 开发板加单路 MCP2518FD 模块属于开发原型，标识为 **`BSP-HW-0.1.0`**，由 0.3.1 固件的 `DEVICE_INFO` 上报；仅描述当前原型配置，不代表已冻结的产品 PCB。首版产品 PCB 从 **`BSP-HW-1.0.0`** 开始；产品定版前须冻结原理图、PCB、BOM、端点清单和针脚映射。
+当前 ESP32-S3 开发板加双路 MCP2518FD 模块属于开发原型，标识为 **`BSP-HW-0.2.0`**，由 0.4.0 固件的 `DEVICE_INFO` 上报；仅描述当前原型配置，不代表已冻结的产品 PCB。首版产品 PCB 从 **`BSP-HW-1.0.0`** 开始；产品定版前须冻结原理图、PCB、BOM、端点清单和针脚映射。
 
-BSTP endpoint ID 是稳定的物理端点标识。当前规划的 0–5 见 [`HARDWARE_PINOUT.md`](HARDWARE_PINOUT.md)；ID 被保留不表示端口已装配或驱动已实现，已发布 ID 不因 PCB 修订重新编号。设备能力发现需在后续协议版本增加可选、带版本/长度的 `GET_DEVICE_INFO` / `DEVICE_INFO` 消息（或等价 TLV），至少报告：
+BSTP endpoint ID 是稳定的物理端点标识。当前规划的 0–5 见 [`HARDWARE_PINOUT.md`](HARDWARE_PINOUT.md)；ID 被保留不表示端口已装配或驱动已实现，已发布 ID 不因 PCB 修订重新编号。`GET_DEVICE_INFO` / `DEVICE_INFO` 已实现，至少报告：
 
 | 字段 | 含义 |
 |---|---|

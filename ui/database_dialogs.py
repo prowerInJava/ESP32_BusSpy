@@ -33,7 +33,7 @@ def _center_on_parent(window, parent) -> None:
 class _LoadProgressDialog(tb.Toplevel):
     """Indeterminate progress while cantools/ARXML parsing runs off the UI thread."""
 
-    def __init__(self, parent, path: str):
+    def __init__(self, parent, path: str, chn: int = 0):
         super().__init__(parent)
         self.title("加载数据库")
         self.resizable(False, False)
@@ -43,6 +43,7 @@ class _LoadProgressDialog(tb.Toplevel):
         self._done = False
         self.result: Optional[CanDatabase] = None
         self._path = path
+        self._chn = chn
 
         body = tb.Frame(self, padding=18)
         body.pack(fill=BOTH, expand=True)
@@ -62,7 +63,7 @@ class _LoadProgressDialog(tb.Toplevel):
         self._queue.put(("progress", text))
 
     def _work(self):
-        db = CanDatabase(self._path)
+        db = CanDatabase(self._path, chn=self._chn)
         try:
             db.load(progress=self._report)
         except Exception as error:  # load() normally records its own error
@@ -182,7 +183,7 @@ def load_database_with_progress(parent, path: str, chn: int = 0,
                                 nodes: Optional[Iterable[str]] = None,
                                 ask_selection: bool = True) -> Optional[CanDatabase]:
     """Load a database with a modal progress bar; optionally choose channel/nodes."""
-    dialog = _LoadProgressDialog(parent, path)
+    dialog = _LoadProgressDialog(parent, path, chn=chn)
     parent.wait_window(dialog)
     db = dialog.result
     if db is None or db.load_error:

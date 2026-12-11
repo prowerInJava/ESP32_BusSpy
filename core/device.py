@@ -9,10 +9,10 @@
 不碰界面、不 import ui —— 无 X 的机器上也要能用。
 
 通道模型（见 bstp.Chn）：
-    0  CAN-FD 1       当前阶段通道（MCP2518FD）
+    0  CAN-FD 1       MCP2518FD（legacy 与 dual SKU）
     1  CAN 2.0B 1     预留，计划由 ESP32-S3 TWAI 实现
     2  ETH             以太网侧信号，经 W5500 与被测 ECU 直接收发
-    3  CAN-FD 2       预留
+    3  CAN-FD 2       第二路 MCP2518FD（dual SKU）
     4  CAN 2.0B 2     预留
     5  CAN 2.0B 3     预留
 
@@ -21,7 +21,7 @@
 """
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Callable, Dict, List, Optional, Tuple
 
 from BusSpyTool.core import bstp
@@ -64,6 +64,8 @@ class DeviceCapabilities:
     def available_channels(self) -> List[int]:
         if self.source == "legacy":
             return [Chn.CANFD_1]
+        if self.source != "device":
+            return []
         return [endpoint.endpoint_id for endpoint in self.present_endpoints]
 
     def is_present(self, chn: int) -> bool:
@@ -77,6 +79,8 @@ class DeviceCapabilities:
     def is_can(self, chn: int) -> bool:
         if self.source == "legacy":
             return chn == Chn.CANFD_1
+        if self.source != "device":
+            return False
         endpoint = self.info.endpoint(chn) if self.info else None
         return bool(endpoint and endpoint.present and
                     endpoint.bus_type == bstp.EndpointBus.CAN)
@@ -108,6 +112,17 @@ class DeviceCapabilities:
         return "未知 profile（仅诊断）"
 
 
+@dataclass
+class _PendingReply:
+    kind: int
+    channel: Optional[int] = None
+    command: Optional[int] = None
+    expires: Optional[float] = None
+    generation: int = 0
+    event: threading.Event = field(default_factory=threading.Event)
+    response: object = None
+
+
 class Device:
     """一台 ESP32-BusSpyTool 的会话。
 
@@ -122,39 +137,40 @@ class Device:
         self._stat_thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
         self._seq = 0
-        self._seq_lock = threading.Lock()
+        self._seq_lock = threading.RLock()
+        self._reserved_seqs = set()
+        self._pending: Dict[int, _PendingReply] = {}
+        self._stale_seqs: Dict[int, float] = {}
+        self._connection_generation = 0
         self._send_lock = threading.Lock()
         self._last_rx_seq: Optional[int] = None
 
         self.connected = False
         self.counters = Counters()
+        self.selected_channel = Chn.CANFD_1
         self.stat: Stat = Stat()
+        self.stats_by_channel: Dict[int, Stat] = {Chn.CANFD_1: self.stat}
+        self.channel_counters: Dict[int, Counters] = {Chn.CANFD_1: Counters()}
+        self.rates_by_channel: Dict[int, Tuple[float, float]] = {}
+        self._rate_baselines: Dict[int, Stat] = {}
         self._listeners: List[Callable[[List[Frame]], None]] = []
         self._stat_listeners: List[Callable[[Stat], None]] = []
         self._config_listeners: List[Callable[[bstp.ConfigAck], None]] = []
-        self._config_event = threading.Event()
-        self._config_ack: Optional[bstp.ConfigAck] = None
-        self._cfg_info_event = threading.Event()
         self._cfg_info_listeners: List[Callable[[bstp.CfgInfo], None]] = []
         self.cfg_info: Optional[bstp.CfgInfo] = None
+        self.configs_by_channel: Dict[int, bstp.CfgInfo] = {}
+        self.config_acks_by_channel: Dict[int, bstp.ConfigAck] = {}
         self._device_info_listeners: List[Callable[[bstp.DeviceInfo], None]] = []
-        self._tx_ack_event = threading.Event()
-        self._tx_ack_lock = threading.Lock()
-        self._tx_acks: Dict[int, bstp.TxAck] = {}
-        self._sw_filters: List[bstp.FilterEntry] = []
+        self._sw_filters: Dict[int, List[bstp.FilterEntry]] = {}
         self.filtered_frames = 0
         self._wait_lock = threading.Lock()
         self._wait_event = threading.Event()
         self._wait_frames: List[Frame] = []
         self._wait_id: Optional[int] = None
+        self._wait_channel: Optional[int] = None
         self._wait_ext: Optional[bool] = None
         self.rx_fps = 0.0
         self.tx_fps = 0.0
-        self._last_stat_uptime: Optional[int] = None
-        self._last_stat_rx = 0
-        self._last_stat_tx = 0
-        self._hello_event = threading.Event()
-        self._device_info_event = threading.Event()
         self._device_info_capable = False
         self.device_info: Optional[bstp.DeviceInfo] = None
         self.capabilities = DeviceCapabilities()
@@ -188,6 +204,8 @@ class Device:
             return False
 
         self._stop.clear()
+        self._connection_generation += 1
+        self._invalidate_pending()
         self._last_rx_seq = None
         self._rx_seq_capable = False
         self._tx_echo_capable = False
@@ -195,7 +213,12 @@ class Device:
         self.device_info = None
         self.capabilities = DeviceCapabilities()
         self.last_ctrl_ack = None
-        self._hello_event.clear()
+        self._rate_baselines.clear()
+        self.rates_by_channel.clear()
+        self.stats_by_channel.clear()
+        self.stat = Stat()
+        self.stats_by_channel[Chn.CANFD_1] = self.stat
+        self.rx_fps = self.tx_fps = 0.0
         self.connected = True
 
         self._rx_thread = threading.Thread(target=self._rx_loop, name="bstp-rx", daemon=True)
@@ -203,8 +226,7 @@ class Device:
         self._stat_thread = threading.Thread(target=self._stat_loop, name="bstp-stat", daemon=True)
         self._stat_thread.start()
 
-        self._send(Packet(MsgType.HELLO, self._take_seq()))
-        if not self._hello_event.wait(1.5):
+        if self._request(MsgType.HELLO, b"", MsgType.HELLO_ACK, 1.5) is None:
             version = getattr(self.transport, "version_error", None)
             if version is not None:
                 logger.error("协议主版本不兼容：设备 BSTP v%s，本程序 v%s（%s）",
@@ -253,6 +275,11 @@ class Device:
         self.device_info = info
         self.capabilities = DeviceCapabilities(source="device", confirmed=True,
                                                info=info)
+        for channel in self.capabilities.available_channels:
+            if self.capabilities.is_can(channel):
+                self.channel_counters.setdefault(channel, Counters())
+                self.stats_by_channel.setdefault(channel, Stat(channel=channel))
+                self.rates_by_channel.setdefault(channel, (0.0, 0.0))
         logger.info("设备能力：%s / %s / %d 个 present 端点",
                     info.model or "?", info.hw_version or "?",
                     len(info.present_endpoints))
@@ -266,6 +293,7 @@ class Device:
             if thread and thread.is_alive():
                 thread.join(timeout=1.5)
         self.transport.close()
+        self._invalidate_pending()
         logger.info("已断开 %s", self.transport.description)
 
     # ---------- 订阅 ----------
@@ -294,65 +322,123 @@ class Device:
         if not self._endpoint_allowed(config.channel):
             logger.warning("endpoint %d 未装配，拒绝配置", config.channel)
             return None
-        self._config_event.clear()
-        self._config_ack = None
-        self._send(Packet(MsgType.CFG_SET, self._take_seq(),
-                          payload=config.encode()))
-        if self._config_event.wait(timeout):
-            return self._config_ack
-        return None
+        return self._request(MsgType.CFG_SET, config.encode(),
+                             MsgType.CFG_ACK, timeout, config.channel)
+
+    def set_config(self, config: bstp.CanFdConfig,
+                   timeout: float = 2.0) -> Optional[bstp.ConfigAck]:
+        return self.set_canfd_config(config, timeout)
 
     def calibrate_tdc(self, config: Optional[bstp.CanFdConfig] = None,
                       timeout: float = 60.0) -> Optional[bstp.ConfigAck]:
         """让固件扫 TDC 偏移并返回建议值。"""
         config = config or bstp.CanFdConfig()
-        self._config_event.clear()
-        self._config_ack = None
-        self._send(Packet(MsgType.CFG_CALIBRATE, self._take_seq(),
-                          payload=config.encode()))
-        if self._config_event.wait(timeout):
-            return self._config_ack
-        return None
+        if not self._endpoint_allowed(config.channel):
+            return None
+        return self._request(MsgType.CFG_CALIBRATE, config.encode(),
+                             MsgType.CFG_ACK, timeout, config.channel)
 
     def get_device_info(self,
                         timeout: float = 1.0) -> Optional[bstp.DeviceInfo]:
         """GET_DEVICE_INFO：读取型号/硬件 profile/序列号/端点清单。"""
-        self.device_info = None
-        self._device_info_event.clear()
-        self._send(bstp.device_info_packet(self._take_seq()))
-        if self._device_info_event.wait(timeout):
-            return self.device_info
-        return None
+        return self._request(MsgType.GET_DEVICE_INFO, b"",
+                             MsgType.DEVICE_INFO, timeout)
 
     def get_config(self, channel: int = 0,
                    timeout: float = 1.5) -> Optional[bstp.CfgInfo]:
         """CFG_GET：读回控制器类型/模式/位时序/过滤器数量。"""
-        self.cfg_info = None
-        self._cfg_info_event.clear()
-        self._send(bstp.cfg_get_packet(channel, self._take_seq()))
-        if self._cfg_info_event.wait(timeout):
-            return self.cfg_info
-        return None
+        if not self._endpoint_allowed(channel):
+            return None
+        return self._request(MsgType.CFG_GET, bstp.cfg_get_packet(channel).payload,
+                             MsgType.CFG_INFO, timeout, channel)
 
     # ---------- 发送 ----------
 
     def _take_seq(self) -> int:
         with self._seq_lock:
-            self._seq = (self._seq + 1) & 0xFFFF
-            return self._seq
+            now = time.monotonic()
+            for seq, stale_until in list(self._stale_seqs.items()):
+                if stale_until <= now:
+                    self._stale_seqs.pop(seq, None)
+                    self._reserved_seqs.discard(seq)
+            for seq, pending in list(self._pending.items()):
+                if pending.expires is not None and pending.expires <= now:
+                    self._release_seq(seq, pending)
+            for _ in range(0x10000):
+                self._seq = (self._seq + 1) & 0xFFFF
+                if self._seq not in self._reserved_seqs:
+                    return self._seq
+            raise RuntimeError("all BSTP request sequences are reserved")
+
+    def _new_pending(self, kind: int, channel: Optional[int] = None,
+                     command: Optional[int] = None,
+                     expires: Optional[float] = None):
+        with self._seq_lock:
+            seq = self._take_seq()
+            pending = _PendingReply(kind, channel, command, expires,
+                                    self._connection_generation)
+            self._reserved_seqs.add(seq)
+            self._pending[seq] = pending
+            return seq, pending
+
+    def _release_seq(self, seq: int, pending: Optional[_PendingReply] = None):
+        with self._seq_lock:
+            if pending is not None and self._pending.get(seq) is not pending:
+                return
+            self._pending.pop(seq, None)
+            if seq not in self._stale_seqs:
+                self._reserved_seqs.discard(seq)
+
+    def _invalidate_pending(self):
+        with self._seq_lock:
+            now = time.monotonic()
+            for seq, pending in self._pending.items():
+                pending.event.set()
+                self._stale_seqs[seq] = pending.expires or now + 60.0
+            self._pending.clear()
+
+    def _accept_reply(self, packet: Packet, response) -> Optional[_PendingReply]:
+        with self._seq_lock:
+            now = time.monotonic()
+            stale_until = self._stale_seqs.get(packet.seq)
+            if stale_until is not None:
+                if stale_until > now:
+                    return None
+                self._stale_seqs.pop(packet.seq, None)
+                self._reserved_seqs.discard(packet.seq)
+            pending = self._pending.get(packet.seq)
+            if (pending is None or pending.kind != packet.msg_type or
+                    pending.generation != self._connection_generation or
+                    pending.response is not None or
+                    (pending.expires is not None and pending.expires <= now)):
+                return None
+            if pending.command is not None and response[0] != pending.command:
+                return None
+            # Reserved bytes are zero on legacy firmware. The request, not
+            # the last selected UI channel or a reserved byte, owns the reply.
+            if pending.channel is not None and hasattr(response, "channel"):
+                response.channel = pending.channel
+            pending.response = response
+            pending.event.set()
+            return pending
+
+    def _request(self, kind: int, payload: bytes, reply: int,
+                 timeout: float, channel: Optional[int] = None):
+        seq, pending = self._new_pending(reply, channel,
+                                         expires=time.monotonic() + timeout)
+        try:
+            if not self._send(Packet(kind, seq, payload=payload)):
+                return None
+            return pending.response if pending.event.wait(timeout) else None
+        finally:
+            self._release_seq(seq, pending)
 
     def _send(self, packet: Packet) -> bool:
         with self._send_lock:
             return self.transport.send(packet)
 
     def _endpoint_allowed(self, chn: int) -> bool:
-        """Reject absent endpoints once a manifest has been negotiated.
-
-        Before connect() resolves capabilities the source is ``unknown`` and
-        direct API users (tests/legacy tools) keep the old behaviour.
-        """
-        if self.capabilities.source == "unknown":
-            return True
+        """Unknown and absent endpoints are never valid mutation targets."""
         return self.capabilities.can_tx(chn)
 
     @staticmethod
@@ -377,39 +463,40 @@ class Device:
             if not self._endpoint_allowed(frame.chn):
                 logger.warning("endpoint %d 未装配或不可发送，拒绝发送", frame.chn)
                 return False
-        seqs = []
-        ok = True
         packets = bstp.pack_frames(
-            frames, MsgType.TX_FRAME, self._take_seq(),
+            frames, MsgType.TX_FRAME,
             flags=bstp.HDR_FLAG_ACK_REQ if sync else 0)
-        if sync:
-            self._tx_ack_event.clear()
-            with self._tx_ack_lock:
+        reservations = []
+        deadline = time.monotonic() + timeout
+        try:
+            # Reserve every batch sequence before the first send, including
+            # wraparound; concurrent configuration requests cannot reuse them.
+            with self._seq_lock:
                 for packet in packets:
-                    self._tx_acks.pop(packet.seq, None)
-        for packet in packets:
+                    seq, pending = self._new_pending(MsgType.TX_ACK,
+                                                     expires=deadline)
+                    packet.seq = seq
+                    reservations.append((seq, pending))
+            ok = True
+            for packet in packets:
+                ok = self._send(packet) and ok
+            if not ok:
+                return False
             if sync:
-                seqs.append(packet.seq)
-            ok = self._send(packet) and ok
-        if not ok:
-            return False
-        if sync:
-            deadline = time.monotonic() + timeout
-            while True:
-                with self._tx_ack_lock:
-                    acks = [self._tx_acks.get(seq) for seq in seqs]
-                if all(ack is not None for ack in acks):
-                    return all(ack.ok for ack in acks)
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return False
-                self._tx_ack_event.wait(min(remaining, 0.1))
-                self._tx_ack_event.clear()
-        # New firmware echoes every successful TX with F_TX. Counting both
-        # the command and the echo would double the TX counter.
-        if ok and not self._tx_echo_capable:
-            self.counters.tx_frames += len(frames)
-        return ok
+                for _seq, pending in reservations:
+                    if not pending.event.wait(max(0.0, deadline - time.monotonic())):
+                        return False
+                    if not pending.response.ok:
+                        return False
+            # TX echoes and command accounting must not be counted twice.
+            if not self._tx_echo_capable:
+                self.counters.tx_frames += len(frames)
+                for frame in frames:
+                    self.channel_counters.setdefault(frame.chn, Counters()).tx_frames += 1
+            return True
+        finally:
+            for seq, pending in reservations:
+                self._release_seq(seq, pending)
 
     def send_frame(self, frame: Frame, sync: bool = False,
                    timeout: float = 1.0) -> bool:
@@ -417,13 +504,17 @@ class Device:
 
     def wait_for_frame(self, can_id: Optional[int] = None,
                        extended: Optional[bool] = None,
-                       timeout: float = 2.0) -> Optional[Frame]:
-        """阻塞等待匹配报文（TOSUN wait-for-message 的主机侧实现）。"""
+                       timeout: float = 2.0,
+                       channel: Optional[int] = None) -> Optional[Frame]:
+        """Wait for RX, optionally restricted to one physical endpoint."""
+        if channel is not None and not self._endpoint_allowed(channel):
+            return None
         with self._wait_lock:
             self._wait_frames.clear()
             self._wait_id = can_id
             self._wait_ext = extended
-        self._wait_event.clear()
+            self._wait_channel = channel
+            self._wait_event.clear()
         if not self._wait_event.wait(timeout):
             return None
         with self._wait_lock:
@@ -451,8 +542,9 @@ class Device:
                       if no_compensation else 0)
         slot = bstp.CycSlot(slot_id, frame, period_us, e2e_cfg_idx, precise,
                             mode_flags)
+        if not self._push_cyc([slot]):
+            return -1
         self._cyc_slots[slot_id] = slot
-        self._push_cyc([slot])
         return slot_id
 
     def update_cyc(self, slot_id: int, frame: Optional[Frame] = None,
@@ -461,11 +553,17 @@ class Device:
         slot = self._cyc_slots.get(slot_id)
         if slot is None:
             return False
-        if frame is not None:
-            slot.frame = frame
-        if period_us is not None:
-            slot.period_us = period_us
-        return self._push_cyc([slot])
+        replacement = frame if frame is not None else slot.frame
+        if (replacement.chn != slot.frame.chn or
+                not self._endpoint_allowed(replacement.chn) or
+                not self._valid_can_id(replacement)):
+            return False
+        updated = replace(slot, frame=replacement,
+                          period_us=slot.period_us if period_us is None else period_us)
+        if not self._push_cyc([updated]):
+            return False
+        self._cyc_slots[slot_id] = updated
+        return True
 
     def pause_cyc(self, slot_id: int) -> bool:
         """暂停周期槽，保留相位。"""
@@ -486,32 +584,49 @@ class Device:
         return ok
 
     def remove_cyc(self, slot_id: int) -> bool:
-        slot = self._cyc_slots.pop(slot_id, None)
+        slot = self._cyc_slots.get(slot_id)
         if slot is None:
             return False
-        slot.period_us = 0          # 0 = 删除该槽（旧固件也识别）
-        slot.op = bstp.CycOp.DELETE
-        return self._push_cyc([slot])
+        # period_us=0 also deletes on legacy firmware.
+        if not self._push_cyc([replace(slot, period_us=0, op=bstp.CycOp.DELETE)]):
+            return False
+        self._cyc_slots.pop(slot_id, None)
+        return True
 
-    def clear_cyc(self):
-        slots = list(self._cyc_slots.values())
-        self._cyc_slots.clear()
+    def clear_cyc(self, channel: Optional[int] = None):
+        """Clear all slots, or only slots belonging to ``channel``."""
+        slots = [replace(slot, period_us=0, op=bstp.CycOp.DELETE)
+                 for slot in self._cyc_slots.values()
+                 if channel is None or slot.frame.chn == channel]
+        if slots and not self._push_cyc(slots):
+            return False
         for slot in slots:
-            slot.period_us = 0
-        if slots:
-            self._push_cyc(slots)
+            self._cyc_slots.pop(slot.slot_id, None)
+        return True
 
     @property
     def cyc_slots(self) -> List[bstp.CycSlot]:
         return list(self._cyc_slots.values())
 
     def _push_cyc(self, slots: List[bstp.CycSlot]) -> bool:
-        payload = b"".join(s.encode() for s in slots)
-        return self._send(Packet(MsgType.CYC_SET, self._take_seq(), payload=payload))
+        if any(not self._endpoint_allowed(s.frame.chn) for s in slots):
+            return False
+        payload = b""
+        for slot in slots:
+            blob = slot.encode()
+            if payload and len(payload) + len(blob) > bstp.MAX_BATCH_PAYLOAD:
+                if not self._send(Packet(MsgType.CYC_SET, self._take_seq(), payload=payload)):
+                    return False
+                payload = b""
+            payload += blob
+        return not payload or self._send(
+            Packet(MsgType.CYC_SET, self._take_seq(), payload=payload))
 
     # ---------- 过滤 / 控制 ----------
 
     def set_filter(self, can_id: int, chn: int, action: int) -> bool:
+        if not self._endpoint_allowed(chn):
+            return False
         return self._send(bstp.filter_packet(can_id, chn, action, self._take_seq()))
 
     def clear_filters(self, chn: int = Chn.CANFD) -> bool:
@@ -525,30 +640,37 @@ class Device:
         if not self._endpoint_allowed(channel):
             logger.warning("endpoint %d 未装配，拒绝过滤配置", channel)
             return False
+        if not self._send(bstp.filters_packet(entries, action, target,
+                                              self._take_seq(), channel)):
+            return False
         if target == bstp.FilterTarget.SOFTWARE:
+            table = self._sw_filters.setdefault(channel, [])
             if action == bstp.FilterAction.CLEAR:
-                self._sw_filters.clear()
+                table.clear()
             elif action == bstp.FilterAction.DELETE:
                 ids = {entry.can_id for entry in entries}
-                self._sw_filters = [entry for entry in self._sw_filters
-                                    if entry.can_id not in ids]
+                table[:] = [entry for entry in table if entry.can_id not in ids]
             else:
-                self._sw_filters.extend(entries)
-        return self._send(bstp.filters_packet(entries, action, target,
-                                              self._take_seq(), channel))
-
-    def clear_software_filters(self) -> bool:
-        self._sw_filters.clear()
+                table.extend(entries)
         return True
 
-    def upload_e2e(self, entries: List[bstp.E2EEntry]) -> bool:
-        """下发固件 pre-TX E2E 组（最多 16 组，Profile 1/11）。"""
-        return self._send(bstp.e2e_packet(entries, self._take_seq()))
+    def clear_software_filters(self, channel: int = Chn.CANFD_1) -> bool:
+        if not self._endpoint_allowed(channel):
+            return False
+        self._sw_filters.pop(channel, None)
+        return True
 
-    def _passes_filter(self, frame: Frame) -> bool:
-        if not self._sw_filters:
+    def upload_e2e(self, entries: List[bstp.E2EEntry], channel: int = 0) -> bool:
+        """Upload a separate pre-TX E2E table for one CAN endpoint."""
+        if not self._endpoint_allowed(channel):
+            return False
+        return self._send(bstp.e2e_packet(entries, self._take_seq(), channel))
+
+    @staticmethod
+    def _matches_filters(frame: Frame, entries: List[bstp.FilterEntry]) -> bool:
+        if not entries:
             return True
-        for entry in self._sw_filters:
+        for entry in entries:
             if entry.pass_all:
                 return True
             if (frame.can_id & entry.mask) != (entry.can_id & entry.mask):
@@ -562,17 +684,54 @@ class Device:
             return True
         return False
 
-    def control(self, command: int, arg: int = 0) -> bool:
-        return self._send(bstp.ctrl_packet(command, arg, self._take_seq()))
+    def _passes_filter(self, frame: Frame) -> bool:
+        return self._matches_filters(frame, self._sw_filters.get(frame.chn, []))
 
-    def bus_on(self):
-        return self.control(Ctrl.BUS_ON)
+    def control(self, command: int, arg: int = 0, channel: int = 0) -> bool:
+        scoped = command in (Ctrl.BUS_ON, Ctrl.BUS_OFF, Ctrl.RESET)
+        if scoped and not self._endpoint_allowed(channel):
+            return False
+        seq, pending = self._new_pending(
+            MsgType.CTRL_ACK, channel if scoped else None, command,
+            time.monotonic() + 5.0)
+        try:
+            ok = self._send(bstp.ctrl_packet(command, arg, seq, channel))
+        except Exception:
+            self._release_seq(seq, pending)
+            raise
+        if not ok:
+            self._release_seq(seq, pending)
+        return ok
 
-    def bus_off(self):
-        return self.control(Ctrl.BUS_OFF)
+    def ctrl(self, command: int, arg: int = 0, channel: int = 0) -> bool:
+        return self.control(command, arg, channel)
 
-    def reset(self):
-        return self.control(Ctrl.RESET)
+    def bus_on(self, channel: int = 0):
+        return self.control(Ctrl.BUS_ON, channel=channel)
+
+    def bus_off(self, channel: int = 0):
+        return self.control(Ctrl.BUS_OFF, channel=channel)
+
+    def reset(self, channel: int = 0):
+        return self.control(Ctrl.RESET, channel=channel)
+
+    def _reset_channel_state(self, channel: int):
+        for slot_id, slot in list(self._cyc_slots.items()):
+            if slot.frame.chn == channel:
+                self._cyc_slots.pop(slot_id, None)
+        previous = self.channel_counters.get(channel, Counters())
+        self.counters.rx_frames = max(0, self.counters.rx_frames - previous.rx_frames)
+        self.counters.tx_frames = max(0, self.counters.tx_frames - previous.tx_frames)
+        self.channel_counters[channel] = Counters()
+        stat = self.stats_by_channel.get(channel, Stat(channel=channel))
+        self.stats_by_channel[channel] = Stat(
+            channel=channel, link_up=stat.link_up, wifi_up=stat.wifi_up,
+            wifi_power_dbm=stat.wifi_power_dbm, clock_valid=stat.clock_valid)
+        self._rate_baselines.pop(channel, None)
+        self.rates_by_channel[channel] = (0.0, 0.0)
+        if channel == Chn.CANFD_1:
+            self.stat = self.stats_by_channel[channel]
+            self.rx_fps = self.tx_fps = 0.0
 
     def set_wifi_enabled(self, enabled: bool) -> bool:
         return self.control(Ctrl.WIFI_ON if enabled else Ctrl.WIFI_OFF)
@@ -612,8 +771,15 @@ class Device:
             self.counters.rx_frames += rx_count
             if self._tx_echo_capable:
                 self.counters.tx_frames += tx_count
+            for channel in {frame.chn for frame in frames}:
+                self.channel_counters.setdefault(channel, Counters()).rx_packets += 1
             delivered = []
             for frame in frames:
+                counters = self.channel_counters.setdefault(frame.chn, Counters())
+                if not frame.tx:
+                    counters.rx_frames += 1
+                elif self._tx_echo_capable:
+                    counters.tx_frames += 1
                 if not frame.tx and not self._passes_filter(frame):
                     self.filtered_frames += 1
                     continue
@@ -627,14 +793,17 @@ class Device:
                     logger.debug("帧监听回调异常: %s", error)
         elif packet.msg_type == MsgType.STAT:
             try:
-                self.stat = Stat.decode(packet.payload)
+                stat = Stat.decode(packet.payload)
             except bstp.BstpError:
                 self.counters.bad_packets += 1
                 return
-            self._update_rates(self.stat)
+            self._update_rates(stat)
+            self.stats_by_channel[stat.channel] = stat
+            if stat.channel == Chn.CANFD_1:
+                self.stat = stat
             for callback in self._stat_listeners:
                 try:
-                    callback(self.stat)
+                    callback(stat)
                 except Exception as error:
                     logger.debug("状态监听回调异常: %s", error)
         elif packet.msg_type == MsgType.HELLO_ACK:
@@ -652,25 +821,33 @@ class Device:
                 raw = bytes(payload[4:]).split(b"\x00", 1)[0]
                 if raw:
                     self.firmware_version = raw.decode("utf-8", "replace")
-            self._hello_event.set()
+            self._accept_reply(packet, payload)
         elif packet.msg_type == MsgType.CTRL_ACK:
             if len(packet.payload) >= 2:
                 command, status = packet.payload[0], packet.payload[1]
                 self.last_ctrl_ack = (command, status)
+                pending = self._accept_reply(packet, (command, status))
+                if pending is None:
+                    return
+                self._release_seq(packet.seq, pending)
                 if status != 0:
                     logger.warning("设备控制命令 %u 失败: status=%u",
                                    command, status)
                 elif command == Ctrl.RESET:
-                    # Firmware restarted its RX sequence and counters.
-                    self._last_rx_seq = None
+                    self._reset_channel_state(pending.channel)
+                    # Dual endpoints share the packet sequence stream. A
+                    # channel reset must not reset the other port's baseline.
+                    if self.capabilities.source == "legacy":
+                        self._last_rx_seq = None
         elif packet.msg_type == MsgType.CFG_ACK:
             try:
                 ack = bstp.ConfigAck.decode(packet.payload)
             except bstp.BstpError:
                 self.counters.bad_packets += 1
                 return
-            self._config_ack = ack
-            self._config_event.set()
+            if self._accept_reply(packet, ack) is None:
+                return
+            self.config_acks_by_channel[ack.channel] = ack
             for callback in self._config_listeners:
                 try:
                     callback(ack)
@@ -684,7 +861,7 @@ class Device:
                 self.counters.bad_packets += 1
                 return
             self.device_info = info
-            self._device_info_event.set()
+            self._accept_reply(packet, info)
             for callback in self._device_info_listeners:
                 try:
                     callback(info)
@@ -696,8 +873,11 @@ class Device:
             except bstp.BstpError:
                 self.counters.bad_packets += 1
                 return
-            self.cfg_info = info
-            self._cfg_info_event.set()
+            if self._accept_reply(packet, info) is None:
+                return
+            self.configs_by_channel[info.channel] = info
+            if info.channel == Chn.CANFD_1:
+                self.cfg_info = info
             for callback in self._cfg_info_listeners:
                 try:
                     callback(info)
@@ -709,9 +889,7 @@ class Device:
             except bstp.BstpError:
                 self.counters.bad_packets += 1
                 return
-            with self._tx_ack_lock:
-                self._tx_acks[packet.seq] = ack
-            self._tx_ack_event.set()
+            self._accept_reply(packet, ack)
         elif packet.msg_type == MsgType.ERROR:
             logger.warning("设备报错: %s", packet.payload[:120])
 
@@ -733,29 +911,48 @@ class Device:
             return False
         if extended is not None and frame.ide != extended:
             return False
+        if self._wait_channel is not None and frame.chn != self._wait_channel:
+            return False
         return True
 
     def _buffer_wait_frame(self, frame: Frame) -> None:
-        if not self._wait_event.is_set() and self._wait_matches(frame):
-            with self._wait_lock:
+        with self._wait_lock:
+            if not self._wait_event.is_set() and self._wait_matches(frame):
                 self._wait_frames.append(frame)
-            self._wait_event.set()
+                self._wait_event.set()
 
     def _update_rates(self, stat: Stat) -> None:
-        if self._last_stat_uptime is None or stat.uptime_us <= self._last_stat_uptime:
-            self._last_stat_uptime = stat.uptime_us
-            self._last_stat_rx = stat.rx_frames
-            self._last_stat_tx = stat.tx_frames
-            return
-        elapsed = (stat.uptime_us - self._last_stat_uptime) / 1_000_000.0
-        if elapsed > 0:
-            self.rx_fps = max(0.0, (stat.rx_frames - self._last_stat_rx) / elapsed)
-            self.tx_fps = max(0.0, (stat.tx_frames - self._last_stat_tx) / elapsed)
-        self._last_stat_uptime = stat.uptime_us
-        self._last_stat_rx = stat.rx_frames
-        self._last_stat_tx = stat.tx_frames
+        previous = self._rate_baselines.get(stat.channel)
+        rates = self.rates_by_channel.get(stat.channel, (0.0, 0.0))
+        if previous is None or stat.uptime_us < previous.uptime_us:
+            rates = (0.0, 0.0)
+        elif stat.rx_frames < previous.rx_frames or stat.tx_frames < previous.tx_frames:
+            rates = (0.0, 0.0)
+        elif stat.uptime_us > previous.uptime_us:
+            elapsed = (stat.uptime_us - previous.uptime_us) / 1_000_000.0
+            rates = ((stat.rx_frames - previous.rx_frames) / elapsed,
+                     (stat.tx_frames - previous.tx_frames) / elapsed)
+        self._rate_baselines[stat.channel] = replace(stat)
+        self.rates_by_channel[stat.channel] = rates
+        if stat.channel == Chn.CANFD_1:
+            self.rx_fps, self.tx_fps = rates
+
+    def request_stat(self, channel: int = Chn.CANFD_1) -> bool:
+        # Unknown hardware still permits the original diagnostic STAT request.
+        if not self._endpoint_allowed(channel) and not (
+                self.capabilities.source == "unknown" and channel == Chn.CANFD_1):
+            return False
+        return self._send(bstp.stat_packet(channel, self._take_seq()))
+
+    def _poll_stats(self):
+        channels = [channel for channel in self.capabilities.available_channels
+                    if self.capabilities.is_can(channel)]
+        if self.capabilities.source == "unknown":
+            channels = [Chn.CANFD_1]
+        for channel in channels:
+            self.request_stat(channel)
 
     def _stat_loop(self):
         while not self._stop.is_set():
-            self._send(Packet(MsgType.STAT, self._take_seq()))
+            self._poll_stats()
             self._stop.wait(1.0)

@@ -19,6 +19,7 @@
 """
 import argparse
 import sys
+import threading
 import time
 from typing import List, Optional
 
@@ -81,6 +82,8 @@ def cmd_monitor(args) -> int:
 
     def on_frames(frames: List[Frame]):
         for frame in frames:
+            if args.channel is not None and frame.chn != args.channel:
+                continue
             count[0] += 1
             if args.limit and count[0] > args.limit:
                 return
@@ -90,6 +93,10 @@ def cmd_monitor(args) -> int:
 
     device.add_listener(on_frames)
     if not device.connect():
+        return 1
+    if args.channel is not None and not device.capabilities.is_can(args.channel):
+        device.disconnect()
+        print(f"endpoint {args.channel} 未装配或能力未知", file=sys.stderr)
         return 1
     print("监听中，Ctrl+C 退出")
     try:
@@ -169,7 +176,7 @@ def cmd_devinfo(args) -> int:
     try:
         caps = device.capabilities
         info = device.device_info or caps.info
-        print(f"固件版本    {info.firmware or device.firmware_version or '-'}")
+        print(f"固件版本    {(info.firmware if info else None) or device.firmware_version or '-'}")
         print(f"能力来源    {caps.source}（{caps.source_text}）")
         if info:
             print(f"型号        {info.model or '-'}")
@@ -278,12 +285,15 @@ def cmd_wait(args) -> int:
     if not device.connect():
         return 1
     try:
+        if args.channel is not None and not device.capabilities.is_can(args.channel):
+            print(f"endpoint {args.channel} 未装配或能力未知", file=sys.stderr)
+            return 1
         frame = device.wait_for_frame(int(args.id, 16) if args.id else None,
-                                      timeout=args.timeout)
+                                      timeout=args.timeout, channel=args.channel)
         if frame is None:
             print("等待超时")
             return 1
-        print(f"{frame.ts_us / 1e6:12.4f}  {frame.id_text()}  "
+        print(f"{frame.ts_us / 1e6:12.4f}  chn{frame.chn}  {frame.id_text()}  "
               f"[{len(frame.data):2d}]  {frame.data_text()}")
         return 0
     finally:
@@ -338,15 +348,33 @@ def cmd_stat(args) -> int:
         return 1
     if not device.connect():
         return 1
-    time.sleep(1.5)        # 等一次 1 Hz 的 STAT
-    stat = device.stat
-    device.disconnect()
+    ready = threading.Event()
+    received = []
+
+    def on_stat(stat):
+        if stat.channel == args.channel:
+            received.append(stat)
+            ready.set()
+
+    device.add_stat_listener(on_stat)
+    try:
+        if not device.request_stat(args.channel):
+            print(f"endpoint {args.channel} 未装配或能力未知", file=sys.stderr)
+            return 1
+        if not ready.wait(2.0):
+            print("设备未返回 STAT", file=sys.stderr)
+            return 1
+        stat = received[-1]
+        rx_fps, tx_fps = device.rates_by_channel.get(args.channel, (0.0, 0.0))
+    finally:
+        device.disconnect()
+    print(f"物理端点      {stat.channel}  clock_valid={stat.clock_valid}")
     print(f"运行时长      {stat.uptime_us / 1e6:,.1f} s")
     print(f"总线负载      {stat.bus_load_percent:.1f} %  "
           f"峰值 {stat.peak_load_percent:.1f} %")
     print(f"错误状态      {stat.err_name}  TEC {stat.tec}  REC {stat.rec}")
     print(f"设备收/发     {stat.rx_frames:,} / {stat.tx_frames:,}  "
-          f"({device.rx_fps:.0f}/{device.tx_fps:.0f} fps)")
+          f"({rx_fps:.0f}/{tx_fps:.0f} fps)")
     print(f"帧类型        标准 {stat.rx_standard:,}  扩展 {stat.rx_extended:,}  "
           f"远程 {stat.rx_remote:,}  FD {stat.rx_fd:,}  经典 {stat.rx_classic:,}")
     print(f"丢弃/过滤     RX drop {stat.rx_drop:,}  "
@@ -354,6 +382,20 @@ def cmd_stat(args) -> int:
     print(f"周期槽/miss   {stat.cyc_slots_active} / {stat.cyc_miss}")
     print(f"周期抖动 p99  {stat.jitter_p99_us} us")
     return 0
+
+
+def cmd_bus(args) -> int:
+    device = _build_device(args)
+    if device is None or not device.connect():
+        return 1
+    try:
+        operation = {"on": device.bus_on, "off": device.bus_off,
+                     "reset": device.reset}[args.action]
+        ok = operation(channel=args.channel)
+        print("总线命令已下发" if ok else "总线命令下发失败")
+        return 0 if ok else 1
+    finally:
+        device.disconnect()
 
 
 def cmd_selftest(_args) -> int:
@@ -389,6 +431,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     monitor = subs.add_parser("monitor", parents=[common], help="实时打印帧流")
     monitor.add_argument("--limit", type=int, default=0, help="收满多少帧后退出")
+    monitor.add_argument("--channel", type=int, default=None,
+                         help="只监听此物理端点 ID，默认全部")
     monitor.set_defaults(func=cmd_monitor)
 
     send = subs.add_parser("send", parents=[common, frame_args], help="发单帧")
@@ -441,10 +485,18 @@ def build_parser() -> argparse.ArgumentParser:
     wait = subs.add_parser("wait", parents=[common], help="等待指定报文")
     wait.add_argument("--id", default="", help="CAN ID（十六进制），空为任意帧")
     wait.add_argument("--timeout", type=float, default=5.0, help="超时秒数")
+    wait.add_argument("--channel", type=int, default=None,
+                      help="只等待此物理端点 ID，默认全部")
     wait.set_defaults(func=cmd_wait)
 
     stat = subs.add_parser("stat", parents=[common], help="读设备状态")
+    stat.add_argument("--channel", type=int, default=0, help="物理端点 ID，默认 0")
     stat.set_defaults(func=cmd_stat)
+
+    bus = subs.add_parser("bus", parents=[common], help="控制单路 CAN 总线")
+    bus.add_argument("action", choices=["on", "off", "reset"])
+    bus.add_argument("--channel", type=int, default=0, help="物理端点 ID，默认 0")
+    bus.set_defaults(func=cmd_bus)
 
     wifi = subs.add_parser("wifi", parents=[common], help="开/关设备 Wi-Fi 射频")
     wifi.add_argument("--off", action="store_true", help="关闭 Wi-Fi（默认）")

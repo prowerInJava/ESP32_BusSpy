@@ -10,12 +10,12 @@ observation.
 Usage:
     python -m BusSpyTool.tools.hw_acceptance_031 \
         --usb /dev/ttyACM0 --peer zqwl --peer-port /dev/ttyACM3 \
-        --out docs/evidence/0.3.2/hw
+        --out docs/evidence/0.4.0/hw
 
     python -m BusSpyTool.tools.hw_acceptance_031 \
         --usb /dev/ttyACM0 --peer tosun \
         --tosun-serial 7035383B263B11BF \
-        --out docs/evidence/0.3.2/hw
+        --out docs/evidence/0.4.0/hw
 """
 from __future__ import annotations
 
@@ -96,7 +96,8 @@ class Harness:
 
     def _on_frames(self, frames):
         with self.frames_lock:
-            self.frames.extend(f for f in frames if not f.tx)
+            self.frames.extend(f for f in frames
+                               if f.chn == bstp.Chn.CANFD_1 and not f.tx)
 
     def clear_frames(self):
         with self.frames_lock:
@@ -200,15 +201,19 @@ class Harness:
               f"{info.model} {info.hw_version} {info.hw_profile}")
         check("HW-18", "endpoint 0 present", caps.is_present(0),
               str(caps.available_channels))
-        absent = [chn for chn in range(1, 6) if not caps.is_present(chn)]
-        check("HW-18", "reserved endpoints absent", len(absent) == 5,
+        reserved = (1, 2, 4, 5)
+        absent = [chn for chn in reserved if not caps.is_present(chn)]
+        check("HW-18", "reserved endpoints absent", len(absent) == len(reserved),
               str(absent))
+        if not absent:
+            return
+        channel = absent[0]
         check("HW-18", "config absent endpoint rejected",
               self.device.set_canfd_config(
-                  bstp.CanFdConfig(channel=3), timeout=1.0) is None)
+                  bstp.CanFdConfig(channel=channel), timeout=1.0) is None)
         check("HW-18", "TX absent endpoint rejected",
               not self.device.send_frames(
-                  [bstp.Frame(can_id=0x123, data=b"\x00", chn=3)]))
+                  [bstp.Frame(can_id=0x123, data=b"\x00", chn=channel)]))
 
     def hw10(self):
         configs = [
@@ -451,8 +456,8 @@ def main(argv=None) -> int:
     parser.add_argument("--data-kbps", type=float, default=2000.0)
     parser.add_argument("--arb-code", type=lambda v: int(v, 0), default=0x22)
     parser.add_argument("--data-code", type=lambda v: int(v, 0), default=0x00)
-    parser.add_argument("--out", default="docs/evidence/0.3.2/hw")
-    parser.add_argument("--expect-version", default="0.3.2")
+    parser.add_argument("--out", default="docs/evidence/0.4.0/hw")
+    parser.add_argument("--expect-version", default="0.4.0")
     parser.add_argument("--cycle-seconds", type=float, default=60.0)
     parser.add_argument("--quick", action="store_true",
                         help="use 5 s instead of 60 s for HW-08")

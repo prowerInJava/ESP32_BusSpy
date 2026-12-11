@@ -1,12 +1,18 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 
+#define MCP2518FD_COUNT 2
 #define MCP2518FD_MAX_DATA 64
+
+typedef struct mcp2518fd mcp2518fd_t;
+
+mcp2518fd_t *mcp2518fd_get(unsigned index);
 
 typedef struct {
     uint32_t id;
@@ -16,7 +22,8 @@ typedef struct {
     bool brs;
     bool esi;
     bool rtr;
-    uint64_t timestamp_us;   /* RX only; 64-bit extended hardware TBC */
+    uint64_t timestamp_us;   /* Controller-local 64-bit hardware TBC */
+    uint32_t timestamp_generation;
     uint8_t data[MCP2518FD_MAX_DATA];
 } mcp2518fd_frame_t;
 
@@ -49,76 +56,80 @@ typedef struct {
 } mcp_filter_t;
 
 /* Off/Auto/Manual. Manual offset is -64..63 system-clock counts (25 ns @ 40 MHz). */
-esp_err_t mcp2518fd_set_tdc(uint8_t mode, int8_t offset);
-esp_err_t mcp2518fd_get_tdc(uint8_t *mode, int8_t *offset);
+esp_err_t mcp2518fd_set_tdc(mcp2518fd_t *dev, uint8_t mode, int8_t offset);
+esp_err_t mcp2518fd_get_tdc(mcp2518fd_t *dev, uint8_t *mode, int8_t *offset);
 
 /* Sweep manual TDCO against the live bus and return the best offset, or -1
  * when no offset could transmit cleanly. Blocks for a few seconds. */
-int8_t mcp2518fd_calibrate_tdc(void);
+int8_t mcp2518fd_calibrate_tdc(mcp2518fd_t *dev);
 
-/* Initialize SPI2 and the controller at 500 kbit/s nominal, no data phase. */
-esp_err_t mcp2518fd_init(void);
+/* Initialize the selected SPI bus/controller, leaving it offline in Configuration. */
+esp_err_t mcp2518fd_init(mcp2518fd_t *dev);
 
 /* Reconfigure the controller for the configured CAN-FD timing. */
-esp_err_t mcp2518fd_set_normal(void);
+esp_err_t mcp2518fd_set_normal(mcp2518fd_t *dev);
 /* Change arbitration/data bitrate and sample point at runtime. */
-esp_err_t mcp2518fd_set_bitrate(uint32_t arb_kbps, uint32_t data_kbps,
-                                uint8_t sample_point);
-esp_err_t mcp2518fd_set_internal_loopback(void);
+esp_err_t mcp2518fd_set_bitrate(mcp2518fd_t *dev, uint32_t arb_kbps,
+                                uint32_t data_kbps, uint8_t sample_point);
+esp_err_t mcp2518fd_set_internal_loopback(mcp2518fd_t *dev);
 
 /* Controller type (Classic / ISO FD / non-ISO FD) and mode. Persisted. */
-esp_err_t mcp2518fd_set_ctrl_type(uint8_t type);
-esp_err_t mcp2518fd_set_ctrl_mode(uint8_t mode);
-uint8_t mcp2518fd_get_ctrl_type(void);
-uint8_t mcp2518fd_get_ctrl_mode(void);
+esp_err_t mcp2518fd_set_ctrl_type(mcp2518fd_t *dev, uint8_t type);
+esp_err_t mcp2518fd_set_ctrl_mode(mcp2518fd_t *dev, uint8_t mode);
+uint8_t mcp2518fd_get_ctrl_type(mcp2518fd_t *dev);
+uint8_t mcp2518fd_get_ctrl_mode(mcp2518fd_t *dev);
 
 /* Raw MCP2518FD NBTCFG/DBTCFG registers (TOSUN raw-parameter mode). */
-esp_err_t mcp2518fd_set_raw_timing(uint32_t nbcfg, uint32_t dbcfg);
-bool mcp2518fd_get_raw_timing(uint32_t *nbcfg, uint32_t *dbcfg);
-bool mcp2518fd_is_raw_timing(void);
+esp_err_t mcp2518fd_set_raw_timing(mcp2518fd_t *dev, uint32_t nbcfg, uint32_t dbcfg);
+bool mcp2518fd_get_raw_timing(mcp2518fd_t *dev, uint32_t *nbcfg, uint32_t *dbcfg);
+bool mcp2518fd_is_raw_timing(mcp2518fd_t *dev);
 
 /* Hardware acceptance filters mapped onto FIFO1. count=0 accepts all. */
-esp_err_t mcp2518fd_set_filters(const mcp_filter_t *filters, size_t count);
-size_t mcp2518fd_get_filter_count(void);
+esp_err_t mcp2518fd_set_filters(mcp2518fd_t *dev, const mcp_filter_t *filters,
+                                size_t count);
+size_t mcp2518fd_get_filter_count(mcp2518fd_t *dev);
 
 /* Active timing as actually programmed, plus decoded kbit/s. */
-esp_err_t mcp2518fd_get_active_timing(uint32_t *arb_nbcfg,
+esp_err_t mcp2518fd_get_active_timing(mcp2518fd_t *dev, uint32_t *arb_nbcfg,
                                       uint32_t *data_nbcfg);
-uint32_t mcp2518fd_arb_kbps(void);
-uint32_t mcp2518fd_data_kbps(void);
-uint8_t mcp2518fd_sample_point(void);
+uint32_t mcp2518fd_arb_kbps(mcp2518fd_t *dev);
+uint32_t mcp2518fd_data_kbps(mcp2518fd_t *dev);
+uint8_t mcp2518fd_sample_point(mcp2518fd_t *dev);
 
 /* RX FIFO still holds at least one frame. */
-bool mcp2518fd_rx_pending(void);
+bool mcp2518fd_rx_pending(mcp2518fd_t *dev);
 
 /* Per-type RX counters since init/reset. */
-void mcp2518fd_get_rx_stats(uint32_t *standard, uint32_t *extended,
-                            uint32_t *remote, uint32_t *fd,
-                            uint32_t *classic);
+void mcp2518fd_get_rx_stats(mcp2518fd_t *dev, uint32_t *standard, uint32_t *extended,
+                            uint32_t *remote, uint32_t *fd, uint32_t *classic);
 
 /* Stop/restore CAN traffic without touching the saved TDC setting.
  * Offline enters Configuration mode and aborts the pending TXQ object. */
-esp_err_t mcp2518fd_set_offline(void);
-bool mcp2518fd_is_offline(void);
-bool mcp2518fd_is_ready(void);
+esp_err_t mcp2518fd_set_offline(mcp2518fd_t *dev);
+bool mcp2518fd_is_offline(mcp2518fd_t *dev);
+bool mcp2518fd_is_ready(mcp2518fd_t *dev);
 
 /* Full controller reset: reset registers, reapply timing/FIFO/TDC, Normal FD. */
-esp_err_t mcp2518fd_reset(void);
+esp_err_t mcp2518fd_reset(mcp2518fd_t *dev);
 
-esp_err_t mcp2518fd_send(const mcp2518fd_frame_t *frame, TickType_t timeout);
+esp_err_t mcp2518fd_send(mcp2518fd_t *dev, const mcp2518fd_frame_t *frame,
+                        TickType_t timeout);
 /* Poll the RX FIFO. Returns ESP_ERR_NOT_FOUND when no frame is pending. */
-esp_err_t mcp2518fd_receive(mcp2518fd_frame_t *frame);
+esp_err_t mcp2518fd_receive(mcp2518fd_t *dev, mcp2518fd_frame_t *frame);
 
-esp_err_t mcp2518fd_read_reg(uint16_t address, uint32_t *value);
-esp_err_t mcp2518fd_write_reg(uint16_t address, uint32_t value);
+esp_err_t mcp2518fd_read_reg(mcp2518fd_t *dev, uint16_t address, uint32_t *value);
+esp_err_t mcp2518fd_write_reg(mcp2518fd_t *dev, uint16_t address, uint32_t value);
 
 /* Diagnostics */
-uint32_t mcp2518fd_debug_devinfo(void);
-uint32_t mcp2518fd_debug_osc(void);
-uint32_t mcp2518fd_debug_trec(void);
-uint32_t mcp2518fd_timestamp_us(void);
-/* 32-bit TBC extended to a monotonic 64-bit microsecond counter. */
-uint64_t mcp2518fd_timestamp_us64(void);
-void mcp2518fd_poll_timestamp(void);
+uint32_t mcp2518fd_debug_devinfo(mcp2518fd_t *dev);
+uint32_t mcp2518fd_debug_osc(mcp2518fd_t *dev);
+uint32_t mcp2518fd_debug_trec(mcp2518fd_t *dev);
+uint32_t mcp2518fd_timestamp_us(mcp2518fd_t *dev);
+esp_err_t mcp2518fd_read_timestamp(mcp2518fd_t *dev, uint64_t *timestamp_us,
+                                    uint32_t *generation);
+/* Poll each initialized controller and drain RX at least once per 2^32 us.
+ * RX timestamps may predate the latest poll; reset restarts the time base. */
+uint64_t mcp2518fd_timestamp_us64(mcp2518fd_t *dev);
+void mcp2518fd_poll_timestamp(mcp2518fd_t *dev);
 /* RX FIFO overflow count since init/reset. */
-uint32_t mcp2518fd_get_rx_drop(void);
+uint32_t mcp2518fd_get_rx_drop(mcp2518fd_t *dev);
