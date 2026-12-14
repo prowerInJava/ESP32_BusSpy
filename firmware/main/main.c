@@ -19,6 +19,7 @@
 #include "clock_ref.h"
 #include "mcp2518fd.h"
 #include "driver/gpio.h"
+#include "driver/rtc_io.h"
 #include "oled.h"
 #include "rgb_status.h"
 #include "usb_link.h"
@@ -30,6 +31,7 @@ static EventGroupHandle_t s_status_events;
 
 #define WIFI_SETUP_DISCOVERY_WINDOW_MS 120000
 #define WIFI_SETUP_CLIENT_IDLE_TIMEOUT_MS 30000
+#define NO_ACK_SLEEP_TIMEOUT_MS 120000
 
 static void init_nvs(void)
 {
@@ -179,6 +181,44 @@ static void boot_step(const char *item, const char *result)
     vTaskDelay(pdMS_TO_TICKS(140));
 }
 
+static void enter_deep_sleep(const char *reason, const char *line3,
+                             const char *line4)
+{
+    show_status("BusSpy", "CAN-FD 1 + 2", line3, line4);
+    if (s_oled_ready) {
+        const esp_err_t contrast_err = oled_set_contrast(0x7F);
+        if (contrast_err != ESP_OK) {
+            s_oled_ready = false;
+            ESP_LOGW(TAG, "OLED contrast update failed: %s",
+                     esp_err_to_name(contrast_err));
+        }
+    }
+    /* BOOT (GPIO0) is an active-low strap. Enable its internal pull-up and
+     * only arm it as a wake source when it is released. */
+    const gpio_config_t boot_cfg = {
+        .pin_bit_mask = 1ULL << BOARD_BOOT_GPIO,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLUP_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&boot_cfg);
+    rtc_gpio_init(BOARD_BOOT_GPIO);
+    rtc_gpio_set_direction(BOARD_BOOT_GPIO, RTC_GPIO_MODE_INPUT_ONLY);
+    rtc_gpio_pullup_en(BOARD_BOOT_GPIO);
+    rtc_gpio_pulldown_dis(BOARD_BOOT_GPIO);
+    vTaskDelay(pdMS_TO_TICKS(50));
+    if (gpio_get_level(BOARD_BOOT_GPIO) != 0) {
+        (void)esp_sleep_enable_ext1_wakeup_io(
+            1ULL << BOARD_BOOT_GPIO, ESP_EXT1_WAKEUP_ANY_LOW);
+    } else {
+        ESP_LOGW(TAG, "BOOT pin low at sleep; reset-only wake");
+    }
+    ESP_LOGI(TAG, "Entering deep sleep (%s)", reason);
+    rgb_status_sleep();
+    esp_deep_sleep_start();
+}
+
 static const uint8_t s_channels[MCP2518FD_COUNT] = {0, 3};
 static bool s_configured[MCP2518FD_COUNT];
 
@@ -186,16 +226,25 @@ static void status_task(void *arg)
 {
     (void)arg;
     unsigned page = 0;
+    int64_t no_ack_since_us = 0;
     while (true) {
         bool ready[MCP2518FD_COUNT];
+        bool offline[MCP2518FD_COUNT];
+        bool listen[MCP2518FD_COUNT];
         bool no_ack[MCP2518FD_COUNT];
         bool bus_fault[MCP2518FD_COUNT];
+        bool ack_confirmed[MCP2518FD_COUNT];
+        bool wait_bus[MCP2518FD_COUNT];
         uint32_t rx[MCP2518FD_COUNT], tx[MCP2518FD_COUNT], fail[MCP2518FD_COUNT];
         bool any_ready = false, any_fault = false, any_no_ack = false;
+        bool any_wait = false, all_offline = true, all_no_ack = true;
         for (unsigned i = 0; i < MCP2518FD_COUNT; i++) {
             mcp2518fd_t *dev = mcp2518fd_get(i);
             bstp_link_get_counters(s_channels[i], &rx[i], &tx[i], &fail[i]);
             ready[i] = mcp2518fd_is_ready(dev);
+            offline[i] = ready[i] && mcp2518fd_is_offline(dev);
+            listen[i] = ready[i] && !offline[i] &&
+                        mcp2518fd_get_ctrl_mode(dev) == MCP_MODE_LISTEN_ONLY;
             if (ready[i]) {
                 mcp2518fd_poll_timestamp(dev);
             }
@@ -205,17 +254,26 @@ static void status_task(void *arg)
             no_ack[i] = bstp_link_bus_fault(s_channels[i]) ||
                         (controller_fault && rx[i] == 0);
             bus_fault[i] = controller_fault && !no_ack[i];
+            ack_confirmed[i] = bstp_link_bus_ack_confirmed(s_channels[i]);
+            wait_bus[i] = ready[i] && !offline[i] && !listen[i] &&
+                          !bus_fault[i] && !no_ack[i] && !ack_confirmed[i];
             any_ready |= ready[i];
             any_fault |= bus_fault[i] || !ready[i];
             any_no_ack |= no_ack[i];
+            any_wait |= wait_bus[i];
+            all_offline = all_offline && ready[i] && offline[i];
+            all_no_ack = all_no_ack && ready[i] && !offline[i] &&
+                         !listen[i] && no_ack[i];
         }
         (void)clock_sync_sample();
-        rgb_status_set_bus_state(any_ready, any_fault, any_no_ack);
+        rgb_status_set_bus_state(any_ready, any_fault, any_no_ack,
+                                 any_wait, all_offline);
         mcp2518fd_t *dev = mcp2518fd_get(page);
         const char *state = !ready[page] ? "BUS FAIL" :
-            mcp2518fd_is_offline(dev) ? "OFFLINE" :
-            mcp2518fd_get_ctrl_mode(dev) == MCP_MODE_LISTEN_ONLY ? "LISTEN" :
-            bus_fault[page] ? "BUS FAULT" : no_ack[page] ? "NO ACK" : "READY";
+            offline[page] ? "OFFLINE" :
+            listen[page] ? "LISTEN" :
+            bus_fault[page] ? "BUS FAULT" : no_ack[page] ? "NO ACK" :
+            wait_bus[page] ? "WAIT BUS" : "READY";
         char detail[40], arb[16], data[16];
         format_rate(arb, sizeof(arb), mcp2518fd_arb_kbps(dev));
         format_rate(data, sizeof(data), mcp2518fd_data_kbps(dev));
@@ -230,6 +288,21 @@ static void status_task(void *arg)
         const char *tdc = mode == MCP_TDC_AUTO ? "AUTO" :
                           mode == MCP_TDC_MANUAL ? "MAN" : "OFF";
         const bool host_connected = bstp_link_host_connected();
+        const int64_t now_us = esp_timer_get_time();
+        const bool ap_client_connected =
+            s_status_events != NULL &&
+            (xEventGroupGetBits(s_status_events) &
+             WIFI_PORTAL_AP_CLIENT_BIT) != 0;
+        if (!all_no_ack || host_connected || ap_client_connected) {
+            no_ack_since_us = 0;
+        } else if (no_ack_since_us == 0) {
+            no_ack_since_us = now_us;
+        }
+        if (no_ack_since_us != 0 &&
+            now_us - no_ack_since_us >=
+                (int64_t)NO_ACK_SLEEP_TIMEOUT_MS * 1000) {
+            enter_deep_sleep("both channels NO ACK", "NO ACK", "SLEEP");
+        }
         ESP_LOGI(TAG, "CAN-FD %u (CH%u): %s %s TDC=%s RX=%lu TX=%lu ERR=%lu SYNC=%s",
                  page + 1, s_channels[page], state, detail, tdc,
                  (unsigned long)rx[page], (unsigned long)tx[page],
@@ -471,41 +544,8 @@ void app_main(void)
         const int64_t ap_idle_ms = (now_us - last_ap_client_us) / 1000;
         if (waited_ms >= WIFI_SETUP_DISCOVERY_WINDOW_MS &&
             ap_idle_ms >= WIFI_SETUP_CLIENT_IDLE_TIMEOUT_MS) {
-            /* Give the user a dim, readable hint, then deep-sleep. Reset or
-             * BOOT (GPIO0 low) wakes the board and retries from scratch. Keep
-             * the setup page available while a client is connected. */
-            show_status("BusSpy", "CAN-FD 1 + 2", "SLEEP", "RESET/BOOT");
-            if (s_oled_ready) {
-                const esp_err_t contrast_err = oled_set_contrast(0x0F);
-                if (contrast_err != ESP_OK) {
-                    s_oled_ready = false;
-                    ESP_LOGW(TAG, "OLED contrast update failed: %s",
-                             esp_err_to_name(contrast_err));
-                }
-            }
-            /* BOOT (GPIO0) is an active-low strap. Enable its internal
-             * pull-up and only arm it as a wake source when it is released;
-             * otherwise a floating/low pin wakes deep sleep immediately and
-             * the board looks like it never slept. Reset always wakes. */
-            const gpio_config_t boot_cfg = {
-                .pin_bit_mask = 1ULL << BOARD_BOOT_GPIO,
-                .mode = GPIO_MODE_INPUT,
-                .pull_up_en = GPIO_PULLUP_ENABLE,
-                .pull_down_en = GPIO_PULLDOWN_DISABLE,
-                .intr_type = GPIO_INTR_DISABLE,
-            };
-            gpio_config(&boot_cfg);
-            vTaskDelay(pdMS_TO_TICKS(50));
-            if (gpio_get_level(BOARD_BOOT_GPIO) != 0) {
-                (void)esp_sleep_enable_ext1_wakeup_io(
-                    1ULL << BOARD_BOOT_GPIO, ESP_EXT1_WAKEUP_ANY_LOW);
-            } else {
-                ESP_LOGW(TAG, "BOOT pin low at sleep; reset-only wake");
-            }
-            ESP_LOGI(TAG,
-                     "Entering deep sleep (MCP 5V absent; setup AP idle)");
-            rgb_status_sleep();
-            esp_deep_sleep_start();
+            enter_deep_sleep("MCP 5V absent; setup AP idle", "SLEEP",
+                             "RESET/BOOT");
         }
         boot_step("MCP2518", "RETRY");
         vTaskDelay(pdMS_TO_TICKS(1000));

@@ -31,6 +31,8 @@ typedef struct {
     bool ready;
     bool fault;
     bool no_ack;
+    bool wait_bus;
+    bool all_offline;
     int64_t last_rx_us;
     int64_t last_tx_us;
 } rgb_state_t;
@@ -103,6 +105,16 @@ static void snapshot_state(rgb_state_t *snapshot)
     portEXIT_CRITICAL(&s_state_lock);
 }
 
+/*
+ * WS2812 priority:
+ * 1. disabled/deep sleep: off
+ * 2. all channels OFFLINE: off
+ * 3. any BUS FAIL/BUS FAULT: red
+ * 4. any NO ACK: magenta
+ * 5. any WAIT BUS: cyan
+ * 6. RX+TX: blue/amber, RX only: blue/green, TX only: amber/green
+ * 7. idle ready: green
+ */
 static rgb_color_t current_color(const rgb_state_t *state, int64_t now_us)
 {
     if (!state->enabled) {
@@ -118,12 +130,19 @@ static rgb_color_t current_color(const rgb_state_t *state, int64_t now_us)
     };
     /* 总线探针连续无 ACK（单节点/对端未启动）用洋红色区分于真正的故障红。 */
     const rgb_color_t no_ack = {.red = level, .green = 0, .blue = level};
+    const rgb_color_t wait_bus = {.red = 0, .green = level, .blue = level};
 
+    if (state->all_offline) {
+        return (rgb_color_t){0};
+    }
     if (state->fault || !state->ready) {
         return (rgb_color_t){.red = level, .green = 0, .blue = 0};
     }
     if (state->no_ack) {
         return no_ack;
+    }
+    if (state->wait_bus) {
+        return wait_bus;
     }
 
     const int64_t interval_us = (int64_t)state->interval_ms * 1000;
@@ -337,15 +356,18 @@ void rgb_status_sleep(void)
 
 void rgb_status_set_mcp_state(bool ready, bool fault)
 {
-    rgb_status_set_bus_state(ready, fault, false);
+    rgb_status_set_bus_state(ready, fault, false, false, false);
 }
 
-void rgb_status_set_bus_state(bool ready, bool fault, bool no_ack)
+void rgb_status_set_bus_state(bool ready, bool fault, bool no_ack,
+                              bool wait_bus, bool all_offline)
 {
     portENTER_CRITICAL(&s_state_lock);
     s_state.ready = ready;
     s_state.fault = fault || !ready;
     s_state.no_ack = no_ack && !s_state.fault;
+    s_state.wait_bus = wait_bus && !s_state.fault && !s_state.no_ack;
+    s_state.all_offline = all_offline;
     portEXIT_CRITICAL(&s_state_lock);
     if (s_led_task != NULL) {
         xTaskNotifyGive(s_led_task);

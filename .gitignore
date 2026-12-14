@@ -31,6 +31,9 @@ BusSpyTool/log/
 BusSpyTool/trace/
 dist/
 build/
+!firmware/build/
+firmware/build/*
+!firmware/build/busspy-*.zip
 *.spec
 build-win/
 dist-win/

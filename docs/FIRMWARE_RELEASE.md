@@ -11,12 +11,12 @@ firmware/VERSION
 当前：
 
 ```text
-0.4.0
+0.4.2
 ```
 
 `firmware/CMakeLists.txt` 会把它写入 ESP-IDF 的 `PROJECT_VER`，因此：
 
-- 启动日志显示 `App version: 0.4.0`；
+- 启动日志显示 `App version: 0.4.2`；
 - `HELLO_ACK` 携带版本字符串；
 - 上位机显示的固件版本来自设备上报，不从上位机配置里猜。
 
@@ -27,7 +27,7 @@ firmware/VERSION
 
 后续每个固件 Release 必须注明目标硬件 profile/版本及其 endpoint 清单。
 当前 `GET_DEVICE_INFO`/`DEVICE_INFO` 已上报硬件版本、profile、固件版本和逐端点
-能力；0.4.0 的已装配端点为 0 和 3。上位机使用协议版本、能力位和设备清单，
+能力；0.4.2 的已装配端点为 0 和 3。上位机使用协议版本、能力位和设备清单，
 不用固件语义版本号猜测端点。
 
 ## Wi-Fi 射频策略（0.3.1 起）
@@ -44,24 +44,25 @@ firmware/VERSION
 - 2 dBm 是 ESP-IDF `esp_wifi_set_max_tx_power()` 的下限（单位 0.25 dBm，
   范围 8–84 即 2–20 dBm）；1 dBm 会返回参数错误。
 
-## 免按键烧录（0.3.1 起）
+## 软件请求下载模式（0.3.1 起）
 
-固件支持 `CTRL_DOWNLOAD(12)`：收到命令后回 ACK，置
-`RTC_CNTL_FORCE_DOWNLOAD_BOOT` 并 `esp_restart()`，芯片重启进入 ROM
-USB-Serial-JTAG 下载模式。之后直接用 esptool/`idf.py flash` 烧录，不需要
-按住 BOOT：
+固件支持 `CTRL_DOWNLOAD(12)`：收到命令后回 ACK，清理 TinyUSB，置
+`RTC_CNTL_FORCE_DOWNLOAD_BOOT` 并 `esp_restart()`，芯片进入 ROM 下载状态。
+本板原生 USB 已用作双 CDC 应用口，软件重启后不会枚举成 `303a:1001`，因此不要
+等待原生 USB 重新出现；应使用 **CH343P USB-UART 口** 烧录：
 
 ```bash
 python -m BusSpyTool.cli download --usb /dev/ttyACM0
-# 设备重新枚举为 303a:0009 后（端口号以 udevadm/lsusb 为准）
-python -m esptool --chip esp32s3 -p /dev/ttyACM0 -b 460800 \
+python -m esptool --chip esp32s3 -p <CH343P串口> -b 460800 \
   --before=no-reset --after=watchdog-reset write-flash @flash_args
 ```
 
-`--after=watchdog-reset` 会通过 stub 触发真正的看门狗复位；`hard-reset`
-依赖 RTS，而本板 USB-JTAG 的 RTS 不驱动 EN，会停在 ROM 下载模式。
+`--after=watchdog-reset` 会通过 stub 触发真正的看门狗复位，烧完后自动回到应用。
+`hard-reset` 依赖 RTS；本板 CH343P 可驱动自动下载，原生 USB-JTAG 的 RTS 不驱动
+EN，不能依赖它恢复应用。
 
-GUI 对应「设备 → 进入下载模式…」菜单。首次启用该命令仍需手动 BOOT 烧一次。
+GUI 对应「设备 → 进入下载模式…」菜单。点击后原生 USB 会断开，改用 CH343P
+烧录即可。首次烧录仍可手动按住 BOOT、点 RESET 进入下载模式。
 
 ## 构建与打包
 
@@ -79,8 +80,8 @@ firmware/build/bootloader/bootloader.bin
 firmware/build/partition_table/partition-table.bin
 firmware/build/ota_data_initial.bin
 
-firmware/build/release/busspy-0.4.0/
-firmware/build/busspy-0.4.0.zip
+firmware/build/release/busspy-0.4.2/
+firmware/build/busspy-0.4.2.zip
 ```
 
 `firmware/build/` 不提交到源码仓库；`tools/package_firmware.sh` 生成 zip 后，
@@ -95,11 +96,11 @@ firmware/build/busspy-0.4.0.zip
    tools/package_firmware.sh
    ```
 
-3. 在 GitHub 创建 tag，例如 `firmware-v0.4.0`；
+3. 在 GitHub 创建 tag，例如 `firmware-v0.4.2`；
 4. 新建 Release，上传：
 
    ```text
-   firmware/build/busspy-0.4.0.zip
+   firmware/build/busspy-0.4.2.zip
    ```
 
 5. Release notes 至少写明：

@@ -30,15 +30,17 @@ Product firmware (P0/P1 bring-up, no automatic test traffic):
   (100-10000 ms); Wi-Fi is off by default and settings persist in NVS;
 - uses the GPIO48 WS2812 as a status indicator: green for a ready MCP2518FD,
   red for MCP/controller or CAN bus faults, magenta when probe frames get no
-  ACK (single node or peer not started), blue for RX, and amber for TX;
+  ACK (single node or peer not started), cyan while bus ACK is still unconfirmed,
+  off when all channels are offline, blue for RX, and amber for TX;
   concurrent RX/TX activity alternates blue and amber; startup cycles through
-  red/green/blue/amber once, and indicator enable/brightness/interval persist
+  green/red/blue/amber once, and indicator enable/brightness/interval persist
   in NVS;
 - initializes one MCP2518FD on SPI2 and one on SPI3, with independent saved
   settings; defaults are 500 kbit/s arbitration, 2 Mbit/s data, 80% sample point;
 - **TDC Off by default**; host can set Off/Auto/Manual or run a TDCO sweep;
-- runs **BSTP over UART0** at 115200 8N1 **and native USB CDC**
-  (TinyUSB, `303a:4001`, `BusSpy CAN-FD`):
+- runs **BSTP over UART0** at 115200 8N1 **and native USB CDC0**
+  (TinyUSB, `303a:4002`, `BusSpy CAN-FD`); native USB **CDC1 mirrors the
+  text logs** so an OTG-only connection still has a serial console:
   HELLO, TX_FRAME, RX_FRAME (including F_TX echo), STAT, CFG_SET,
   CFG_CALIBRATE, CFG_ACK,
   CTRL/CTRL_ACK;
@@ -47,14 +49,83 @@ Product firmware (P0/P1 bring-up, no automatic test traffic):
 - supports controller offline/online and a full reset from the host;
 - retries MCP init/Normal mode when the 5 V rail is late; if it is still
   missing 2 minutes after boot and the setup AP has had no client for 30 s,
-  dims the OLED if present and deep-sleeps; reset or BOOT wakes it;
+  shows a sleep page and deep-sleeps; when both channels stay `NO ACK`
+  for 2 minutes without USB-host BSTP activity or a setup-AP client, it also
+  deep-sleeps; reset or BOOT wakes it;
 - monitors SPI health at runtime and reinitializes the controller if it
   disappears, reporting `DEVICE MISSING` in STAT while unavailable;
 - sends a zero-length standard probe frame `0x7F0` every 2 s. Three
   consecutive unacknowledged probes raise `NO ACK` (STAT err_state 5) - the
   bus has no active peer to acknowledge (or the ATA6560 5 V rail is missing
-  while SPI is still alive);
+  while SPI is still alive); the OLED shows `WAIT BUS` until the first probe
+  result and keeps `NO ACK` latched across automatic controller recovery until
+  a probe is acknowledged;
 - does **not** send periodic test frames; all traffic comes from the host.
+
+## OLED and RGB status state machine
+
+The SSD1306 OLED is monochrome. The color indicator is the separate GPIO48
+WS2812 LED. The OLED alternates between CAN-FD1 and CAN-FD2 once per second;
+the WS2812 shows one aggregate state for both controllers.
+
+OLED states are evaluated per channel in the following priority order:
+
+| Priority | OLED text | Condition | Meaning | WS2812 contribution |
+|---:|---|---|---|---|
+| 1 | `BUS FAIL` | MCP is not ready | Missing controller, SPI failure, or initialization failure | Red fault |
+| 2 | `OFFLINE` | Ready, but host/controller set the channel offline | Channel intentionally disabled | Off when all channels are offline; otherwise the other channel's state |
+| 3 | `LISTEN` | Ready, online, listen-only mode | Receive-only; probes are not sent | No fault/no-ACK flag |
+| 4 | `BUS FAULT` | Controller error-passive/bus-off flag is set, and the condition is not classified as `NO ACK` | Controller/bus fault with RX history | Red fault |
+| 5 | `NO ACK` | Probe no-ACK is latched, or a controller fault exists with no RX history | No active node acknowledged the bus probe | Magenta no-ACK |
+| 6 | `WAIT BUS` | Online and transmit-capable, but no acknowledged probe yet, or only 1-2 consecutive probe failures | Peer/ACK state not confirmed | Cyan wait |
+| 7 | `READY` | Online, transmit-capable, no fault/no-ACK, and the latest probe was acknowledged | Local controller ready and bus ACK confirmed | Green ready |
+
+`OFFLINE` means the host sent `CTRL_BUS_OFF` for that endpoint. The firmware
+aborts pending TX and puts the MCP2518FD in configuration mode, so the channel
+is silent and does not acknowledge frames. It does not mean the remote peer is
+offline. If both channels are offline, the WS2812 is off; if only one is offline,
+the LED follows the other channel.
+
+Boot-only screens (`BOOTING...`, `INIT...`, `SELF TEST`, and `STARTING`) are
+transient and do not use the per-channel priority table. The `SLEEP` screen is
+shown immediately before deep sleep, and the WS2812 is switched off.
+
+Blue is not an OLED state. It is a WS2812 activity overlay: a recent RX frame
+turns the LED blue, alternating with green when RX is the only activity, or
+with amber when RX and TX are both active. Fault, no-ACK, and `WAIT BUS` states
+suppress this activity overlay.
+
+`NO ACK` is normally raised after three consecutive failed `0x7F0` probes. It
+can also be selected earlier when a controller fault exists and the channel has
+no RX history. The firmware resets a controller after eight consecutive failed
+probes, but the `NO ACK` state remains latched across that automatic reset. A
+successful probe clears it. `BUS_OFF`, listen-only mode, or a full channel reset
+also clear the probe state; the OLED then shows `OFFLINE`, `LISTEN`, or
+`WAIT BUS` as applicable. If both channels remain in `NO ACK` for 2 minutes
+with no USB-host BSTP activity and no setup-AP client, the firmware shows
+`NO ACK / SLEEP`, switches off the RGB indicator, and enters deep sleep.
+RESET or BOOT wakes it and restarts the normal probe sequence.
+
+WS2812 priority and activity colors:
+
+| Priority | State | Color | Pattern |
+|---:|---|---|---|
+| 1 | Indicator disabled or deep sleep | Off | Solid |
+| 2 | All channels `OFFLINE` | Off | Solid |
+| 3 | Any channel `BUS FAIL` or `BUS FAULT` | Red | Solid |
+| 4 | No red fault, and any channel `NO ACK` | Magenta | Solid |
+| 5 | No fault/no-ACK, and any channel `WAIT BUS` | Cyan | Solid |
+| 6 | No fault/no-ACK/wait, RX and TX recently active | Blue / amber | Alternates every `interval_ms` |
+| 7 | No fault/no-ACK/wait, only RX recently active | Blue / green | Alternates every `interval_ms` |
+| 8 | No fault/no-ACK/wait, only TX recently active | Amber / green | Alternates every `interval_ms` |
+| 9 | No fault/no-ACK/wait and no recent activity | Green | Solid |
+
+`LISTEN` has no dedicated WS2812 color and follows the normal ready/activity
+colors. A single `OFFLINE` channel also has no dedicated color: the LED follows
+the other channel, while two offline channels turn it off. Recent activity means
+an RX or TX event within `2 x interval_ms`; the default interval is 1000 ms. Red
+has priority over magenta, magenta over cyan, and all three suppress RX/TX
+activity colors.
 
 Join the open `BusSpy-S3-<last 6 station-MAC hex digits>` setup AP (no AP
 password) and open
@@ -67,9 +138,14 @@ switched off before deep sleep (WS2812 latches its last color otherwise).
 Press RESET or BOOT to wake it again.
 
 The host can use either the CH343P UART (`/dev/ttyACM1`, 115200) or the
-native USB CDC port (`303a:4001`, `/dev/ttyACM*`). Native USB is preferred
-for data; CH343P is still required for flashing because the application CDC
-cannot enter the ROM download mode.
+native USB CDC0 port (`303a:4002`, `/dev/ttyACM*`). Native USB CDC0 is
+preferred for data; flashing uses the CH343P port. `CTRL_DOWNLOAD` puts the
+chip into the ROM download state, but the native application CDC does not
+re-enumerate as a ROM USB device. With two native CDC interfaces, use
+**CDC0/interface 0** in BusSpyTool for BSTP and **CDC1** (the second CDC, USB
+interface 2 on Linux) in a serial terminal for logs. BusSpyTool hides CDC1
+from its data-port list. Logs before USB initialization are available on
+UART0 only.
 
 See [`docs/TEST_REPORT.md`](../docs/TEST_REPORT.md) for the executed P0
 cases and results.
@@ -94,6 +170,22 @@ python -m BusSpyTool.cli send --usb /dev/ttyACM1 --id 123 --data "00 11 22"
 
 The GUI's **CAN-FD / TDC 配置** dialog defaults to `Off` and can run
 `测建议值`, which asks the firmware to sweep TDCO and return a recommendation.
+
+## Verified 2026-12-14
+
+- No-peer state on both endpoints: `NO ACK` remains latched across automatic
+  controller resets; TEC returns to zero after reset without flashing `READY`.
+- Both channels unattended in `NO ACK`: entered deep sleep after about 129 s
+  with `Entering deep sleep (both channels NO ACK)`; BOOT/EXT1 wake observed.
+- Dual-CDC firmware build and flash: PASS.
+- OTG-only log output: PASS; the second CDC (`/dev/ttyACM1`, USB interface 2)
+  continuously emitted firmware text logs while CDC0 remained the BSTP port.
+- Updated firmware build and flash: PASS.
+- OTG CDC0 text commands (`help`, `devinfo`, `stat`, `reset`): PASS.
+- `NO ACK` deep sleep with RTC-domain BOOT pull-up: PASS; USB stayed absent
+  after the sleep screen and did not re-enumerate until an external wake.
+- `CTRL_DOWNLOAD` software request: PASS; the chip entered ROM download state,
+  CH343P flashing with `--after=watchdog-reset` returned to the application.
 
 ## Verified 2026-12-11
 
@@ -124,8 +216,9 @@ The GUI's **CAN-FD / TDC 配置** dialog defaults to `Off` and can run
 
 ## Known limitations
 
-- Native USB CDC is the product data path; CH343P remains the flashing/log
-  console. UART0 BSTP logs still interleave and require host resync.
+- Native USB CDC0 is the product data path; CDC1 mirrors text logs. CH343P
+  remains the flashing/log console. UART0 BSTP logs still interleave and
+  require host resync; USB CDC1 keeps those logs separate from BSTP.
 - `Host Down` means no host BSTP packet for 3 s. Cycling slots are cleared and
   TX stops after that grace period, so a disconnected host cannot leave a
   stale transmitter running on the bus.

@@ -293,6 +293,7 @@ typedef struct {
     uint32_t tx_echo_count;
     uint32_t peak_load_permille;
     uint32_t bus_probe_fail;
+    bool bus_probe_seen;
     bool bus_fault;
     uint32_t jitter_us[JITTER_SAMPLES];
     uint32_t jitter_count;
@@ -530,6 +531,17 @@ bool bstp_link_bus_fault(uint8_t channel)
     const bool fault = ctx != NULL && ctx->stats.bus_fault;
     portEXIT_CRITICAL(&s_state_mux);
     return fault;
+}
+
+bool bstp_link_bus_ack_confirmed(uint8_t channel)
+{
+    channel_ctx_t *ctx = channel_context(channel);
+    portENTER_CRITICAL(&s_state_mux);
+    const bool confirmed = ctx != NULL && ctx->stats.bus_probe_seen &&
+                           ctx->stats.bus_probe_fail == 0 &&
+                           !ctx->stats.bus_fault;
+    portEXIT_CRITICAL(&s_state_mux);
+    return confirmed;
 }
 
 void bstp_link_note_tx(uint8_t channel, bool ok,
@@ -1374,6 +1386,7 @@ static void bus_health_task(void *arg)
             if (!channel_can_transmit(ctx)) {
                 portENTER_CRITICAL(&s_state_mux);
                 ctx->stats.bus_probe_fail = 0;
+                ctx->stats.bus_probe_seen = false;
                 ctx->stats.bus_fault = false;
                 portEXIT_CRITICAL(&s_state_mux);
             } else {
@@ -1382,13 +1395,15 @@ static void bus_health_task(void *arg)
                 };
                 const esp_err_t err = can_send(ctx, &probe);
                 portENTER_CRITICAL(&s_state_mux);
+                ctx->stats.bus_probe_seen = true;
                 if (err == ESP_OK) {
                     ctx->stats.bus_probe_fail = 0;
                     ctx->stats.bus_fault = false;
                 } else {
                     ctx->stats.bus_probe_fail++;
-                    ctx->stats.bus_fault =
-                        ctx->stats.bus_probe_fail >= BUS_PROBE_FAIL_LIMIT;
+                    if (ctx->stats.bus_probe_fail >= BUS_PROBE_FAIL_LIMIT) {
+                        ctx->stats.bus_fault = true;
+                    }
                 }
                 const bool recover =
                     ctx->stats.bus_probe_fail >= BUS_PROBE_RECOVER_LIMIT;
@@ -1402,7 +1417,6 @@ static void bus_health_task(void *arg)
                     if (reset == ESP_OK) {
                         portENTER_CRITICAL(&s_state_mux);
                         ctx->stats.bus_probe_fail = 0;
-                        ctx->stats.bus_fault = false;
                         portEXIT_CRITICAL(&s_state_mux);
                     }
                 }
@@ -1648,6 +1662,12 @@ static void download_mode_task(void *arg)
      * receive path across esp_restart(). */
     vTaskDelay(pdMS_TO_TICKS(500));
     ESP_LOGW(TAG, "Rebooting into ROM download mode");
+    vTaskDelay(pdMS_TO_TICKS(50));
+    const esp_err_t usb_err = usb_link_stop();
+    if (usb_err != ESP_OK) {
+        ESP_LOGE(TAG, "Could not stop USB before download: %s",
+                 esp_err_to_name(usb_err));
+    }
     REG_SET_BIT(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
     esp_restart();
     vTaskDelete(NULL);
@@ -1705,6 +1725,7 @@ static esp_err_t handle_can_control(uint8_t command, uint8_t channel)
             disarm_cyclic_deadlines(ctx);
             portENTER_CRITICAL(&s_state_mux);
             ctx->stats.bus_probe_fail = 0;
+            ctx->stats.bus_probe_seen = false;
             ctx->stats.bus_fault = false;
             portEXIT_CRITICAL(&s_state_mux);
         }
@@ -1904,7 +1925,9 @@ static void text_command(const char *line)
         clock_sync_get_status(&sync);
         const char *state = !ready ? "BUS FAIL" :
                             (offline ? "OFFLINE" :
-                             (stats.bus_fault ? "NO ACK" : "READY"));
+                             (stats.bus_fault ? "NO ACK" :
+                              (!stats.bus_probe_seen || stats.bus_probe_fail != 0
+                                   ? "WAIT BUS" : "READY")));
         length = snprintf(reply, sizeof(reply),
             "BusSpy %s\r\n"
             "channel=%u state=%s host=%s\r\n"
