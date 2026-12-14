@@ -99,6 +99,7 @@ static mcp2518fd_t s_devices[MCP2518FD_COUNT] = {
         .ctrl_mode = MCP_MODE_NORMAL,
         .first_rx = true,
     },
+#if MCP2518FD_COUNT > 1
     {
         .host = SPI3_HOST,
         .mosi_gpio = BOARD_SPI3_MOSI_GPIO,
@@ -116,6 +117,7 @@ static mcp2518fd_t s_devices[MCP2518FD_COUNT] = {
         .ctrl_mode = MCP_MODE_NORMAL,
         .first_rx = true,
     },
+#endif
 };
 
 mcp2518fd_t *mcp2518fd_get(unsigned index)
@@ -125,7 +127,11 @@ mcp2518fd_t *mcp2518fd_get(unsigned index)
 
 static esp_err_t lock_device(mcp2518fd_t *dev, bool require_ready)
 {
-    if (dev != &s_devices[0] && dev != &s_devices[1]) {
+    bool valid = false;
+    for (unsigned i = 0; i < MCP2518FD_COUNT; i++) {
+        valid = valid || dev == &s_devices[i];
+    }
+    if (!valid) {
         return ESP_ERR_INVALID_ARG;
     }
     taskENTER_CRITICAL(&dev->lock_mux);

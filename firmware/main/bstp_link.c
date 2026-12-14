@@ -23,7 +23,13 @@
 #include "wifi_portal.h"
 #define BSTP_MAGIC 0x50545342u
 #define BSTP_VERSION 1
+#if CONFIG_BUSSPY_HW_SINGLE_MCP
+#define HW_VERSION "BSP-HW-0.1.0"
+#define HW_PROFILE "ESP32-S3 + 1x MCP2518FD (single CAN-FD)"
+#else
 #define HW_VERSION "BSP-HW-0.2.0"
+#define HW_PROFILE "ESP32-S3 + 2x MCP2518FD (dual CAN-FD)"
+#endif
 #define BSTP_UART UART_NUM_0
 #define BSTP_BAUD 115200
 #define BSTP_BUF_SIZE 1024
@@ -135,7 +141,7 @@ static const bstp_endpoint_desc_t s_endpoints[] = {
      "CAN-FD 1"},
     {1, EP_BUS_CAN, false, EP_MODE_CLASSIC, 1000, 0, 0, "CAN 2.0B 1"},
     {2, EP_BUS_ETH, false, 0, 0, 0, 0, "Ethernet"},
-    {3, EP_BUS_CAN, true,
+    {3, EP_BUS_CAN, MCP2518FD_COUNT > 1,
      EP_MODE_CLASSIC | EP_MODE_FD | EP_MODE_ISO | EP_MODE_NON_ISO |
          EP_MODE_BRS | EP_MODE_LISTEN | EP_MODE_LOOPBACK,
      1000, 8000,
@@ -318,11 +324,14 @@ typedef struct {
 static channel_ctx_t s_channels[] = {
     {.channel = 0, .physical_index = 0,
      .opt_flags = CFG_OPT_ECHO_TX | CFG_OPT_AUTO_STATS},
+#if MCP2518FD_COUNT > 1
     {.channel = 3, .physical_index = 1,
      .opt_flags = CFG_OPT_ECHO_TX | CFG_OPT_AUTO_STATS},
+#endif
 };
 #define CAN_CHANNEL_COUNT (sizeof(s_channels) / sizeof(s_channels[0]))
-_Static_assert(MCP2518FD_COUNT == 2, "Dual CAN SKU requires two controllers");
+_Static_assert(MCP2518FD_COUNT == CAN_CHANNEL_COUNT,
+               "BSTP channels must match the hardware profile");
 
 /* Endpoint IDs are not physical indices. Unknown IDs must never fall back to
  * CAN1, including queries and malformed requests. */
@@ -330,7 +339,9 @@ static channel_ctx_t *channel_context(uint8_t channel)
 {
     switch (channel) {
     case 0: return &s_channels[0];
+#if MCP2518FD_COUNT > 1
     case 3: return &s_channels[1];
+#endif
     default: return NULL;
     }
 }
@@ -859,8 +870,7 @@ static void send_device_info(uint16_t seq)
 
     static const char model[] = "BusSpy CAN-FD";
     static const char hw_version[] = HW_VERSION;
-    static const char hw_profile[] =
-        "ESP32-S3 + 2x MCP2518FD (dual CAN-FD)";
+    static const char hw_profile[] = HW_PROFILE;
     (void)tlv_add(payload, &used, DEVT_MODEL, model,
                   (uint8_t)(sizeof(model) - 1));
     (void)tlv_add(payload, &used, DEVT_HW_VERSION, hw_version,
@@ -1373,7 +1383,7 @@ static void invalidate_channel_time(channel_ctx_t *ctx)
 {
     clock_sync_invalidate(ctx->physical_index);
     disarm_cyclic_deadlines(ctx);
-    if (ctx->physical_index == 0) {
+    if (ctx->physical_index == 0 && CAN_CHANNEL_COUNT > 1) {
         disarm_cyclic_deadlines(&s_channels[1]);
     }
 }
@@ -1870,10 +1880,10 @@ static void text_command(const char *line)
             "BusSpy %s\r\n"
             "model=BusSpy CAN-FD\r\n"
             "hardware=%s\r\n"
-            "profile=ESP32-S3 + 2x MCP2518FD (dual CAN-FD)\r\n"
+            "profile=%s\r\n"
             "serial=%s\r\n"
             "endpoints=%u (only present ones are routable)\r\n",
-            esp_app_get_description()->version, HW_VERSION, serial,
+            esp_app_get_description()->version, HW_VERSION, HW_PROFILE, serial,
             (unsigned)ENDPOINT_COUNT);
         for (size_t i = 0; i < ENDPOINT_COUNT && used > 0 &&
                used < (int)sizeof(reply); i++) {
@@ -1898,6 +1908,11 @@ static void text_command(const char *line)
                strcmp(line, "stat 3") == 0) {
         const uint8_t channel = strcmp(line, "stat 3") == 0 ? 3 : 0;
         channel_ctx_t *ctx = channel_context(channel);
+        if (ctx == NULL) {
+            length = snprintf(reply, sizeof(reply),
+                              "channel=%u present=0\r\n", channel);
+            return;
+        }
         channel_stats_t stats;
         portENTER_CRITICAL(&s_state_mux);
         stats = ctx->stats;
@@ -2107,7 +2122,6 @@ esp_err_t bstp_link_start(void)
             return ESP_ERR_NO_MEM;
         }
     }
-    ESP_LOGI(TAG, "BSTP dual CAN-FD endpoints 0/3 over UART0 at %d baud",
-             BSTP_BAUD);
+    ESP_LOGI(TAG, "BSTP %s over UART0 at %d baud", HW_PROFILE, BSTP_BAUD);
     return ESP_OK;
 }

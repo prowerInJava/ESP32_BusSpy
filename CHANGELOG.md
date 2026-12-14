@@ -5,6 +5,14 @@
 
 版本格式：`MAJOR.MINOR.PATCH.BUILD`
 
+## 固件 0.4.3 — 2026-12-14
+
+- 新增 single/dual MCP2518FD 与 sleep/no-sleep 正交构建变体，每版发布四个固件包；
+- 恢复 `BSP-HW-0.1.0` 单路编译配置，单路仅上报端点 0，双路上报端点 0/3；
+- `no-sleep` 同时禁用 MCP 5V 缺失和全通道 NO ACK 两条自动深休眠路径，适合台架无人值守；
+- 四变体使用独立 ESP-IDF 构建目录与 sdkconfig，固件包统一输出到 `firmware/build/`；
+- `developRD` 保持唯一主线，`build/single-mcp` / `build/dual-mcp` 仅作长期构建分支，禁止合入 `main`。
+
 ## 固件 0.4.2 — 2026-12-14
 
 - 修复 `CTRL_DOWNLOAD` 重启前未清理 TinyUSB/USB PHY 的问题；

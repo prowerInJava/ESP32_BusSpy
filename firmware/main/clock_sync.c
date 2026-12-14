@@ -117,8 +117,12 @@ bool clock_sync_sample(void)
     if (!read_sample(0, &master_tbc, &master_mid, &master_epoch)) {
         return false;
     }
+#if MCP2518FD_COUNT > 1
     const bool follower_ok = read_sample(1, &follower_tbc, &follower_mid,
                                          &follower_epoch);
+#else
+    const bool follower_ok = false;
+#endif
 
     taskENTER_CRITICAL(&s_lock);
     if (master_generation != s_master.generation) {

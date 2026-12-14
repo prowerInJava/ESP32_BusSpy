@@ -32,6 +32,11 @@ static EventGroupHandle_t s_status_events;
 #define WIFI_SETUP_DISCOVERY_WINDOW_MS 120000
 #define WIFI_SETUP_CLIENT_IDLE_TIMEOUT_MS 30000
 #define NO_ACK_SLEEP_TIMEOUT_MS 120000
+#if CONFIG_BUSSPY_HW_SINGLE_MCP
+#define CHANNEL_SUMMARY "CAN-FD 1"
+#else
+#define CHANNEL_SUMMARY "CAN-FD 1 + 2"
+#endif
 
 static void init_nvs(void)
 {
@@ -181,10 +186,11 @@ static void boot_step(const char *item, const char *result)
     vTaskDelay(pdMS_TO_TICKS(140));
 }
 
+#if CONFIG_BUSSPY_DEEP_SLEEP
 static void enter_deep_sleep(const char *reason, const char *line3,
                              const char *line4)
 {
-    show_status("BusSpy", "CAN-FD 1 + 2", line3, line4);
+    show_status("BusSpy", CHANNEL_SUMMARY, line3, line4);
     if (s_oled_ready) {
         const esp_err_t contrast_err = oled_set_contrast(0x7F);
         if (contrast_err != ESP_OK) {
@@ -218,15 +224,23 @@ static void enter_deep_sleep(const char *reason, const char *line3,
     rgb_status_sleep();
     esp_deep_sleep_start();
 }
+#endif
 
-static const uint8_t s_channels[MCP2518FD_COUNT] = {0, 3};
+static const uint8_t s_channels[MCP2518FD_COUNT] = {
+    0,
+#if MCP2518FD_COUNT > 1
+    3,
+#endif
+};
 static bool s_configured[MCP2518FD_COUNT];
 
 static void status_task(void *arg)
 {
     (void)arg;
     unsigned page = 0;
+#if CONFIG_BUSSPY_DEEP_SLEEP
     int64_t no_ack_since_us = 0;
+#endif
     while (true) {
         bool ready[MCP2518FD_COUNT];
         bool offline[MCP2518FD_COUNT];
@@ -237,7 +251,10 @@ static void status_task(void *arg)
         bool wait_bus[MCP2518FD_COUNT];
         uint32_t rx[MCP2518FD_COUNT], tx[MCP2518FD_COUNT], fail[MCP2518FD_COUNT];
         bool any_ready = false, any_fault = false, any_no_ack = false;
-        bool any_wait = false, all_offline = true, all_no_ack = true;
+        bool any_wait = false, all_offline = true;
+#if CONFIG_BUSSPY_DEEP_SLEEP
+        bool all_no_ack = true;
+#endif
         for (unsigned i = 0; i < MCP2518FD_COUNT; i++) {
             mcp2518fd_t *dev = mcp2518fd_get(i);
             bstp_link_get_counters(s_channels[i], &rx[i], &tx[i], &fail[i]);
@@ -262,8 +279,10 @@ static void status_task(void *arg)
             any_no_ack |= no_ack[i];
             any_wait |= wait_bus[i];
             all_offline = all_offline && ready[i] && offline[i];
+#if CONFIG_BUSSPY_DEEP_SLEEP
             all_no_ack = all_no_ack && ready[i] && !offline[i] &&
                          !listen[i] && no_ack[i];
+#endif
         }
         (void)clock_sync_sample();
         rgb_status_set_bus_state(any_ready, any_fault, any_no_ack,
@@ -288,6 +307,7 @@ static void status_task(void *arg)
         const char *tdc = mode == MCP_TDC_AUTO ? "AUTO" :
                           mode == MCP_TDC_MANUAL ? "MAN" : "OFF";
         const bool host_connected = bstp_link_host_connected();
+#if CONFIG_BUSSPY_DEEP_SLEEP
         const int64_t now_us = esp_timer_get_time();
         const bool ap_client_connected =
             s_status_events != NULL &&
@@ -301,8 +321,9 @@ static void status_task(void *arg)
         if (no_ack_since_us != 0 &&
             now_us - no_ack_since_us >=
                 (int64_t)NO_ACK_SLEEP_TIMEOUT_MS * 1000) {
-            enter_deep_sleep("both channels NO ACK", "NO ACK", "SLEEP");
+            enter_deep_sleep("all channels NO ACK", "NO ACK", "SLEEP");
         }
+#endif
         ESP_LOGI(TAG, "CAN-FD %u (CH%u): %s %s TDC=%s RX=%lu TX=%lu ERR=%lu SYNC=%s",
                  page + 1, s_channels[page], state, detail, tdc,
                  (unsigned long)rx[page], (unsigned long)tx[page],
@@ -465,8 +486,13 @@ static void start_boot_button_task(void)
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "BusSpy product firmware %s starting (reset=%d wake=%d)",
-             esp_app_get_description()->version,
+#if CONFIG_BUSSPY_DEEP_SLEEP
+    static const char power_policy[] = "auto-sleep";
+#else
+    static const char power_policy[] = "no-sleep";
+#endif
+    ESP_LOGI(TAG, "BusSpy product firmware %s starting (%s, reset=%d wake=%d)",
+             esp_app_get_description()->version, power_policy,
              (int)esp_reset_reason(),
              (unsigned)esp_sleep_get_wakeup_causes());
 
@@ -485,7 +511,7 @@ void app_main(void)
                  esp_err_to_name(oled_err));
     }
     show_boot_screen();
-    show_status("BusSpy", "CAN-FD 1 + 2", "INIT...", "");
+    show_status("BusSpy", CHANNEL_SUMMARY, "INIT...", "");
     clock_sync_reset();
 
     s_status_events = xEventGroupCreate();
@@ -509,8 +535,10 @@ void app_main(void)
     }
 
     // A missing controller must not prevent the other channel from starting.
+#if CONFIG_BUSSPY_DEEP_SLEEP
     const int64_t power_wait_start = esp_timer_get_time();
     int64_t last_ap_client_us = power_wait_start;
+#endif
     uint32_t mcp_attempt = 0;
     bool initialized[MCP2518FD_COUNT] = {false};
     while (true) {
@@ -527,11 +555,16 @@ void app_main(void)
             }
         }
         if (any_ready) {
-            rgb_status_set_mcp_state(true, !initialized[0] || !initialized[1]);
+            bool init_fault = false;
+            for (unsigned i = 0; i < MCP2518FD_COUNT; i++) {
+                init_fault = init_fault || !initialized[i];
+            }
+            rgb_status_set_mcp_state(true, init_fault);
             break;
         }
         rgb_status_set_mcp_state(false, true);
         mcp_attempt++;
+#if CONFIG_BUSSPY_DEEP_SLEEP
         const int64_t now_us = esp_timer_get_time();
         const int64_t waited_ms = (now_us - power_wait_start) / 1000;
         const bool ap_client_connected =
@@ -547,17 +580,20 @@ void app_main(void)
             enter_deep_sleep("MCP 5V absent; setup AP idle", "SLEEP",
                              "RESET/BOOT");
         }
+#endif
         boot_step("MCP2518", "RETRY");
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 
     boot_step("CAN-FD 1", initialized[0] ? "OK" : "FAIL");
+#if MCP2518FD_COUNT > 1
     boot_step("CAN-FD 2", initialized[1] ? "OK" : "FAIL");
+#endif
     const bool clock_ok = clock_sync_sample();
     boot_step("CLOCK", clock_ok ? "OK" : "WARN");
     (void)clock_ref_start();
     boot_step("USB", usb_ok ? "OK" : "WARN");
-    show_status("BusSpy", "CAN-FD 1 + 2", "STARTING", "");
+    show_status("BusSpy", CHANNEL_SUMMARY, "STARTING", "");
     for (unsigned i = 0; i < MCP2518FD_COUNT; i++) {
         char rx_name[16], monitor_name[16];
         snprintf(rx_name, sizeof(rx_name), "can%u_rx", i + 1);

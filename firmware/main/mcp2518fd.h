@@ -6,8 +6,13 @@
 
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
+#include "sdkconfig.h"
 
+#if CONFIG_BUSSPY_HW_SINGLE_MCP
+#define MCP2518FD_COUNT 1
+#else
 #define MCP2518FD_COUNT 2
+#endif
 #define MCP2518FD_MAX_DATA 64
 
 typedef struct mcp2518fd mcp2518fd_t;
