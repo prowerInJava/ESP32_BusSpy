@@ -9,7 +9,7 @@ runs.
 
 Usage:
     DISPLAY=:1 python -m BusSpyTool.tools.ui_acceptance_031 \
-        --dbc native/fixtures/test.dbc --out docs/evidence/0.4.1/ui
+        --dbc native/fixtures/test.dbc --out docs/evidence/0.4.2/ui
 """
 from __future__ import annotations
 

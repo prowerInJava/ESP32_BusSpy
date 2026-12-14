@@ -5,6 +5,12 @@
 
 版本格式：`MAJOR.MINOR.PATCH.BUILD`
 
+## 固件 0.4.2 — 2026-12-14
+
+- 修复 `CTRL_DOWNLOAD` 重启前未清理 TinyUSB/USB PHY 的问题；
+- 明确本板软件下载后需使用 CH343P 烧录，原生应用 CDC 不会枚举成 ROM 设备；
+- `--after=watchdog-reset` 通过 CH343P 烧录后自动回到应用。
+
 ## 1.1.0.1 — 2026-12-14
 
 - 固件升级至 0.4.1，硬件标识保持 `BSP-HW-0.2.0`；

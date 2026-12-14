@@ -1662,6 +1662,12 @@ static void download_mode_task(void *arg)
      * receive path across esp_restart(). */
     vTaskDelay(pdMS_TO_TICKS(500));
     ESP_LOGW(TAG, "Rebooting into ROM download mode");
+    vTaskDelay(pdMS_TO_TICKS(50));
+    const esp_err_t usb_err = usb_link_stop();
+    if (usb_err != ESP_OK) {
+        ESP_LOGE(TAG, "Could not stop USB before download: %s",
+                 esp_err_to_name(usb_err));
+    }
     REG_SET_BIT(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
     esp_restart();
     vTaskDelete(NULL);

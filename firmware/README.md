@@ -139,12 +139,13 @@ Press RESET or BOOT to wake it again.
 
 The host can use either the CH343P UART (`/dev/ttyACM1`, 115200) or the
 native USB CDC0 port (`303a:4002`, `/dev/ttyACM*`). Native USB CDC0 is
-preferred for data; CH343P is still required for flashing because the
-application CDC cannot enter the ROM download mode. With two native CDC
-interfaces, use **CDC0/interface 0** in BusSpyTool for BSTP and **CDC1** (the
-second CDC, USB interface 2 on Linux) in a serial terminal for logs.
-BusSpyTool hides CDC1 from its data-port list. Logs before USB initialization
-are available on UART0 only.
+preferred for data; flashing uses the CH343P port. `CTRL_DOWNLOAD` puts the
+chip into the ROM download state, but the native application CDC does not
+re-enumerate as a ROM USB device. With two native CDC interfaces, use
+**CDC0/interface 0** in BusSpyTool for BSTP and **CDC1** (the second CDC, USB
+interface 2 on Linux) in a serial terminal for logs. BusSpyTool hides CDC1
+from its data-port list. Logs before USB initialization are available on
+UART0 only.
 
 See [`docs/TEST_REPORT.md`](../docs/TEST_REPORT.md) for the executed P0
 cases and results.
@@ -183,6 +184,8 @@ The GUI's **CAN-FD / TDC 配置** dialog defaults to `Off` and can run
 - OTG CDC0 text commands (`help`, `devinfo`, `stat`, `reset`): PASS.
 - `NO ACK` deep sleep with RTC-domain BOOT pull-up: PASS; USB stayed absent
   after the sleep screen and did not re-enumerate until an external wake.
+- `CTRL_DOWNLOAD` software request: PASS; the chip entered ROM download state,
+  CH343P flashing with `--after=watchdog-reset` returned to the application.
 
 ## Verified 2026-12-11
 

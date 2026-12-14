@@ -76,6 +76,13 @@ esp_err_t usb_link_start(void)
     return ESP_OK;
 }
 
+esp_err_t usb_link_stop(void)
+{
+    s_dtr = false;
+    esp_log_set_vprintf(vprintf);
+    return tinyusb_driver_uninstall();
+}
+
 bool usb_link_connected(void)
 {
     return s_dtr;

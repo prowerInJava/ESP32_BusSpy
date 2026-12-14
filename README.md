@@ -32,14 +32,14 @@ ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / 
 | BSTP 协议 / 传输层 / 数据库 | ✅ 已实现；以目标 commit 的回归结果为准 |
 | 模拟设备 | ✅ 可用，**无硬件也能完整演示** |
 | 信号收发 / E2E | ✅ 发送页支持按 DBC/ARXML 报文编辑信号、编码为原始帧；E2E 从 ARXML `END-TO-END-PROTECTION-SET` 自动解析，旧式 G 与标准 Profile 1/2/4/5/6/7/11/22 的 TX Protect/RX Check 已接入，含 `Fault=crc/counter` 注入、counter 连续性检查与参考向量；固件周期槽支持 P01/P11 pre-TX。详见 [`docs/E2E_PROFILES.md`](docs/E2E_PROFILES.md) |
-| ESP32 固件 | 🧪 双 MCP2518FD 软件适配完成，固件 `0.4.1` 已通过 ESP-IDF v6.1.1 构建和烧录；0.4.0 双路内部 Loopback、端点 0/3、独立状态和 `clock_valid=True` 已验证。外部总线中 MFD2→TFD2 通过 FD/BRS 双向与 50 帧压力测试，MFD1→TFD1 仍有发送错误，实机链路验收尚未完成 |
-| 多路 CAN / W5500 | ⏳ 双路 CAN-FD 的固件、上位机和协议适配完成；外部链路问题待隔离，另外 4 路 CAN、W5500 固件、并发负载与双路硬件长时验收仍未完成 |
+| ESP32 固件 | 🧪 双 MCP2518FD 软件适配完成，固件 `0.4.2` 已通过 ESP-IDF v6.1.1 构建和烧录；双路内部 Loopback、端点 0/3、独立状态和 `clock_valid=True` 已验证。同星 CH0/CH1 各 20 帧 FD/BRS 双向收发通过、`tx_fail=0`，外部总线长时验收仍待完成 |
+| 多路 CAN / W5500 | ⏳ 双路 CAN-FD 的固件、上位机和协议适配完成，同星基础收发通过；另外 4 路 CAN、W5500 固件、并发负载与双路硬件长时验收仍未完成 |
 | ASC/BLF 录制 | ⏳ 目前只有有限 Trace 缓冲导出 CSV；实时 ASC 尚未实现，BLF 读写范围未决定 |
 | 构建/烧录环境 | Linux 工作站见 [`docs/LINUX_WORKSTATION.md`](docs/LINUX_WORKSTATION.md)；macOS 使用 [`docs/MACOS_BUILD_FLASH.md`](docs/MACOS_BUILD_FLASH.md)，支持 ESP-IDF v6.1.1 |
 | 能力基线（对齐同星 CAN-FD） | 📋 [`docs/TOSUN_PARITY.md`](docs/TOSUN_PARITY.md)，含 IniMap 反编译结论与分阶段验收 |
 | P0 测试计划（单路 CAN-FD） | 📋 [`docs/P0_TEST_PLAN.md`](docs/P0_TEST_PLAN.md)，内部回环 / ZQWL 对端 / 5–8 Mbps 分级；对端工具 `tools/zqwl_peer.py` |
 
-上位机与固件版本分开管理；固件版本由 `firmware/VERSION` 定义（当前 `0.4.1`），上位机版本由
+上位机与固件版本分开管理；固件版本由 `firmware/VERSION` 定义（当前 `0.4.2`），上位机版本由
 根目录 `HOST_VERSION` 定义（当前 `1.1.0.1`，变更见 [`CHANGELOG.md`](CHANGELOG.md)）；
 当前开发原型硬件版本为 `BSP-HW-0.2.0`，由设备在 `DEVICE_INFO` 中上报。
 
@@ -54,12 +54,18 @@ python -m BusSpyTool.cli wifi --usb /dev/ttyACM0 --off     # 关闭（默认）
 python -m BusSpyTool.cli wifi --usb /dev/ttyACM0 --power 8 # 最大 8 dBm
 ```
 
-免按键烧录（固件收到命令后重启进 ROM 下载模式）：
+软件请求进入 ROM 下载模式（原生 USB 会断开，但本板不会枚举成 `303a:1001`）：
 
 ```bash
 python -m BusSpyTool.cli download --usb /dev/ttyACM0
 ```
-烧录时用 `--after=watchdog-reset`，烧完会自动回到应用。
+
+本板应通过 **CH343P USB-UART 口** 烧录；`--after=watchdog-reset` 会在烧完后自动回到应用：
+
+```bash
+esptool --chip esp32s3 --port <CH343P串口> --before no-reset \
+  --after watchdog-reset write-flash @firmware/build/flash_args
+```
 
 开启前界面会弹出 CAN 干扰警告：实测本板 Wi-Fi 打开时 2.4 GHz 射频会完全压制
 CAN 总线（设备 NO ACK、对端 0 帧），关闭后立即恢复。做总线测试或正式验收前
@@ -192,12 +198,12 @@ BusSpyTool/
 
 ## 硬件产品架构与当前器件边界
 
-产品系统架构按 3 路独立 CAN2.0B、2 路独立 CAN-FD 和 W5500 规划。当前正在把第二路 MCP2518FD 接入固件与上位机，端点固定为 0/3；双路构建和硬件验收尚未完成。产品 GPIO/SPI 预留方案已列出，并保持当前 CAN-FD 1 引脚不变；PCB 定版前仍须核对 2025-V1.4 板级资料并完成接口/供电及并发吞吐验证。
+产品系统架构按 3 路独立 CAN2.0B、2 路独立 CAN-FD 和 W5500 规划。当前双路 CAN-FD 已按端点 0/3 完成固件、上位机和协议适配，同星基础收发通过；外部总线长时验收仍待完成。产品 GPIO/SPI 预留方案已列出，并保持当前 CAN-FD 1 引脚不变；PCB 定版前仍须核对 2025-V1.4 板级资料并完成接口/供电及并发吞吐验证。
 
 | 件 | 型号 | 备注 |
 |---|---|---|
 | 主控 | ESP32-S3 N16R8（当前评估对象） | **Octal PSRAM 在芯片层面占用 GPIO 33–37**（模块仅引出 35–37）；仅 1 个 TWAI 和 2 个通用 SPI 主机，五路全负载能力待验证 |
-| CAN-FD | 最终目标 2 路；双路适配中 | 两路均为 MCP2518FD，端点 0/3；双路吞吐与硬件验收待验证 |
+| CAN-FD | 最终目标 2 路；双路适配完成 | 两路均为 MCP2518FD，端点 0/3；同星基础收发通过，长时验收待验证 |
 | CAN 2.0B | 最终目标 3 路 | 1 路计划用内置 TWAI，另外 2 路需外部控制器；通道 ID 已预留，驱动未实现 |
 | 以太网 | W5500 | **专用于被测网络**（接被测 ECU），不接上位机 |
 | 显示 | 0.96 英寸 I2C OLED | I2C 预留 GPIO 8/7；可与模式控制 GPIO 扩展器共总线；控制器版本以实物核对 |
