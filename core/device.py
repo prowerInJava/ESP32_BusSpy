@@ -104,6 +104,15 @@ class DeviceCapabilities:
         return "-"
 
     @property
+    def power_policy_text(self) -> str:
+        policy = self.info.power_policy if self.info else ""
+        if policy == "auto-sleep":
+            return "自动深睡"
+        if policy == "no-sleep":
+            return "免深睡"
+        return "电源策略未知"
+
+    @property
     def source_text(self) -> str:
         if self.source == "device":
             return "设备确认"
@@ -280,9 +289,9 @@ class Device:
                 self.channel_counters.setdefault(channel, Counters())
                 self.stats_by_channel.setdefault(channel, Stat(channel=channel))
                 self.rates_by_channel.setdefault(channel, (0.0, 0.0))
-        logger.info("设备能力：%s / %s / %d 个 present 端点",
+        logger.info("设备能力：%s / %s / %d 个 present 端点 / %s",
                     info.model or "?", info.hw_version or "?",
-                    len(info.present_endpoints))
+                    len(info.present_endpoints), self.capabilities.power_policy_text)
 
     def disconnect(self):
         if not self.connected:

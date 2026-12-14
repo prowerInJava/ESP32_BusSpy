@@ -99,6 +99,13 @@
 #define DEVT_SERIAL 4
 #define DEVT_ENDPOINT 5
 #define DEVT_FIRMWARE 6
+#define DEVT_POWER_POLICY 7
+
+#if CONFIG_BUSSPY_DEEP_SLEEP
+#define POWER_POLICY "auto-sleep"
+#else
+#define POWER_POLICY "no-sleep"
+#endif
 
 #define EP_BUS_CAN 0
 #define EP_BUS_ETH 1
@@ -871,6 +878,7 @@ static void send_device_info(uint16_t seq)
     static const char model[] = "BusSpy CAN-FD";
     static const char hw_version[] = HW_VERSION;
     static const char hw_profile[] = HW_PROFILE;
+    static const char power_policy[] = POWER_POLICY;
     (void)tlv_add(payload, &used, DEVT_MODEL, model,
                   (uint8_t)(sizeof(model) - 1));
     (void)tlv_add(payload, &used, DEVT_HW_VERSION, hw_version,
@@ -880,6 +888,8 @@ static void send_device_info(uint16_t seq)
     const esp_app_desc_t *desc = esp_app_get_description();
     (void)tlv_add(payload, &used, DEVT_FIRMWARE, desc->version,
                   (uint8_t)strlen(desc->version));
+    (void)tlv_add(payload, &used, DEVT_POWER_POLICY, power_policy,
+                  (uint8_t)(sizeof(power_policy) - 1));
 
     uint8_t mac[6] = {0};
     char serial[13] = {0};
@@ -1881,10 +1891,11 @@ static void text_command(const char *line)
             "model=BusSpy CAN-FD\r\n"
             "hardware=%s\r\n"
             "profile=%s\r\n"
+            "power_policy=%s\r\n"
             "serial=%s\r\n"
             "endpoints=%u (only present ones are routable)\r\n",
-            esp_app_get_description()->version, HW_VERSION, HW_PROFILE, serial,
-            (unsigned)ENDPOINT_COUNT);
+            esp_app_get_description()->version, HW_VERSION, HW_PROFILE,
+            POWER_POLICY, serial, (unsigned)ENDPOINT_COUNT);
         for (size_t i = 0; i < ENDPOINT_COUNT && used > 0 &&
                used < (int)sizeof(reply); i++) {
             const int n = snprintf(reply + used,

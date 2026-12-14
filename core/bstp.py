@@ -689,6 +689,7 @@ class DeviceInfo:
     serial: str = ""
     firmware: str = ""
     endpoints: Dict[int, EndpointInfo] = field(default_factory=dict)
+    power_policy: str = ""
 
     @property
     def present_endpoints(self) -> List[EndpointInfo]:
@@ -702,7 +703,7 @@ class DeviceInfo:
         items: List[bytes] = []
         for tag, text in ((1, self.model), (2, self.hw_version),
                           (3, self.hw_profile), (4, self.serial),
-                          (6, self.firmware)):
+                          (6, self.firmware), (7, self.power_policy)):
             if not text:
                 continue
             blob = text.encode("utf-8")
@@ -769,6 +770,8 @@ class DeviceInfo:
                 info.serial = value.decode("utf-8", "replace")
             elif tag == 6:
                 info.firmware = value.decode("utf-8", "replace")
+            elif tag == 7:
+                info.power_policy = value.decode("utf-8", "replace")
             # Unknown TLV types are ignored for forward compatibility.
         if len(info.endpoints) != count:
             raise BstpError(

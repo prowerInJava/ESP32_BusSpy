@@ -182,6 +182,7 @@ def cmd_devinfo(args) -> int:
             print(f"型号        {info.model or '-'}")
             print(f"硬件版本    {info.hw_version or '-'}")
             print(f"硬件 profile {info.hw_profile or '-'}")
+            print(f"电源策略    {caps.power_policy_text}")
             print(f"序列号      {info.serial or '-'}")
             for endpoint in info.present_endpoints:
                 print(f"  端点 {endpoint.endpoint_id}  {endpoint.label}  "

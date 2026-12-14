@@ -326,21 +326,6 @@ class Harness:
         if not self.peer:
             check("HW-11", "filters", None, "no peer")
             return
-        self.device.set_filters([bstp.FilterEntry(can_id=0x123, mask=0x7FF)])
-        time.sleep(0.2)
-        self.clear_frames()
-        for _ in range(10):
-            self.peer_send(0x124, bytes(8))
-        for _ in range(10):
-            self.peer_send(0x123, bytes(8))
-        time.sleep(0.6)
-        with self.frames_lock:
-            blocked = sum(1 for frame in self.frames if frame.can_id == 0x124)
-            passed = sum(1 for frame in self.frames if frame.can_id == 0x123)
-        self.device.set_filters([], bstp.FilterTarget.HARDWARE,
-                                bstp.FilterAction.CLEAR)
-        check("HW-11", "hardware filter", blocked == 0 and passed >= 8,
-              f"blocked={blocked} passed={passed}")
         self.device.set_filters(
             [bstp.FilterEntry(can_id=0x123, mask=0x7FF)],
             bstp.FilterTarget.SOFTWARE, bstp.FilterAction.ADD)
@@ -352,10 +337,26 @@ class Harness:
         with self.frames_lock:
             delivered = sum(1 for frame in self.frames
                             if frame.can_id == 0x124)
+        filtered = self.device.filtered_frames - before
         self.device.clear_software_filters()
         check("HW-11", "software filter",
-              delivered == 0 and self.device.filtered_frames > before,
-              f"delivered={delivered}")
+              delivered == 0 and filtered == 10,
+              f"delivered={delivered} filtered={filtered}")
+        self.device.set_filters([bstp.FilterEntry(can_id=0x123, mask=0x7FF)])
+        time.sleep(0.2)
+        self.clear_frames()
+        for _ in range(10):
+            self.peer_send(0x124, bytes(8))
+        for _ in range(10):
+            self.peer_send(0x123, bytes(8))
+        time.sleep(0.6)
+        with self.frames_lock:
+            blocked = sum(1 for frame in self.frames if frame.can_id == 0x124)
+            passed = sum(1 for frame in self.frames if frame.can_id == 0x123)
+        check("HW-11", "hardware filter", blocked == 0 and passed >= 8,
+              f"blocked={blocked} passed={passed}")
+        self.device.set_filters([], bstp.FilterTarget.HARDWARE,
+                                bstp.FilterAction.CLEAR)
 
     def hw12_13(self):
         group = E2EGroup("Guard", "11", data_id=0x123, data_id_mode=3)

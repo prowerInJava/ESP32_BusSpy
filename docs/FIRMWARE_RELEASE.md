@@ -26,9 +26,10 @@ firmware/VERSION
 [`DESIGN.md`](DESIGN.md)。
 
 后续每个固件 Release 必须注明目标硬件 profile/版本及其 endpoint 清单。
-当前 `GET_DEVICE_INFO`/`DEVICE_INFO` 已上报硬件版本、profile、固件版本和逐端点
-能力；双路 profile 的已装配端点为 0 和 3，单路 profile 仅端点 0。上位机使用
-协议版本、能力位和设备清单，不用固件语义版本号猜测端点。
+当前 `GET_DEVICE_INFO`/`DEVICE_INFO` 已上报硬件版本、profile、固件版本、电源策略和逐端点
+能力；双路 profile 的已装配端点为 0 和 3，单路 profile 仅端点 0。电源策略使用独立
+TLV（tag 7）：`auto-sleep` 表示启用自动深睡，`no-sleep` 表示禁用自动深睡，硬件版本号
+不因此改变。上位机使用协议版本、能力位和设备清单，不用固件语义版本号猜测端点或电源策略。
 
 ## Wi-Fi 射频策略（0.3.1 起）
 

@@ -550,7 +550,9 @@ class MainWindow(tb.Window):
         self._apply_capabilities(device.capabilities)
         self.connect_btn.configure(state="disabled")
         self.disconnect_btn.configure(state="normal")
-        self.status_conn.configure(text=f"已连接  {self._device_text()}",
+        policy = (self.capabilities.power_policy_text
+                  if self.capabilities is not None else "电源策略未知")
+        self.status_conn.configure(text=f"已连接  {self._device_text()}  ·  {policy}",
                                    bootstyle="success")
         self.after(1200, self._sync_wifi_from_device)
 
@@ -565,6 +567,7 @@ class MainWindow(tb.Window):
             "version": (info.hw_version if info else ""),
             "model": (info.model if info else ""),
             "serial": (info.serial if info else ""),
+            "power_policy": (info.power_policy if info else ""),
             "endpoints": sorted(capabilities.available_channels),
         }
         return {key: value for key, value in snapshot.items() if value != ""}
@@ -1652,6 +1655,8 @@ class MainWindow(tb.Window):
         """Rows shown in the About dialog; device values come from DEVICE_INFO."""
         capabilities = getattr(self, "capabilities", None)
         info = capabilities.info if capabilities is not None else None
+        power_policy = (capabilities.power_policy_text
+                        if capabilities is not None else "电源策略未知")
         if info is not None and capabilities.source == "device":
             hardware = (f"{info.model or '?'} / "
                         f"{info.hw_version or '?'}")
@@ -1675,6 +1680,7 @@ class MainWindow(tb.Window):
             ("硬件", hardware),
             ("端点", endpoints),
             ("硬件配置", profile),
+            ("电源策略", power_policy),
             ("上位机", app_meta.host_version_text()),
             ("固件", app_meta.firmware_version_text(self.device)),
             ("协议", f"{app_meta.PROTOCOL_NAME} v{app_meta.PROTOCOL_VERSION}"),

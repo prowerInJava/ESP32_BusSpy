@@ -1,0 +1,88 @@
+{
+  "variant": "single-sleep",
+  "checks": [
+    {
+      "name": "USB connect",
+      "ok": true,
+      "detail": "/dev/ttyACM0"
+    },
+    {
+      "name": "firmware version",
+      "ok": true,
+      "detail": "0.4.3"
+    },
+    {
+      "name": "hardware profile",
+      "ok": true,
+      "detail": "BSP-HW-0.1.0"
+    },
+    {
+      "name": "endpoint list",
+      "ok": true,
+      "detail": "[0]"
+    },
+    {
+      "name": "endpoint 3 rejected",
+      "ok": true,
+      "detail": "single profile"
+    },
+    {
+      "name": "endpoint 0 configure",
+      "ok": true,
+      "detail": "ConfigAck(status=0, tdc_mode=1, tdc_offset=0, sample_point=80, arb_kbps=500, data_kbps=2000, recommended=-1, ctrl_type=1, ctrl_mode=0, filter_count=0, opt_flags=3, arb_nbcfg=4067075, data_nbcfg=918275, channel=0)"
+    },
+    {
+      "name": "endpoint 0 TOSUN->BusSpy FD/BRS",
+      "ok": false,
+      "detail": "RX 0/20"
+    },
+    {
+      "name": "endpoint 0 BusSpy->TOSUN FD/BRS",
+      "ok": false,
+      "detail": "TX 0/20 sync=0/20"
+    },
+    {
+      "name": "endpoint 0 no TX errors",
+      "ok": false,
+      "detail": "tx_fail=39"
+    },
+    {
+      "name": "endpoint 0 clock valid",
+      "ok": true,
+      "detail": "True"
+    },
+    {
+      "name": "GUI connected to hardware",
+      "ok": true,
+      "detail": "已连接  USB /dev/ttyACM0"
+    }
+  ],
+  "channels": {
+    "0": {
+      "rx": 0,
+      "tx": 0,
+      "tx_fail": 39,
+      "clock_valid": true
+    }
+  },
+  "device_info": {
+    "version": "0.4.3",
+    "hardware": "BSP-HW-0.1.0",
+    "profile": "ESP32-S3 + 1x MCP2518FD (single CAN-FD)",
+    "serial": "C49E7E38477C",
+    "endpoints": [
+      0
+    ]
+  },
+  "gui_status": "已连接  USB /dev/ttyACM0",
+  "gui_hardware": {
+    "source": "device",
+    "profile": "ESP32-S3 + 1x MCP2518FD (single CAN-FD)",
+    "version": "BSP-HW-0.1.0",
+    "model": "BusSpy CAN-FD",
+    "serial": "C49E7E38477C",
+    "endpoints": [
+      0
+    ]
+  }
+}

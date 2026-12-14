@@ -1,0 +1,7 @@
+{
+  "variant": "dual-sleep",
+  "expect_sleep": true,
+  "observed_sleep": false,
+  "monitor_seconds": 140,
+  "ok": false
+}

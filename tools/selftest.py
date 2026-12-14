@@ -759,11 +759,13 @@ def test_device_info():
                            hw_profile="ESP32-S3 + MCP2518FD",
                            serial="AABBCCDDEEFF",
                            firmware="0.3.1",
+                           power_policy="no-sleep",
                            endpoints={0: ep0, 1: ep1})
     back = bstp.DeviceInfo.decode(info.encode())
     check("DEVICE_INFO model", back.model == info.model)
     check("DEVICE_INFO hw version", back.hw_version == "BSP-HW-0.2.0")
     check("DEVICE_INFO firmware", back.firmware == "0.3.1")
+    check("DEVICE_INFO power policy", back.power_policy == "no-sleep")
     check("DEVICE_INFO serial", back.serial == "AABBCCDDEEFF")
     check("DEVICE_INFO endpoint count", len(back.endpoints) == 2)
     check("DEVICE_INFO present only", [ep.endpoint_id for ep in
@@ -817,6 +819,10 @@ def test_device_info():
     check("caps can_tx present", caps.can_tx(0))
     check("caps rejects absent", not caps.can_tx(1) and
           not caps.can_configure(1))
+    check("caps power policy text", caps.power_policy_text == "免深睡")
+    legacy_policy = DeviceCapabilities("legacy", False,
+                                       bstp.DeviceInfo()).power_policy_text
+    check("caps missing power policy", legacy_policy == "电源策略未知")
 
     legacy = DeviceCapabilities("legacy", False, back)
     check("legacy enables CAN-FD 1", legacy.is_present(0) and legacy.can_tx(0))
