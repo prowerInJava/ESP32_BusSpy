@@ -1,3 +1,6 @@
+#include <stdarg.h>
+#include <stdio.h>
+
 #include "usb_link.h"
 
 #include "esp_check.h"
@@ -11,6 +14,24 @@
 
 static const char *TAG = "usb_link";
 static volatile bool s_dtr;
+
+static int mirrored_log_vprintf(const char *format, va_list args)
+{
+    char buffer[512];
+    va_list copy;
+    va_copy(copy, args);
+    const int length = vsnprintf(buffer, sizeof(buffer), format, copy);
+    va_end(copy);
+    if (length > 0) {
+        const size_t count = (size_t)length < sizeof(buffer)
+                                 ? (size_t)length
+                                 : sizeof(buffer) - 1;
+        (void)tinyusb_cdcacm_write_queue(TINYUSB_CDC_ACM_1,
+                                        (const uint8_t *)buffer, count);
+        (void)tinyusb_cdcacm_write_flush(TINYUSB_CDC_ACM_1, 0);
+    }
+    return vfprintf(stdout, format, args);
+}
 
 static void cdc_rx_cb(int itf, cdcacm_event_t *event)
 {
@@ -44,7 +65,14 @@ esp_err_t usb_link_start(void)
     };
     ESP_RETURN_ON_ERROR(tinyusb_cdcacm_init(&acm_config), TAG,
                         "CDC ACM init failed");
-    ESP_LOGI(TAG, "Native USB CDC ready: BusSpy CAN-FD");
+
+    const tinyusb_config_cdcacm_t log_config = {
+        .cdc_port = TINYUSB_CDC_ACM_1,
+    };
+    ESP_RETURN_ON_ERROR(tinyusb_cdcacm_init(&log_config), TAG,
+                        "CDC log init failed");
+    esp_log_set_vprintf(mirrored_log_vprintf);
+    ESP_LOGI(TAG, "Native USB CDC ready: CDC0=BSTP CDC1=logs");
     return ESP_OK;
 }
 

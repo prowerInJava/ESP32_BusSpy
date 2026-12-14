@@ -37,5 +37,8 @@ bool bstp_link_host_connected(void);
 /* True when repeated bus probe frames were not acknowledged. */
 bool bstp_link_bus_fault(uint8_t channel);
 
+/* True only after a bus probe has been acknowledged since the last failure. */
+bool bstp_link_bus_ack_confirmed(uint8_t channel);
+
 /* Feed bytes received from the native USB CDC endpoint. */
 void bstp_link_usb_rx(const uint8_t *data, size_t length);

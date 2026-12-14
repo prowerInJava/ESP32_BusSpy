@@ -21,7 +21,7 @@ DESCRIPTION = "多总线分析与仿真工程（通道能力由设备上报）"
 # 上位机版本与固件版本独立管理。版本值记录在仓库根目录 HOST_VERSION，
 # 打包后文件不存在时回退到这里的默认值。升级时两处一起改。
 HOST_VERSION_FILE = "HOST_VERSION"
-HOST_VERSION_FALLBACK = "1.1.0.0"
+HOST_VERSION_FALLBACK = "1.1.0.1"
 VERSION_LABEL = "开发版"
 
 

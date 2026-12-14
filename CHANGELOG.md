@@ -5,6 +5,17 @@
 
 版本格式：`MAJOR.MINOR.PATCH.BUILD`
 
+## 1.1.0.1 — 2026-12-14
+
+- 固件升级至 0.4.1，硬件标识保持 `BSP-HW-0.2.0`；
+- 原生 USB 增加第二个 CDC：CDC0 承载 BSTP 与文本命令，CDC1 镜像文本日志，OTG-only 连接也能查看日志；
+- 上位机串口发现仅选择 BusSpy CDC0/interface 0，避免把 CDC1 日志口当作 BSTP 数据口；
+- 修正 OLED/WS2812 状态机：启动未确认时显示 `WAIT BUS`，`NO ACK` 在控制器自动复位后保持，直到探针确认；
+- `WAIT BUS` 改为青色，全部通道 `OFFLINE` 时关闭 RGB；
+- 两路长时间无主机且持续 `NO ACK` 120 秒后进入深休眠，OLED 清晰显示 `NO ACK / SLEEP`；
+- 修复深休眠约 2 秒后自行唤醒的问题，BOOT 唤醒脚改用 RTC 域上拉；
+- Profile 1 CRC8 helper 默认使用 `data_id_mode=2`，并补充参考向量。
+
 ## 1.1.0.0 — 2026-12-11
 
 - 适配双 MCP2518FD：CAN-FD1/端点 0 与 CAN-FD2/端点 3 独立配置、统计、过滤、复位、周期发送和 E2E；

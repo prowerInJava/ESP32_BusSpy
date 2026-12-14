@@ -20,6 +20,7 @@
 不需要额外的 SLIP/COBS 转义开销 —— 见 SerialTransport._extract。
 """
 import abc
+import re
 import socket
 import struct
 from typing import List, Optional, Tuple
@@ -169,11 +170,24 @@ class SerialTransport(Transport):
         return f"USB {self.port}"
 
     @staticmethod
+    def _cdc_interface_number(info) -> Optional[int]:
+        hwid = (getattr(info, "hwid", "") or "").upper()
+        match = re.search(r"MI_(\d+)", hwid)
+        if match:
+            return int(match.group(1))
+        location = getattr(info, "location", "") or ""
+        match = re.search(r":1\.(\d+)$", location)
+        if not match:
+            match = re.search(r":1\.(\d+)$", hwid)
+        return int(match.group(1)) if match else None
+
+    @staticmethod
     def list_candidates() -> List[Tuple[str, str]]:
         """列出可能是 ESP32-S3 的串口，返回 [(device, display)]。
 
         Only USB-UART bridges used by ESP32 boards are shown; /dev/ttyS*
-        motherboard ports and the USBCANFD (VID 3562) are hidden.
+        motherboard ports and the USBCANFD (VID 3562) are hidden. Native
+        BusSpy CDC1 is the log console and is not a BSTP data candidate.
         """
         if not HAVE_SERIAL:
             return []
@@ -189,7 +203,11 @@ class SerialTransport(Transport):
             if vid == 0x1A86 and pid == 0x55D3:
                 display = f"BusSpy UART ({port_name})"
             elif vid == 0x303A:
-                display = f"BusSpy USB ({port_name})"
+                interface = SerialTransport._cdc_interface_number(info)
+                if pid in (0x4001, 0x4002) and interface not in (None, 0):
+                    continue
+                suffix = " CDC0" if interface == 0 else ""
+                display = f"BusSpy USB{suffix} ({port_name})"
             else:
                 display = f"{desc} ({port_name})"
             if vid == 0x303A:

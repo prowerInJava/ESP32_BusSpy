@@ -83,9 +83,22 @@ def crc64_autosar(data: Sequence[int]) -> int:
 
 
 # Historical names kept for callers/tests.
-def profile1_crc8(data_id: int, data: Sequence[int]) -> int:
-    return crc8(bytes([data_id & 0xFF, (data_id >> 8) & 0xFF]) + bytes(data),
-                init=0x00, xorout=0x00)
+def profile1_crc8(data_id: int, data: Sequence[int], data_id_mode: int = 2,
+                  counter: Optional[int] = None) -> int:
+    low, high = data_id & 0xFF, (data_id >> 8) & 0xFF
+    if data_id_mode == 0:
+        data_id_bytes = [low, high]
+    elif data_id_mode == 1:
+        if counter is None:
+            raise ValueError("Profile 1 ALT mode requires counter")
+        data_id_bytes = [low if counter % 2 == 0 else high]
+    elif data_id_mode == 2:
+        data_id_bytes = [low]
+    elif data_id_mode == 3:
+        data_id_bytes = [low, 0]
+    else:
+        raise ValueError("Unsupported Profile 1 DataIDMode: {}".format(data_id_mode))
+    return crc8_sae_j1850_zero(data_id_bytes + list(data))
 
 
 def profile11_crc8(data_id: int, data: Sequence[int]) -> int:

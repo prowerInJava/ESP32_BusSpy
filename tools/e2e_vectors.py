@@ -13,7 +13,7 @@ import sys
 
 from BusSpyTool.core.e2e import (
     E2EConfig, E2EGroup, crc8_autosar, crc8_sae_j1850,
-    crc16_ccitt, crc32_autosar, crc64_autosar,
+    crc16_ccitt, crc32_autosar, crc64_autosar, profile1_crc8,
 )
 
 FAILURES = []
@@ -58,6 +58,10 @@ def run_profile_vectors():
 
     default_low, _ = protect("1", bytes(8), 0, data_id=0x0123)
     check("P01 default mode LOW", default_low.hex(), "ce00000000000000")
+    check("P01 helper default mode LOW",
+          profile1_crc8(0x0123, bytes(7)), 0xCE)
+    check("P01 helper explicit BOTH",
+          profile1_crc8(0x0123, bytes(7), data_id_mode=0), 0xCC)
 
     # Profile 1 ALT / LOW / NIBBLE, Profile 11 NIBBLE
     alt0, _ = protect("1", bytes(8), 0, data_id=0x0123, data_id_mode=1)
