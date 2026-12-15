@@ -1,0 +1,8 @@
+Traceback (most recent call last):
+  File "/tmp/sleep_acceptance_043.py", line 58, in <module>
+    raise SystemExit(main())
+  File "/tmp/sleep_acceptance_043.py", line 25, in main
+    data = port.readline()
+  File "/home/qianli/.local/lib/python3.10/site-packages/serial/serialposix.py", line 595, in read
+    raise SerialException(
+serial.serialutil.SerialException: device reports readiness to read but returned no data (device disconnected or multiple access on port?)

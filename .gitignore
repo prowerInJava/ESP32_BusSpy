@@ -1,6 +1,11 @@
 **/build-idf/
+firmware/build-idf-*/
 **/managed_components/
 **/sdkconfig
+firmware/sdkconfig.*
+!firmware/sdkconfig.defaults
+!firmware/sdkconfig.defaults.single
+!firmware/sdkconfig.defaults.no-sleep
 log/
 test.py
 __pycache__/

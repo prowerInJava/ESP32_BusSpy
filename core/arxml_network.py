@@ -12,6 +12,8 @@ enough to recover:
 The ECU extract (for example ADCU11) only contains its own frame ports, so the
 peer end of an incoming frame is taken from the frame name prefix
 (Bcm..., Pscm..., Flr...). That is the same naming convention used by the SDB.
+When a frame port path does carry an ECU instance, that name is authoritative
+and the prefix guess is not used.
 """
 from __future__ import annotations
 
@@ -111,6 +113,39 @@ def _prefix_from_name(name: str, channels: Iterable[str]) -> str:
     return prefix or "UNKNOWN"
 
 
+def _ecu_from_port_path(path: str) -> Optional[str]:
+    """ECU name carried by an absolute FRAME-PORT-REF path.
+
+    AUTOSAR writes ``/EcuInstances/<ECU>/<port>/FramePort_In|Out``. Some
+    extracts nest the instance under a cluster path, so the marker segment is
+    searched instead of a fixed index. Returns None when the path carries no
+    ECU instance, in which case the caller falls back to the frame name.
+    """
+    segments = [segment for segment in path.split("/") if segment]
+    for index, segment in enumerate(segments[:-1]):
+        if segment.lower() == "ecuinstances":
+            return segments[index + 1]
+    return None
+
+
+def _port_ecus(ports: Iterable[str]) -> Tuple[List[str], List[str], bool]:
+    """Split frame ports into sender ECUs, receiver ECUs and an out-port flag."""
+    out_ecus: List[str] = []
+    in_ecus: List[str] = []
+    has_out = False
+    for port in ports:
+        is_out = "FramePort_Out" in port
+        if is_out:
+            has_out = True
+        name = _ecu_from_port_path(port)
+        if not name:
+            continue
+        target = out_ecus if is_out else in_ecus
+        if name not in target:
+            target.append(name)
+    return out_ecus, in_ecus, has_out
+
+
 def _canonical_node(prefix: str, ecu: str) -> str:
     lowered = prefix.lower()
     if (lowered.startswith("adcu") or lowered.startswith("asdm")
@@ -136,8 +171,9 @@ def parse_arxml_network(
         progress: Optional[Callable[[str], None]] = None) -> ArxmlNetwork:
     """Parse channel/frame metadata without loading the huge signal tree."""
     ecu = ""
+    ecu_names: List[str] = []
     channel_names: List[str] = []
-    triggerings: List[Tuple[str, str, int, bool, bool, str, List[str]]] = []
+    triggerings: List[Tuple[str, str, int, bool, bool, List[str]]] = []
     lengths: Dict[str, int] = {}
     seen = 0
 
@@ -148,8 +184,8 @@ def parse_arxml_network(
         tag = element.tag
         if tag == NS + "ECU-INSTANCE":
             name = _short_name(element)
-            if name and not ecu:
-                ecu = name
+            if name and name not in ecu_names:
+                ecu_names.append(name)
             element.clear()
         elif tag == NS + "CAN-FRAME":
             name = _short_name(element)
@@ -186,35 +222,43 @@ def parse_arxml_network(
                         ).upper()
                     ports = [ref.text or ""
                              for ref in trig.iter(NS + "FRAME-PORT-REF")]
-                    direction = (
-                        "tx" if any("FramePort_Out" in port
-                                    for port in ports) else "rx")
                     triggerings.append((channel, frame_name, frame_id,
-                                        extended, fd, direction, ports))
+                                        extended, fd, ports))
             element.clear()
 
-    if not ecu:
-        ecu = "ECU"
+    ecu = ecu_names[0] if ecu_names else "ECU"
 
     nodes = {ecu}
+    nodes.update(ecu_names)
     frames: List[ArxmlFrame] = []
-    for channel, name, frame_id, extended, fd, direction, _ports in triggerings:
+    for channel, name, frame_id, extended, fd, ports in triggerings:
         if frame_id < 0:
             continue
+        out_ecus, in_ecus, has_out = _port_ecus(ports)
         prefix = _prefix_from_name(name, channel_names)
-        if direction == "tx":
+        if out_ecus:
+            sender = out_ecus[0]
+            direction = "tx" if sender == ecu else "rx"
+        elif has_out:
             sender = ecu
+            direction = "tx"
+        else:
+            sender = _canonical_node(prefix, ecu)
+            direction = "rx"
+        nodes.update(out_ecus)
+        nodes.update(in_ecus)
+        if not out_ecus:
+            nodes.add(sender)
+        if direction == "tx" and not in_ecus:
             peer = _canonical_node(prefix, ecu)
             if peer != ecu:
                 nodes.add(peer)
-        else:
-            sender = _canonical_node(prefix, ecu)
-            nodes.add(sender)
+        receivers = in_ecus or ([ecu] if direction == "rx" else [])
         frames.append(ArxmlFrame(
             name=name, channel=channel, frame_id=frame_id,
             is_extended=extended, length=lengths.get(name, 0), is_fd=fd,
             direction=direction, sender=sender,
-            receivers=[ecu] if direction == "rx" else [],
+            receivers=receivers,
         ))
 
     ordered = [ecu] + sorted(nodes - {ecu})

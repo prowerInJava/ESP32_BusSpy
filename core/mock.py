@@ -38,7 +38,7 @@ class MockDevice(Device):
         self.port = port
         self.frame_rate = frame_rate
         self.capability_mode = capability_mode
-        self.firmware_version = "0.4.2-mock"
+        self.firmware_version = "0.4.5-mock"
         manifest = self._make_device_info(capability_mode != "legacy")
         self.device_info = manifest if capability_mode != "unknown" else None
         if capability_mode == "legacy":
@@ -56,7 +56,11 @@ class MockDevice(Device):
         channels = [ep.endpoint_id for ep in manifest.present_endpoints]
         self._configs = {ch: bstp.CanFdConfig(channel=ch) for ch in channels}
         self._bus_enabled = {ch: True for ch in channels}
-        self._fw_stats = {ch: Stat(channel=ch, clock_valid=True) for ch in channels}
+        self._fw_stats = {
+            ch: Stat(channel=ch, clock_valid=True, tx_echo_drop=0,
+                     rx_queue_drop=0, rx_queue_depth=0,
+                     tx_echo_queue_depth=0, rx_overflow=0)
+            for ch in channels}
         for ch in channels:
             self.stats_by_channel.setdefault(ch, Stat(channel=ch))
             self.channel_counters.setdefault(ch, Counters())
@@ -90,7 +94,8 @@ class MockDevice(Device):
         return bstp.DeviceInfo(
             model="BusSpy Mock", hw_version="BSP-HW-0.2.0",
             hw_profile="mock dual MCP CAN-FD" if dual else "mock single CAN-FD",
-            serial="MOCK00000001", firmware="0.4.2-mock", endpoints=endpoints)
+            serial="MOCK00000001", firmware="0.4.5-mock",
+            power_policy="no-sleep", endpoints=endpoints)
 
     def load_traffic(self, messages, limit: int = 40):
         traffic = []
@@ -249,7 +254,9 @@ class MockDevice(Device):
                     self._fw_stats[channel] = Stat(
                         channel=channel, clock_valid=old.clock_valid,
                         link_up=old.link_up, wifi_up=old.wifi_up,
-                        wifi_power_dbm=old.wifi_power_dbm)
+                        wifi_power_dbm=old.wifi_power_dbm,
+                        tx_echo_drop=0, rx_queue_drop=0, rx_queue_depth=0,
+                        tx_echo_queue_depth=0, rx_overflow=0)
                     self._extra[:] = [frame for frame in self._extra if frame.chn != channel]
                 elif command in (Ctrl.WIFI_ON, Ctrl.WIFI_OFF, Ctrl.WIFI_POWER):
                     for stat in self._fw_stats.values():

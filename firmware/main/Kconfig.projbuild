@@ -1,1 +1,29 @@
-# Product settings are configured at runtime through the Wi-Fi setup page.
+menu "BusSpy build profile"
+
+choice BUSSPY_HARDWARE_PROFILE
+	prompt "MCP2518FD hardware profile"
+	default BUSSPY_HW_DUAL_MCP
+
+	config BUSSPY_HW_SINGLE_MCP
+		bool "Single MCP2518FD (BSP-HW-0.1.0, endpoint 0)"
+	config BUSSPY_HW_DUAL_MCP
+		bool "Dual MCP2518FD (BSP-HW-0.2.0, endpoints 0/3)"
+endchoice
+
+config BUSSPY_DEEP_SLEEP
+	bool "Enable automatic deep sleep"
+	default y
+	help
+		Enable the automatic sleep paths for an absent MCP 5 V rail and
+		prolonged NO ACK on every configured channel. Disable this for
+		benches that must remain awake without a host keepalive.
+
+config BUSSPY_HOST_CACHE_KB
+	int "Host frame cache per CAN endpoint (KB)"
+	range 64 3072
+	default 1024
+	help
+		PSRAM used by each CAN endpoint for frames waiting to be read by
+		the host. A dual-controller build allocates this value twice.
+
+endmenu

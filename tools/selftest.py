@@ -167,6 +167,30 @@ def test_stat():
     check("link flags", back.link_up is True and back.wifi_up is False)
     check("wifi power", back.wifi_power_dbm == 7,
           f"{back.wifi_power_dbm}")
+    legacy = original.encode()
+    check("legacy STAT has no queue diagnostics", back.tx_echo_drop is None)
+    original.channel = Chn.CANFD_2
+    original.clock_valid = True
+    original.tx_echo_drop = 11
+    original.rx_queue_drop = 13
+    original.rx_queue_depth = 17
+    original.tx_echo_queue_depth = 19
+    original.rx_overflow = 23
+    payload = original.encode()
+    back = Stat.decode(payload)
+    check("STAT queue diagnostics size", len(payload) == 97)
+    check("STAT queue diagnostics round-trip",
+          (back.tx_echo_drop, back.rx_queue_drop, back.rx_queue_depth,
+           back.tx_echo_queue_depth, back.rx_overflow) == (11, 13, 17, 19, 23))
+    check("STAT queue extension preserves endpoint and clock",
+          back.channel == Chn.CANFD_2 and back.clock_valid)
+    check("STAT old payload remains decodable",
+          Stat.decode(legacy).rx_frames == original.rx_frames)
+    check("STAT truncated optional diagnostics are not reported as zero",
+          all(Stat.decode(payload[:size]).tx_echo_drop is None
+              for size in range(77, 97)))
+    check("STAT zero diagnostics remain distinguishable from absent",
+          Stat.decode(Stat(tx_echo_drop=0).encode()).tx_echo_drop == 0)
 
 
 def test_cyc():
@@ -430,7 +454,8 @@ def test_trace_and_database_ownership():
 def test_arxml_network():
     print("ARXML channel/ECU parser")
     import tempfile
-    from BusSpyTool.core.arxml_network import parse_arxml_network
+    from BusSpyTool.core.arxml_network import (frame_is_tx_for,
+                                               parse_arxml_network)
 
     xml = """<?xml version="1.0" encoding="UTF-8"?>
 <AUTOSAR xmlns="http://autosar.org/schema/r4.0"><AR-PACKAGES>
@@ -473,6 +498,183 @@ def test_arxml_network():
     check("ADCU frame is TX",
           by_name["AdcuC1Fr02"].direction == "tx" and
           by_name["AdcuC1Fr02"].length == 64)
+
+    system_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<AUTOSAR xmlns="http://autosar.org/schema/r4.0"><AR-PACKAGES>
+<AR-PACKAGE><SHORT-NAME>EcuInstances</SHORT-NAME><ELEMENTS>
+<ECU-INSTANCE><SHORT-NAME>ADCU11</SHORT-NAME></ECU-INSTANCE>
+<ECU-INSTANCE><SHORT-NAME>ESC</SHORT-NAME></ECU-INSTANCE>
+</ELEMENTS></AR-PACKAGE>
+<AR-PACKAGE><SHORT-NAME>Communication</SHORT-NAME><ELEMENTS>
+<CAN-FRAME><SHORT-NAME>EscWakeUpFr01</SHORT-NAME><FRAME-LENGTH>8</FRAME-LENGTH></CAN-FRAME>
+</ELEMENTS></AR-PACKAGE>
+<AR-PACKAGE><SHORT-NAME>CommunicationClusters</SHORT-NAME><ELEMENTS>
+<CAN-CLUSTER><SHORT-NAME>WakeupCANFD</SHORT-NAME><CAN-CLUSTER-VARIANTS>
+<CAN-CLUSTER-CONDITIONAL><PHYSICAL-CHANNELS><CAN-PHYSICAL-CHANNEL>
+<SHORT-NAME>WakeupCANFD</SHORT-NAME><FRAME-TRIGGERINGS>
+<CAN-FRAME-TRIGGERING><SHORT-NAME>FrTrEscWakeUpFr01</SHORT-NAME>
+<FRAME-PORT-REFS>
+<FRAME-PORT-REF>/EcuInstances/ESC/WakeupCANFD_ESC/FramePort_Out</FRAME-PORT-REF>
+<FRAME-PORT-REF>/EcuInstances/ADCU11/WakeupCANFD_ADCU11/FramePort_In</FRAME-PORT-REF>
+</FRAME-PORT-REFS>
+<FRAME-REF>/Communication/Frame/EscWakeUpFr01</FRAME-REF>
+<CAN-ADDRESSING-MODE>STANDARD</CAN-ADDRESSING-MODE><CAN-FD-FRAME-SUPPORT>true</CAN-FD-FRAME-SUPPORT>
+<IDENTIFIER>1320</IDENTIFIER></CAN-FRAME-TRIGGERING>
+</FRAME-TRIGGERINGS></CAN-PHYSICAL-CHANNEL></PHYSICAL-CHANNELS></CAN-CLUSTER-CONDITIONAL>
+</CAN-CLUSTER-VARIANTS></CAN-CLUSTER>
+</ELEMENTS></AR-PACKAGE></AR-PACKAGES></AUTOSAR>"""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "system.arxml")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(system_xml)
+        system = parse_arxml_network(path)
+        native = None
+        try:
+            from BusSpyTool.core.native_database import available, scan_arxml
+            if available():
+                native = scan_arxml(path)
+        except Exception:
+            native = None
+    wakeup = {frame.name: frame for frame in system.frames}["EscWakeUpFr01"]
+    check("port ECU is authoritative sender", wakeup.sender == "ESC",
+          wakeup.sender)
+    check("ESC node discovered", "ESC" in system.nodes, str(system.nodes))
+    check("wakeup frame is RX for ADCU11", wakeup.direction == "rx",
+          wakeup.direction)
+    check("wakeup receivers come from in-ports",
+          wakeup.receivers == ["ADCU11"], str(wakeup.receivers))
+    check("ESC transmits the wakeup frame",
+          frame_is_tx_for(wakeup, "ESC", system.ecu) and
+          not frame_is_tx_for(wakeup, "ADCU11", system.ecu))
+    if native is not None:
+        native_frame = {frame["name"]: frame
+                        for frame in native.get("frames", [])}["EscWakeUpFr01"]
+        check("native agrees on nodes",
+              sorted(native.get("nodes", [])) == sorted(system.nodes),
+              str(native.get("nodes")))
+        check("native agrees on sender/direction/receivers",
+              native_frame.get("sender") == wakeup.sender and
+              native_frame.get("direction") == wakeup.direction and
+              list(native_frame.get("receivers", [])) == wakeup.receivers,
+              str(native_frame))
+    else:
+        print("  [skip] native ARXML parity (library not built)")
+
+
+def test_dbc_alignment():
+    print("ARXML + DBC directory alignment")
+    import tempfile
+    from BusSpyTool.core.arxml_network import (frame_is_tx_for,
+                                               parse_arxml_network)
+    from BusSpyTool.core.database import HAVE_CANTOOLS
+    from BusSpyTool.core.dbc_align import align_network, find_bus_dbc
+    if not HAVE_CANTOOLS:
+        print("  [skip] cantools not installed")
+        return
+
+    arxml = """<?xml version="1.0" encoding="UTF-8"?>
+<AUTOSAR xmlns="http://autosar.org/schema/r4.0"><AR-PACKAGES>
+<AR-PACKAGE><SHORT-NAME>EcuInstances</SHORT-NAME><ELEMENTS>
+<ECU-INSTANCE><SHORT-NAME>ADCU11</SHORT-NAME></ECU-INSTANCE>
+</ELEMENTS></AR-PACKAGE>
+<AR-PACKAGE><SHORT-NAME>Communication</SHORT-NAME><ELEMENTS>
+<CAN-FRAME><SHORT-NAME>BcmZCUDCANFD1NMFr</SHORT-NAME><FRAME-LENGTH>8</FRAME-LENGTH></CAN-FRAME>
+</ELEMENTS></AR-PACKAGE>
+<AR-PACKAGE><SHORT-NAME>CommunicationClusters</SHORT-NAME><ELEMENTS>
+<CAN-CLUSTER><SHORT-NAME>ZCU_CANFD1</SHORT-NAME><CAN-CLUSTER-VARIANTS>
+<CAN-CLUSTER-CONDITIONAL><PHYSICAL-CHANNELS><CAN-PHYSICAL-CHANNEL>
+<SHORT-NAME>ZCU_CANFD1</SHORT-NAME><FRAME-TRIGGERINGS>
+<CAN-FRAME-TRIGGERING><SHORT-NAME>FrTrBcmZCUDCANFD1NMFr</SHORT-NAME>
+<FRAME-PORT-REFS><FRAME-PORT-REF>/EcuInstances/ADCU11/ZCU_CANFD1_ADCU11/FramePort_In</FRAME-PORT-REF></FRAME-PORT-REFS>
+<FRAME-REF>/Communication/Frame/BcmZCUDCANFD1NMFr</FRAME-REF>
+<CAN-ADDRESSING-MODE>STANDARD</CAN-ADDRESSING-MODE><CAN-FD-FRAME-SUPPORT>false</CAN-FD-FRAME-SUPPORT>
+<IDENTIFIER>1321</IDENTIFIER></CAN-FRAME-TRIGGERING>
+</FRAME-TRIGGERINGS></CAN-PHYSICAL-CHANNEL></PHYSICAL-CHANNELS></CAN-CLUSTER-CONDITIONAL>
+</CAN-CLUSTER-VARIANTS></CAN-CLUSTER>
+</ELEMENTS></AR-PACKAGE></AR-PACKAGES></AUTOSAR>"""
+
+    dbc_main = """VERSION ""
+
+NS_ :
+
+BS_:
+
+BU_: ESC ADCU11 ASDM
+
+BO_ 1321 BcmZCUDCANFD1NMFr: 8 ESC
+ SG_ NM_AW_ESC : 0|1@1+ (1,0) [0|1] "" ADCU11,ASDM
+
+BO_ 100 DbcOnlyFr01: 8 ESC
+ SG_ Sig1 : 0|8@1+ (1,0) [0|255] "" ADCU11
+
+BA_DEF_ BO_ "GenMsgCycleTime" INT 0 65535;
+BA_DEF_DEF_ "GenMsgCycleTime" 0;
+BA_ "GenMsgCycleTime" BO_ 1321 20;
+"""
+
+    dbc_extra = """VERSION ""
+
+NS_ :
+
+BS_:
+
+BU_: ESC ADCU11
+
+BO_ 200 PropFr01: 8 ESC
+ SG_ SigA : 0|8@1+ (1,0) [0|255] "" ADCU11
+"""
+
+    with tempfile.TemporaryDirectory() as tmp:
+        arxml_path = os.path.join(tmp, "adcu.arxml")
+        with open(arxml_path, "w", encoding="utf-8") as handle:
+            handle.write(arxml)
+        dbc_dir = os.path.join(tmp, "superdbc")
+        os.makedirs(dbc_dir)
+        with open(os.path.join(dbc_dir, "SDB_Superset_ZCU_CANFD1_1.dbc"),
+                  "w", encoding="utf-8") as handle:
+            handle.write(dbc_main)
+        with open(os.path.join(dbc_dir, "SDB_Superset_PropulsionCANFD_1.dbc"),
+                  "w", encoding="utf-8") as handle:
+            handle.write(dbc_extra)
+
+        check("bus DBC discovery finds the superset",
+              (find_bus_dbc(dbc_dir, "ZCU_CANFD1") or "").endswith(
+                  "SDB_Superset_ZCU_CANFD1_1.dbc"))
+        check("unknown bus has no DBC",
+              find_bus_dbc(dbc_dir, "NoSuchBus") is None)
+
+        network = parse_arxml_network(arxml_path)
+        before = {frame.name: frame
+                  for frame in network.frames}["BcmZCUDCANFD1NMFr"]
+        check("frame name alone misattributes the NM frame",
+              before.sender == "BCM", before.sender)
+
+        buses = align_network(network, dbc_dir, ["PropulsionCANFD"])
+
+    check("aligned buses loaded", sorted(buses) == ["PropulsionCANFD",
+                                                    "ZCU_CANFD1"],
+          str(sorted(buses)))
+    frames = {frame.name: frame for frame in network.frames}
+    nm = frames["BcmZCUDCANFD1NMFr"]
+    check("DBC sender overrides the prefix guess", nm.sender == "ESC",
+          nm.sender)
+    check("aligned frame stays RX for ADCU11", nm.direction == "rx",
+          nm.direction)
+    check("receivers merge ARXML ports with DBC",
+          nm.receivers == ["ADCU11"], str(nm.receivers))
+    check("cycle comes from the DBC", nm.cycle_ms == 20.0, str(nm.cycle_ms))
+    check("ESC node appears", "ESC" in network.nodes, str(network.nodes))
+    check("ESC transmits the wakeup frame",
+          frame_is_tx_for(nm, "ESC", network.ecu) and
+          not frame_is_tx_for(nm, "ADCU11", network.ecu))
+    check("DBC-only frame added to the ARXML channel",
+          "DbcOnlyFr01" in frames and
+          frames["DbcOnlyFr01"].channel == "ZCU_CANFD1",
+          str(sorted(frames)))
+    check("extra bus added as a channel",
+          "PropulsionCANFD" in network.channels and
+          frames["PropFr01"].channel == "PropulsionCANFD",
+          str(network.channels))
 
 
 def test_native_dbc():
@@ -759,11 +961,13 @@ def test_device_info():
                            hw_profile="ESP32-S3 + MCP2518FD",
                            serial="AABBCCDDEEFF",
                            firmware="0.3.1",
+                           power_policy="no-sleep",
                            endpoints={0: ep0, 1: ep1})
     back = bstp.DeviceInfo.decode(info.encode())
     check("DEVICE_INFO model", back.model == info.model)
     check("DEVICE_INFO hw version", back.hw_version == "BSP-HW-0.2.0")
     check("DEVICE_INFO firmware", back.firmware == "0.3.1")
+    check("DEVICE_INFO power policy", back.power_policy == "no-sleep")
     check("DEVICE_INFO serial", back.serial == "AABBCCDDEEFF")
     check("DEVICE_INFO endpoint count", len(back.endpoints) == 2)
     check("DEVICE_INFO present only", [ep.endpoint_id for ep in
@@ -817,6 +1021,10 @@ def test_device_info():
     check("caps can_tx present", caps.can_tx(0))
     check("caps rejects absent", not caps.can_tx(1) and
           not caps.can_configure(1))
+    check("caps power policy text", caps.power_policy_text == "免深睡")
+    legacy_policy = DeviceCapabilities("legacy", False,
+                                       bstp.DeviceInfo()).power_policy_text
+    check("caps missing power policy", legacy_policy == "电源策略未知")
 
     legacy = DeviceCapabilities("legacy", False, back)
     check("legacy enables CAN-FD 1", legacy.is_present(0) and legacy.can_tx(0))
@@ -1073,7 +1281,14 @@ def test_dual_gating():
                   blocked and len(transport.packets) == before)
     check("unknown still permits channel-0 diagnostics only",
           device.request_stat(0) and not device.request_stat(3))
+    def ack_wifi(packet):
+        if (packet.msg_type == MsgType.CTRL and
+                packet.payload[0] == bstp.Ctrl.WIFI_OFF):
+            device._dispatch(Packet(MsgType.CTRL_ACK, packet.seq,
+                                    payload=bytes((bstp.Ctrl.WIFI_OFF, 0))))
+    transport.on_send = ack_wifi
     check("global Wi-Fi controls do not require a CAN endpoint", device.set_wifi_enabled(False))
+    transport.on_send = None
     device.capabilities = device._legacy_capabilities()
     check("legacy only transmits endpoint 0",
           device.send_frame(Frame(1, chn=0)) and not device.send_frame(Frame(1, chn=3)))
@@ -1289,6 +1504,11 @@ def test_dual_mock_and_cli():
     mock.reset(3)
     check("mock reset preserves other endpoint counters",
           mock.channel_counters[0].rx_frames == 2 and mock.channel_counters[3].rx_frames == 0)
+    reset_stat = mock.stats_by_channel[3]
+    check("mock reset preserves zero-valued queue diagnostics",
+          (reset_stat.tx_echo_drop, reset_stat.rx_queue_drop,
+           reset_stat.rx_queue_depth, reset_stat.tx_echo_queue_depth,
+           reset_stat.rx_overflow) == (0, 0, 0, 0, 0))
     reset_slot0 = mock.add_cyc(Frame(0x111, chn=0), 1000)
     reset_slot3 = mock.add_cyc(Frame(0x222, chn=3), 1000)
     mock.pause_cyc(reset_slot3)
@@ -1352,6 +1572,52 @@ def test_dual_mock_and_cli():
           parser.parse_args(["monitor"]).channel is None)
 
 
+def test_cli_monitor_limit():
+    print("CLI monitor limit / concurrent batches")
+    import io
+    from contextlib import redirect_stdout
+    from unittest.mock import patch
+    from BusSpyTool import cli
+    from BusSpyTool.core.mock import MockDevice
+
+    class BatchDevice(MockDevice):
+        def add_listener(self, callback):
+            self.callback = callback
+
+        def connect(self):
+            self.callback([Frame(0x200 + i, chn=3) for i in range(12)])
+            batches = [
+                [Frame(0x100 + i, chn=channel) for i in range(12)]
+                for channel in (0, 0, 3)]
+            workers = [threading.Thread(target=self.callback, args=(batch,))
+                       for batch in batches]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join()
+            return True
+
+        def disconnect(self):
+            self.callback([Frame(0x777, chn=0)])
+
+    for channel in (None, 0):
+        args = cli.build_parser().parse_args(["monitor", "--limit", "10"])
+        args.channel = channel
+        output = io.StringIO()
+        with patch.object(cli, "_build_device", return_value=BatchDevice()), \
+                redirect_stdout(output):
+            result = cli.cmd_monitor(args)
+        lines = output.getvalue().splitlines()
+        frames = [line for line in lines if "  chn" in line]
+        check(f"CLI limit caps concurrent batches (channel={channel})",
+              result == 0 and len(frames) == 10 and lines[-1] == "共收到 10 帧")
+        check(f"CLI late callbacks cannot change summary (channel={channel})",
+              all("777" not in line for line in frames))
+        if channel is not None:
+            check("CLI channel filter is applied before the limit",
+                  all("chn0" in line for line in frames))
+
+
 def main():
     print("=" * 56)
     print("BusSpyTool core selftest")
@@ -1360,13 +1626,15 @@ def main():
                  test_cyc, test_serial_resync, test_filter_and_ctrl,
                  test_device_seq_and_ctrl, test_boundaries_and_channel_db,
                  test_trace_and_database_ownership, test_arxml_network,
+                 test_dbc_alignment,
                  test_native_dbc, test_native_arxml,
                  test_e2e, test_e2e_standard, test_protocol_extensions,
                  test_device_info, test_dual_protocol, test_dual_device_state,
                  test_dual_gating, test_dual_reply_correlation,
                  test_reconnect_pending_isolation,
                  test_tx_sequence_reservations, test_dual_mock_and_cli,
-                 test_project_errors, test_project, test_mock_device):
+                 test_cli_monitor_limit, test_project_errors,
+                 test_project, test_mock_device):
         test()
     print("=" * 56)
     if _failures:

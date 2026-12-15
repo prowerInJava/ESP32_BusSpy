@@ -6,6 +6,8 @@
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "esp_log.h"
+#include "esp_rom_sys.h"
+#include "esp_timer.h"
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -41,6 +43,9 @@
 
 /* CiFIFOCONm bit 5 enables the per-object RX timestamp. */
 #define FIFOCON_RXTSEN (1u << 5)
+/* CiFIFOCONm: PLSIZE[31:29] = 64 bytes, FSIZE[28:24] = depth - 1. */
+#define MCP_FIFO_PLSIZE_64 (7u << 29)
+#define MCP_RX_FIFO_FSIZE (15u << 24)
 
 static const char *const TAG = "mcp2518fd";
 
@@ -70,7 +75,6 @@ struct mcp2518fd {
     mcp_filter_t filters[MCP_MAX_FILTERS];
     uint8_t filter_count;
     uint32_t rx_drop;
-    bool first_rx;
     uint32_t rx_std;
     uint32_t rx_ext;
     uint32_t rx_remote;
@@ -79,6 +83,8 @@ struct mcp2518fd {
     uint32_t ts_last;
     uint64_t ts_high;
     uint32_t timestamp_generation;
+    uint32_t txqcon_base;
+    uint32_t fifocon1_base;
 };
 
 static mcp2518fd_t s_devices[MCP2518FD_COUNT] = {
@@ -97,8 +103,8 @@ static mcp2518fd_t s_devices[MCP2518FD_COUNT] = {
         .sample_point = 80,
         .ctrl_type = MCP_CTRL_ISO_FD,
         .ctrl_mode = MCP_MODE_NORMAL,
-        .first_rx = true,
     },
+#if MCP2518FD_COUNT > 1
     {
         .host = SPI3_HOST,
         .mosi_gpio = BOARD_SPI3_MOSI_GPIO,
@@ -114,8 +120,8 @@ static mcp2518fd_t s_devices[MCP2518FD_COUNT] = {
         .sample_point = 80,
         .ctrl_type = MCP_CTRL_ISO_FD,
         .ctrl_mode = MCP_MODE_NORMAL,
-        .first_rx = true,
     },
+#endif
 };
 
 mcp2518fd_t *mcp2518fd_get(unsigned index)
@@ -125,7 +131,11 @@ mcp2518fd_t *mcp2518fd_get(unsigned index)
 
 static esp_err_t lock_device(mcp2518fd_t *dev, bool require_ready)
 {
-    if (dev != &s_devices[0] && dev != &s_devices[1]) {
+    bool valid = false;
+    for (unsigned i = 0; i < MCP2518FD_COUNT; i++) {
+        valid = valid || dev == &s_devices[i];
+    }
+    if (!valid) {
         return ESP_ERR_INVALID_ARG;
     }
     taskENTER_CRITICAL(&dev->lock_mux);
@@ -190,7 +200,6 @@ static void reset_runtime_state(mcp2518fd_t *dev)
     dev->ts_last = 0;
     dev->ts_high = 0;
     dev->rx_drop = 0;
-    dev->first_rx = true;
     dev->rx_std = 0;
     dev->rx_ext = 0;
     dev->rx_remote = 0;
@@ -235,7 +244,7 @@ static esp_err_t xfer(mcp2518fd_t *dev, const uint8_t *tx, uint8_t *rx,
         .tx_buffer = tx,
         .rx_buffer = rx,
     };
-    err = spi_device_transmit(dev->spi, &transaction);
+    err = spi_device_polling_transmit(dev->spi, &transaction);
     if (err != ESP_OK) {
         if (dev->ready && ++dev->io_failures >= 3) {
             dev->ready = false;
@@ -265,6 +274,24 @@ esp_err_t mcp2518fd_read_reg(mcp2518fd_t *dev, uint16_t address, uint32_t *value
     return ESP_OK;
 }
 
+static esp_err_t read_regs(mcp2518fd_t *dev, uint16_t address, uint32_t *values,
+                           size_t count)
+{
+    if (values == NULL || count == 0 || count > 8) return ESP_ERR_INVALID_ARG;
+    uint8_t tx[2 + 32] = {0};
+    uint8_t rx[2 + 32] = {0};
+    tx[0] = (uint8_t)((0x03 << 4) | ((address >> 8) & 0x0F));
+    tx[1] = (uint8_t)address;
+    const esp_err_t err = xfer(dev, tx, rx, 2 + 4 * count);
+    if (err != ESP_OK) return err;
+    for (size_t i = 0; i < count; i++) {
+        const uint8_t *p = &rx[2 + 4 * i];
+        values[i] = (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+                    ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    }
+    return ESP_OK;
+}
+
 esp_err_t mcp2518fd_write_reg(mcp2518fd_t *dev, uint16_t address, uint32_t value)
 {
     /* Same 2-byte header, then 4 little-endian data bytes. */
@@ -277,19 +304,33 @@ esp_err_t mcp2518fd_write_reg(mcp2518fd_t *dev, uint16_t address, uint32_t value
     return xfer(dev, tx, NULL, sizeof(tx));
 }
 
+/* The bus runs without DMA so a transaction never pays the descriptor and
+ * cache-maintenance cost, which dominated the cyclic task at 1 ms. The 16-word
+ * hardware FIFO caps a transaction at 64 bytes, so message-RAM objects are
+ * split into word-aligned chunks. */
+#define MCP_SPI_FIFO_BYTES 64
+#define MCP_SPI_CHUNK 60
+
 static esp_err_t ram_read(mcp2518fd_t *dev, uint16_t address, uint8_t *data,
                           size_t length)
 {
     if (data == NULL || length > 80 || (length % 4) != 0) {
         return ESP_ERR_INVALID_ARG;
     }
-    uint8_t tx[2 + 80] = {0};
-    uint8_t rx[2 + 80] = {0};
-    tx[0] = (uint8_t)((0x03 << 4) | ((address >> 8) & 0x0F));
-    tx[1] = (uint8_t)address;
-    esp_err_t err = xfer(dev, tx, rx, 2 + length);
-    if (err != ESP_OK) return err;
-    memcpy(data, &rx[2], length);
+    uint8_t tx[2 + MCP_SPI_CHUNK] = {0};
+    uint8_t rx[2 + MCP_SPI_CHUNK] = {0};
+    size_t done = 0;
+    while (done < length) {
+        const size_t chunk = length - done < MCP_SPI_CHUNK ? length - done
+                                                           : MCP_SPI_CHUNK;
+        const uint16_t chunk_address = (uint16_t)(address + done);
+        tx[0] = (uint8_t)((0x03 << 4) | ((chunk_address >> 8) & 0x0F));
+        tx[1] = (uint8_t)chunk_address;
+        const esp_err_t err = xfer(dev, tx, rx, 2 + chunk);
+        if (err != ESP_OK) return err;
+        memcpy(&data[done], &rx[2], chunk);
+        done += chunk;
+    }
     return ESP_OK;
 }
 
@@ -299,11 +340,20 @@ static esp_err_t ram_write(mcp2518fd_t *dev, uint16_t address, const uint8_t *da
     if (data == NULL || length > 72 || (length % 4) != 0) {
         return ESP_ERR_INVALID_ARG;
     }
-    uint8_t tx[2 + 72];
-    tx[0] = (uint8_t)((0x02 << 4) | ((address >> 8) & 0x0F));
-    tx[1] = (uint8_t)address;
-    memcpy(&tx[2], data, length);
-    return xfer(dev, tx, NULL, 2 + length);
+    uint8_t tx[2 + MCP_SPI_CHUNK];
+    size_t done = 0;
+    while (done < length) {
+        const size_t chunk = length - done < MCP_SPI_CHUNK ? length - done
+                                                           : MCP_SPI_CHUNK;
+        const uint16_t chunk_address = (uint16_t)(address + done);
+        tx[0] = (uint8_t)((0x02 << 4) | ((chunk_address >> 8) & 0x0F));
+        tx[1] = (uint8_t)chunk_address;
+        memcpy(&tx[2], &data[done], chunk);
+        const esp_err_t err = xfer(dev, tx, NULL, 2 + chunk);
+        if (err != ESP_OK) return err;
+        done += chunk;
+    }
+    return ESP_OK;
 }
 
 static esp_err_t request_mode(mcp2518fd_t *dev, uint8_t reqop)
@@ -453,24 +503,36 @@ static esp_err_t configure_controller(mcp2518fd_t *dev)
         if ((err = mcp2518fd_write_reg(dev, REG_IOCON, iocon)) != ESP_OK) return err;
     }
 
-    /* TXQ: 64-byte payload, depth 1, TX enable, FIFO reset. */
-    if ((err = mcp2518fd_write_reg(dev, REG_C1TXQCON, 0xE0000480)) != ESP_OK) return err;
-    /* RXTSEN adds one 32-bit word to each object. */
+    if ((err = mcp2518fd_write_reg(dev, REG_C1TXQCON,
+                                   MCP_FIFO_PLSIZE_64 | (1u << 7) |
+                                   (1u << 10))) != ESP_OK) return err;
+    /* 16 RX objects plus one TX object consume 1288 of the 2048 RAM bytes. */
     if ((err = mcp2518fd_write_reg(dev, REG_C1FIFOCON1,
-                                  0xEF000400u | FIFOCON_RXTSEN)) != ESP_OK) return err;
+                                   MCP_FIFO_PLSIZE_64 | MCP_RX_FIFO_FSIZE |
+                                   FIFOCON_RXTSEN | (1u << 10))) != ESP_OK) return err;
     if ((err = mcp2518fd_write_reg(dev, REG_C1FIFOSTA1, 0)) != ESP_OK) return err;
+    /* Cache the quiescent control words so a send or receive never has to read
+     * them back, then drop the self-clearing command bits they may still
+     * hold: FRESET read back as 1 flushes the queue on every UINC write. */
+    dev->txqcon_base = 0;
+    dev->fifocon1_base = 0;
+    if ((err = mcp2518fd_read_reg(dev, REG_C1TXQCON, &dev->txqcon_base)) != ESP_OK) return err;
+    if ((err = mcp2518fd_read_reg(dev, REG_C1FIFOCON1, &dev->fifocon1_base)) != ESP_OK) return err;
+    dev->txqcon_base &= ~((1u << 8) | (1u << 9) | (1u << 10));
+    dev->fifocon1_base &= ~((1u << 8) | (1u << 9) | (1u << 10));
 
     /* Filters: clear all eight, then either program the host list or fall
      * back to a single accept-all filter on FIFO1. */
+    /* Filters must be disabled before their Object/Mask registers are changed. */
+    for (uint8_t n = 0; n < MCP_MAX_FILTERS / 4; n++) {
+        if ((err = mcp2518fd_write_reg(dev,
+                 (uint16_t)(REG_C1FLTCON0 + 4u * n), 0)) != ESP_OK) return err;
+    }
     for (uint8_t n = 0; n < MCP_MAX_FILTERS; n++) {
         if ((err = mcp2518fd_write_reg(dev,
                  (uint16_t)(REG_C1FLTOBJ0 + 8u * n), 0)) != ESP_OK) return err;
         if ((err = mcp2518fd_write_reg(dev,
                  (uint16_t)(REG_C1MASK0 + 8u * n), 0)) != ESP_OK) return err;
-    }
-    for (uint8_t n = 0; n < MCP_MAX_FILTERS / 4; n++) {
-        if ((err = mcp2518fd_write_reg(dev,
-                 (uint16_t)(REG_C1FLTCON0 + 4u * n), 0)) != ESP_OK) return err;
     }
     if (dev->filter_count == 0) {
         if ((err = mcp2518fd_write_reg(dev, REG_C1FLTCON0, 0x00000081)) != ESP_OK) return err;
@@ -579,11 +641,11 @@ static esp_err_t init_locked(mcp2518fd_t *dev)
         .sclk_io_num = dev->sck_gpio,
         .quadwp_io_num = -1,
         .quadhd_io_num = -1,
-        .max_transfer_sz = 128,
+        .max_transfer_sz = MCP_SPI_FIFO_BYTES,
     };
     esp_err_t err;
     if (dev->spi == NULL) {
-        err = spi_bus_initialize(dev->host, &bus_config, SPI_DMA_CH_AUTO);
+        err = spi_bus_initialize(dev->host, &bus_config, SPI_DMA_DISABLED);
         if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
             ESP_LOGE(TAG, "%s SPI bus init failed: %s", dev->nvs_namespace,
                      esp_err_to_name(err));
@@ -726,12 +788,12 @@ esp_err_t mcp2518fd_set_offline(mcp2518fd_t *dev)
 {
     esp_err_t err = lock_device(dev, true);
     if (err != ESP_OK) return err;
-    /* Abort the pending TXQ object, then stop the controller. Configuration
-     * mode keeps the bus silent and does not acknowledge frames. */
+    /* Flush the TXQ, then stop the controller. Configuration mode keeps the bus
+     * silent and does not acknowledge frames. */
     uint32_t txqcon;
     err = mcp2518fd_read_reg(dev, REG_C1TXQCON, &txqcon);
     if (err == ESP_OK) {
-        txqcon |= (1u << 10);              /* TXABT */
+        txqcon |= (1u << 10);              /* FRESET */
         err = mcp2518fd_write_reg(dev, REG_C1TXQCON, txqcon);
     }
     if (err == ESP_OK) err = request_mode(dev, REQOP_CONFIG);
@@ -1018,20 +1080,24 @@ int8_t mcp2518fd_calibrate_tdc(mcp2518fd_t *dev)
     return value;
 }
 
-static esp_err_t send_locked(mcp2518fd_t *dev, const mcp2518fd_frame_t *frame,
-                             TickType_t timeout)
+static esp_err_t validate_frame(const mcp2518fd_t *dev,
+                                const mcp2518fd_frame_t *frame)
 {
-    /* TXQ: read TXQUA, write T0/T1/data, set UINC then TXREQ.
-     * Keep UINC and TXREQ in separate writes. */
     if (frame == NULL || frame->dlc > MCP2518FD_MAX_DATA) return ESP_ERR_INVALID_ARG;
     if (dev->offline) return ESP_ERR_INVALID_STATE;
     if ((dev->ctrl_type == MCP_CTRL_CLASSIC && frame->fd) ||
         (frame->rtr && frame->fd) || (!frame->fd && frame->dlc > 8)) return ESP_ERR_INVALID_ARG;
+    return ESP_OK;
+}
 
-    uint32_t txqua;
-    esp_err_t err = mcp2518fd_read_reg(dev, REG_C1TXQUA, &txqua);
-    if (err != ESP_OK) return err;
-    const uint16_t address = ram_address(txqua);
+/* TXQ: write T0/T1/data at the given user address, set UINC then TXREQ.
+ * Keep UINC and TXREQ in separate writes. The caller owns the queue state. */
+static esp_err_t queue_object_locked(mcp2518fd_t *dev,
+                                     const mcp2518fd_frame_t *frame,
+                                     uint32_t user_address)
+{
+    esp_err_t err = ESP_OK;
+    const uint16_t address = ram_address(user_address);
     uint32_t t0;
     if (frame->extended) {
         const uint32_t sid = (frame->id >> 18) & 0x7FF;
@@ -1063,32 +1129,112 @@ static esp_err_t send_locked(mcp2518fd_t *dev, const mcp2518fd_frame_t *frame,
     }
     if ((err = ram_write(dev, address, object, object_length)) != ESP_OK) return err;
 
-    uint32_t txqcon;
-    if ((err = mcp2518fd_read_reg(dev, REG_C1TXQCON, &txqcon)) != ESP_OK) return err;
+    uint32_t txqcon = dev->txqcon_base;
+    if (txqcon == 0) {
+        if ((err = mcp2518fd_read_reg(dev, REG_C1TXQCON, &txqcon)) != ESP_OK) return err;
+    }
     txqcon |= (1u << 8); /* UINC: commit the message object */
     txqcon &= ~(1u << 9);
     if ((err = mcp2518fd_write_reg(dev, REG_C1TXQCON, txqcon)) != ESP_OK) return err;
     txqcon &= ~(1u << 8);
     txqcon |= (1u << 9); /* TXREQ */
     if ((err = mcp2518fd_write_reg(dev, REG_C1TXQCON, txqcon)) != ESP_OK) return err;
+    return ESP_OK;
+}
 
-    const TickType_t start = xTaskGetTickCount();
-    uint32_t status = 0;
-    while ((xTaskGetTickCount() - start) < timeout) {
-        if ((err = mcp2518fd_read_reg(dev, REG_C1TXQSTA, &status)) != ESP_OK) return err;
-        if (status & (1u << 2)) break; /* TXQEIF: queue empty */
-        vTaskDelay(1);
+/* CiTXQSTA and CiTXQUA are adjacent, so one burst read covers both. */
+static esp_err_t wait_txq_empty(mcp2518fd_t *dev, TickType_t timeout,
+                                uint32_t *status_out, uint32_t *address_out)
+{
+    const int64_t start_us = esp_timer_get_time();
+    const int64_t timeout_us = (int64_t)timeout * portTICK_PERIOD_MS * 1000;
+    uint32_t regs[2] = {0, 0};
+    esp_err_t err = ESP_OK;
+    while (true) {
+        if ((err = read_regs(dev, REG_C1TXQSTA, regs, 2)) != ESP_OK) return err;
+        if (regs[0] & (1u << 2)) break; /* TXQEIF: queue empty */
+        if (esp_timer_get_time() - start_us >= timeout_us) break;
+        esp_rom_delay_us(20);
     }
-    if ((status & (1u << 2)) == 0) return ESP_ERR_TIMEOUT;
-    if (status & (1u << 5)) { /* TXERR */
-        (void)mcp2518fd_write_reg(dev, REG_C1TXQSTA, 0);
-        return ESP_FAIL;
+    if (status_out != NULL) {
+        *status_out = regs[0];
     }
-    if (status & (1u << 7)) { /* TXABT */
-        (void)mcp2518fd_write_reg(dev, REG_C1TXQSTA, 0);
-        return ESP_ERR_INVALID_STATE;
+    if (address_out != NULL) {
+        *address_out = regs[1];
+    }
+    if ((regs[0] & (1u << 2)) == 0) return ESP_ERR_TIMEOUT;
+    return ESP_OK;
+}
+
+/* TxAttemptIF, TxError, TxLostArbitration and TxAborted mark a message whose
+ * transmission already failed. */
+#define TXQ_DEAD_MASK ((1u << 4) | (1u << 5) | (1u << 6) | (1u << 7))
+
+/* Wait for a free TXQ slot. One-shot TX (RTXAT) spends its single attempt and
+ * then keeps the failed message in the depth-1 queue forever, so a dead
+ * message is a reusable slot rather than something to wait for. */
+static esp_err_t acquire_txq_slot(mcp2518fd_t *dev, TickType_t timeout,
+                                  uint32_t *address_out)
+{
+    const int64_t start_us = esp_timer_get_time();
+    const int64_t timeout_us = (int64_t)timeout * portTICK_PERIOD_MS * 1000;
+    uint32_t regs[2] = {0, 0};
+    esp_err_t err = ESP_OK;
+    while (true) {
+        if ((err = read_regs(dev, REG_C1TXQSTA, regs, 2)) != ESP_OK) return err;
+        if (regs[0] & (1u << 2)) break;             /* TXQEIF: queue empty */
+        if (regs[0] & TXQ_DEAD_MASK) break;        /* failed message: reuse slot */
+        if (esp_timer_get_time() - start_us >= timeout_us) break;
+        esp_rom_delay_us(20);
+    }
+    if (address_out != NULL) {
+        *address_out = regs[1];
+    }
+    if ((regs[0] & (1u << 2)) == 0 && (regs[0] & TXQ_DEAD_MASK) == 0) {
+        return ESP_ERR_TIMEOUT;
     }
     return ESP_OK;
+}
+
+static esp_err_t txq_error(uint32_t status)
+{
+    if (status & (1u << 5)) return ESP_FAIL;               /* TXERR */
+    if (status & (1u << 7)) return ESP_ERR_INVALID_STATE;  /* TXABT */
+    return ESP_OK;
+}
+
+static esp_err_t send_locked(mcp2518fd_t *dev, const mcp2518fd_frame_t *frame,
+                             TickType_t timeout)
+{
+    esp_err_t err = validate_frame(dev, frame);
+    if (err != ESP_OK) return err;
+    uint32_t user_address = 0;
+    if ((err = acquire_txq_slot(dev, timeout, &user_address)) != ESP_OK) return err;
+    if ((err = queue_object_locked(dev, frame, user_address)) != ESP_OK) return err;
+    uint32_t status = 0;
+    if ((err = wait_txq_empty(dev, timeout, &status, NULL)) != ESP_OK) return err;
+    if ((err = txq_error(status)) != ESP_OK) {
+        (void)mcp2518fd_write_reg(dev, REG_C1TXQSTA, 0);
+        return err;
+    }
+    return ESP_OK;
+}
+
+/* Queue a frame and return as soon as the TXQ has accepted it. Waiting for a
+ * free slot happens before the write, so the caller never blocks on the bus
+ * transmission itself. */
+static esp_err_t send_queued_locked(mcp2518fd_t *dev,
+                                    const mcp2518fd_frame_t *frame,
+                                    TickType_t timeout)
+{
+    esp_err_t err = validate_frame(dev, frame);
+    if (err != ESP_OK) return err;
+
+    uint32_t user_address = 0;
+    if ((err = acquire_txq_slot(dev, timeout, &user_address)) != ESP_OK) {
+        return err;
+    }
+    return queue_object_locked(dev, frame, user_address);
 }
 
 esp_err_t mcp2518fd_send(mcp2518fd_t *dev, const mcp2518fd_frame_t *frame,
@@ -1101,37 +1247,60 @@ esp_err_t mcp2518fd_send(mcp2518fd_t *dev, const mcp2518fd_frame_t *frame,
     return err;
 }
 
+esp_err_t mcp2518fd_send_queued(mcp2518fd_t *dev, const mcp2518fd_frame_t *frame,
+                                TickType_t timeout)
+{
+    esp_err_t err = lock_device(dev, true);
+    if (err != ESP_OK) return err;
+    err = send_queued_locked(dev, frame, timeout);
+    unlock_device(dev);
+    return err;
+}
+
 static esp_err_t receive_locked(mcp2518fd_t *dev, mcp2518fd_frame_t *frame)
 {
     /* RX FIFO1: map FIFOUA1 + 0x400, parse R0/R1/R2/data, then set UINC.
      * RXTSEN=1, so data starts at offset 12. */
     if (frame == NULL) return ESP_ERR_INVALID_ARG;
     if (dev->offline) return ESP_ERR_NOT_FOUND;
-    uint32_t status;
-    esp_err_t err = mcp2518fd_read_reg(dev, REG_C1FIFOSTA1, &status);
+    /* CiFIFOSTA1 and CiFIFOUA1 are adjacent, so one burst read covers both. */
+    uint32_t fifo[2] = {0, 0};
+    esp_err_t err = read_regs(dev, REG_C1FIFOSTA1, fifo, 2);
     if (err != ESP_OK) return err;
-    if ((status & 1u) == 0) return ESP_ERR_NOT_FOUND;
-    if ((status & (1u << 3)) && (status & (1u << 2))) {
-        /* Discard the stale power-on RXOVIF on the first received object. */
-        if (!dev->first_rx) dev->rx_drop++;
+    const uint32_t status = fifo[0];
+    if (status & (1u << 3)) {
         if ((err = mcp2518fd_write_reg(dev, REG_C1FIFOSTA1, 0)) != ESP_OK) return err;
+        /* RXOVIF is sticky: this counts overflow events, not lost frames. */
+        dev->rx_drop++;
     }
-    uint32_t user_address;
-    if ((err = mcp2518fd_read_reg(dev, REG_C1FIFOUA1, &user_address)) != ESP_OK) return err;
+    if ((status & 1u) == 0) return ESP_ERR_NOT_FOUND;
+    const uint32_t user_address = fifo[1];
     uint8_t object[80] = {0};
-    if ((err = ram_read(dev, ram_address(user_address), object, sizeof(object))) != ESP_OK) return err;
+    const uint16_t object_address = ram_address(user_address);
+    if ((err = ram_read(dev, object_address, object, 24)) != ESP_OK) return err;
     const uint32_t r0 = (uint32_t)object[0] | ((uint32_t)object[1] << 8) |
                         ((uint32_t)object[2] << 16) | ((uint32_t)object[3] << 24);
     const uint32_t r1 = (uint32_t)object[4] | ((uint32_t)object[5] << 8) |
                         ((uint32_t)object[6] << 16) | ((uint32_t)object[7] << 24);
+    const uint8_t dlc_code = (uint8_t)(r1 & 0xF);
+    const uint8_t data_length = s_dlc_to_len[dlc_code];
+    if (data_length > 12) {
+        const size_t remaining = ((size_t)data_length - 12u + 3u) & ~3u;
+        if ((err = ram_read(dev, (uint16_t)(object_address + 24),
+                            object + 24, remaining)) != ESP_OK) return err;
+    }
     const uint32_t ts_raw = (uint32_t)object[8] | ((uint32_t)object[9] << 8) |
                             ((uint32_t)object[10] << 16) | ((uint32_t)object[11] << 24);
-    uint32_t now_raw;
-    if ((err = mcp2518fd_read_reg(dev, REG_C1TBC, &now_raw)) != ESP_OK) return err;
-    const uint64_t now = extend_timestamp(dev, now_raw);
     uint64_t timestamp = dev->ts_high | ts_raw;
-    /* A queued frame can belong to the epoch before the latest live TBC read. */
-    if (timestamp > now && dev->ts_high != 0) timestamp -= (1ULL << 32);
+    const uint64_t live_timestamp = dev->ts_high | dev->ts_last;
+    /* Queued RX may lie on either side of the latest live TBC rollover. */
+    if (timestamp < live_timestamp && live_timestamp - timestamp > (1ULL << 31)) {
+        timestamp += (1ULL << 32);
+    } else if (timestamp > live_timestamp &&
+               timestamp - live_timestamp > (1ULL << 31) &&
+               dev->ts_high >= (1ULL << 32)) {
+        timestamp -= (1ULL << 32);
+    }
 
     memset(frame, 0, sizeof(*frame));
     frame->extended = (r1 & (1u << 4)) != 0;
@@ -1146,17 +1315,17 @@ static esp_err_t receive_locked(mcp2518fd_t *dev, mcp2518fd_frame_t *frame)
     } else {
         frame->id = r0 & 0x7FF;
     }
-    const uint8_t dlc_code = (uint8_t)(r1 & 0xF);
-    frame->dlc = frame->rtr ? 0 : s_dlc_to_len[dlc_code];
+    frame->dlc = frame->rtr ? 0 : data_length;
     frame->timestamp_us = timestamp;
     frame->timestamp_generation = dev->timestamp_generation;
     if (!frame->rtr) memcpy(frame->data, &object[12], frame->dlc);
 
-    uint32_t fifocon;
-    if ((err = mcp2518fd_read_reg(dev, REG_C1FIFOCON1, &fifocon)) != ESP_OK) return err;
+    uint32_t fifocon = dev->fifocon1_base;
+    if (fifocon == 0) {
+        if ((err = mcp2518fd_read_reg(dev, REG_C1FIFOCON1, &fifocon)) != ESP_OK) return err;
+    }
     fifocon |= (1u << 8); /* UINC */
     if ((err = mcp2518fd_write_reg(dev, REG_C1FIFOCON1, fifocon)) != ESP_OK) return err;
-    dev->first_rx = false;
     if (frame->extended) {
         dev->rx_ext++;
     } else {
@@ -1178,6 +1347,27 @@ esp_err_t mcp2518fd_receive(mcp2518fd_t *dev, mcp2518fd_frame_t *frame)
     err = receive_locked(dev, frame);
     unlock_device(dev);
     return err;
+}
+
+size_t mcp2518fd_receive_batch(mcp2518fd_t *dev, mcp2518fd_frame_t *frames,
+                               size_t capacity)
+{
+    if (frames == NULL || capacity == 0) return 0;
+    if (lock_device(dev, true) != ESP_OK) return 0;
+    size_t count = 0;
+    while (count < capacity) {
+        const esp_err_t err = receive_locked(dev, &frames[count]);
+        if (err == ESP_OK) {
+            count++;
+        } else {
+            if (err != ESP_ERR_NOT_FOUND) {
+                ESP_LOGW(TAG, "CAN-FD RX error: %s", esp_err_to_name(err));
+            }
+            break;
+        }
+    }
+    unlock_device(dev);
+    return count;
 }
 
 uint32_t mcp2518fd_debug_devinfo(mcp2518fd_t *dev)

@@ -1,0 +1,19 @@
+{
+  "variant": "dual-sleep",
+  "endpoint": 3,
+  "peer_channel": 1,
+  "firmware": "0.4.3",
+  "ok": true,
+  "checks": {
+    "peer_to_device_700": true,
+    "peer_to_device_701": true,
+    "peer_to_device_702": true,
+    "peer_to_device_703": true,
+    "peer_to_device_704": true,
+    "peer_to_device_705": true,
+    "device_to_peer_710": true,
+    "device_to_peer_711": true,
+    "device_to_peer_712": true,
+    "device_to_peer_713": true
+  }
+}

@@ -40,23 +40,47 @@ class Aggregate:
     last: Optional[Frame] = None
     first_ts_us: int = 0
     last_ts_us: int = 0
-    period_us: float = 0.0        # 实测周期（指数滑动平均）
+    period_us: float = 0.0        # 最近方向实测周期（指数滑动平均）
+    rx_period_us: float = 0.0
+    tx_period_us: float = 0.0
     min_period_us: Optional[int] = None
     max_period_us: Optional[int] = None
+    _rx_last_ts_us: int = 0
+    _tx_last_ts_us: int = 0
 
     def update(self, frame: Frame):
+        if frame.ts_us <= 0:
+            self.rx_period_us = 0.0
+            self.tx_period_us = 0.0
+            self.period_us = 0.0
+            self.min_period_us = None
+            self.max_period_us = None
+            self._rx_last_ts_us = 0
+            self._tx_last_ts_us = 0
         if self.count == 0:
             self.first_ts_us = frame.ts_us
-        elif frame.ts_us > self.last_ts_us:
-            delta = frame.ts_us - self.last_ts_us
-            # EMA 平滑：单次抖动不该让显示的周期跳来跳去，
-            # 但真实的周期变化要在一秒内跟上
-            self.period_us = delta if self.period_us == 0 else \
-                self.period_us * 0.8 + delta * 0.2
+        last_direction_ts = self._tx_last_ts_us if frame.tx else self._rx_last_ts_us
+        if last_direction_ts and frame.ts_us > last_direction_ts:
+            delta = frame.ts_us - last_direction_ts
+            if frame.tx:
+                self.tx_period_us = (delta if self.tx_period_us == 0 else
+                                     self.tx_period_us * 0.8 + delta * 0.2)
+                self.period_us = self.tx_period_us
+                self._tx_last_ts_us = frame.ts_us
+            else:
+                self.rx_period_us = (delta if self.rx_period_us == 0 else
+                                     self.rx_period_us * 0.8 + delta * 0.2)
+                self.period_us = self.rx_period_us
+                self._rx_last_ts_us = frame.ts_us
             if self.min_period_us is None or delta < self.min_period_us:
                 self.min_period_us = delta
             if self.max_period_us is None or delta > self.max_period_us:
                 self.max_period_us = delta
+        elif not last_direction_ts:
+            if frame.tx:
+                self._tx_last_ts_us = frame.ts_us
+            else:
+                self._rx_last_ts_us = frame.ts_us
         self.count += 1
         if frame.tx:
             self.tx_count += 1
@@ -76,6 +100,14 @@ class Aggregate:
         return self.period_us / 1000.0
 
     @property
+    def period_text(self) -> str:
+        if self.rx_period_us and self.tx_period_us:
+            return (f"{self.rx_period_us / 1000.0:.2f}/"
+                    f"{self.tx_period_us / 1000.0:.2f}")
+        period = self.rx_period_us or self.tx_period_us
+        return f"{period / 1000.0:.2f}" if period else ""
+
+    @property
     def jitter_us(self) -> Optional[int]:
         """实测周期抖动区间。用来肉眼发现时序异常。"""
         if self.min_period_us is None or self.max_period_us is None:
@@ -92,8 +124,11 @@ class TraceBuffer:
         self._frames: deque = deque(maxlen=capacity)
         self._aggregates: "OrderedDict[Key, Aggregate]" = OrderedDict()
         self._pending: List[Frame] = []
+        self._pending_enabled = True
         self.total_received = 0
-        self.dropped = 0
+        self.dropped = 0             # 兼容旧接口：历史覆盖 + 暂停跳过，非链路丢帧
+        self.history_overwritten = 0
+        self.paused_skipped = 0
         self.pending_dropped = 0
         self.paused = False
 
@@ -105,7 +140,7 @@ class TraceBuffer:
             return
         with self._lock:
             if self.paused:
-                # 暂停时仍更新计数，让用户看到「暂停期间漏了多少」
+                self.paused_skipped += len(frames)
                 self.dropped += len(frames)
                 self.total_received += len(frames)
                 return
@@ -113,12 +148,14 @@ class TraceBuffer:
             self._frames.extend(frames)
             overflow = before + len(frames) - self.capacity
             if overflow > 0:
+                self.history_overwritten += overflow
                 self.dropped += overflow
-            self._pending.extend(frames)
-            pending_overflow = len(self._pending) - self.capacity
-            if pending_overflow > 0:
-                del self._pending[:pending_overflow]
-                self.pending_dropped += pending_overflow
+            if self._pending_enabled:
+                self._pending.extend(frames)
+                pending_overflow = len(self._pending) - self.capacity
+                if pending_overflow > 0:
+                    del self._pending[:pending_overflow]
+                    self.pending_dropped += pending_overflow
             self.total_received += len(frames)
             for frame in frames:
                 key = (frame.chn, frame.can_id, frame.ide)
@@ -129,6 +166,21 @@ class TraceBuffer:
                 agg.update(frame)
 
     # ---------- 读取（UI 线程） ----------
+
+    def set_pending_enabled(self, enabled: bool):
+        """关闭增量不影响历史和聚合；滚动重建必须用 snapshot_for_scroll 原子开启。"""
+        with self._lock:
+            self._pending_enabled = enabled
+            if not enabled:
+                self._pending.clear()
+
+    def snapshot_for_scroll(self) -> List[Frame]:
+        """在同一锁内划分快照与后续增量，避免重建时重放或漏掉并发到达的帧。"""
+        with self._lock:
+            frames = list(self._frames)
+            self._pending.clear()
+            self._pending_enabled = True
+            return frames
 
     def drain_pending(self, limit: int = 2000) -> List[Frame]:
         """取走自上次以来的新帧，供滚动模式增量渲染。
@@ -182,4 +234,6 @@ class TraceBuffer:
             self._pending.clear()
             self.total_received = 0
             self.dropped = 0
+            self.history_overwritten = 0
+            self.paused_skipped = 0
             self.pending_dropped = 0

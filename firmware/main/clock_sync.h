@@ -21,6 +21,7 @@ void clock_sync_get_status(clock_sync_status_t *out);
 void clock_sync_reset(void);
 void clock_sync_invalidate(unsigned index);
 bool clock_sync_channel_valid(unsigned index);
+uint32_t clock_sync_master_generation(void);
 /* Reject frames captured before the controller's latest TBC reset. */
 uint64_t clock_sync_local_to_master(unsigned index, uint64_t local_us,
                                     uint32_t timestamp_generation);

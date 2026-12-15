@@ -246,7 +246,7 @@ class ZqwlPeer:
             del self.buf[:total]
         return frames
 
-    def poll(self) -> List[Frame]:
+    def poll(self, channel: Optional[int] = None) -> List[Frame]:
         waiting = self.ser.in_waiting
         if waiting:
             self.buf += self.ser.read(waiting)

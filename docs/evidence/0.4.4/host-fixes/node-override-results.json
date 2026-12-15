@@ -1,0 +1,129 @@
+{
+  "results": [
+    {
+      "name": "测试 DBC 加载",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "绿色节点标签",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "黄色节点标签",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "无色节点标签",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "双击/状态切换为绿色",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "状态切换回黄色",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "ARXML 允许零模拟节点",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "ARXML 黄色节点独立保存",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "decode_frame 返回元组",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "真实帧解码值",
+      "ok": true,
+      "detail": "{'Speed': 10, 'Counter': 1}"
+    },
+    {
+      "name": "黄色节点 Override 成功",
+      "ok": true,
+      "detail": "OVERRIDE"
+    },
+    {
+      "name": "Override 不发送报文",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "Override 注入 Trace 解码",
+      "ok": true,
+      "detail": "{'Speed': 42.0, 'Counter': 1}"
+    },
+    {
+      "name": "Override 注入信号页解码",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "Override 注入波形采样",
+      "ok": true,
+      "detail": "42.0"
+    },
+    {
+      "name": "信号页显示 Override 值",
+      "ok": true,
+      "detail": "42.0"
+    },
+    {
+      "name": "信号页表格显示 Override 值",
+      "ok": true,
+      "detail": "42"
+    },
+    {
+      "name": "下一真实帧覆盖 Override",
+      "ok": true,
+      "detail": "{'Speed': 7, 'Counter': 2}"
+    },
+    {
+      "name": "真实帧清除 Override 状态",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "波形恢复真实值",
+      "ok": true,
+      "detail": "7.0"
+    },
+    {
+      "name": "绿色节点改值立即发送",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "绿色发送帧方向和值正确",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "无色节点拒绝改值",
+      "ok": true,
+      "detail": "节点为无色；请先设为绿色模拟或黄色监视"
+    },
+    {
+      "name": "工程保存黄色节点",
+      "ok": true,
+      "detail": "{'path': 'D:\\\\code_hub\\\\ESP32_BusSpy\\\\docs\\\\evidence\\\\0.4.3\\\\node-override\\\\node_override_test.dbc', 'channel': 0, 'nodes': ['ADCU'], 'monitored_nodes': ['ECU']}"
+    },
+    {
+      "name": "Trace 方向菜单使用 ttkbootstrap",
+      "ok": true,
+      "detail": "Menu"
+    }
+  ]
+}

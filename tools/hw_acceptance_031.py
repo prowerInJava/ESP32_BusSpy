@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""BusSpy 0.3.1 hardware acceptance harness (single endpoint).
+"""BusSpy hardware acceptance harness for single and dual endpoints.
 
 Runs the automatable HW-01..HW-18 cases from docs/TEST_PLAN_0.3.1.md against a
 real board plus either a ZQWL USBCANFD or a TOSUN USB-CANFD peer. Results are
@@ -10,12 +10,12 @@ observation.
 Usage:
     python -m BusSpyTool.tools.hw_acceptance_031 \
         --usb /dev/ttyACM0 --peer zqwl --peer-port /dev/ttyACM3 \
-        --out docs/evidence/0.4.2/hw
+        --out docs/evidence/0.4.5/hw
 
     python -m BusSpyTool.tools.hw_acceptance_031 \
         --usb /dev/ttyACM0 --peer tosun \
         --tosun-serial 7035383B263B11BF \
-        --out docs/evidence/0.4.2/hw
+        --out docs/evidence/0.4.5/hw
 """
 from __future__ import annotations
 
@@ -45,22 +45,26 @@ def check(case: str, name: str, ok: Optional[bool], detail: str = "") -> None:
 
 
 class PeerReceiver(threading.Thread):
-    def __init__(self, peer: ZqwlPeer):
+    def __init__(self, peer: ZqwlPeer, channels=(0,)):
         super().__init__(daemon=True)
         self.peer = peer
+        self.channels = tuple(channels)
         self.stop = threading.Event()
         self.frames = []
         self.lock = threading.Lock()
 
     def run(self):
         while not self.stop.is_set():
-            try:
-                frames = self.peer.poll()
-            except Exception:
-                frames = []
-            if frames:
-                with self.lock:
-                    self.frames.extend(frames)
+            for channel in self.channels:
+                if self.stop.is_set():
+                    break
+                try:
+                    frames = self.peer.poll(channel)
+                except Exception:
+                    frames = []
+                if frames:
+                    with self.lock:
+                        self.frames.extend(frames)
             time.sleep(0.002)
 
     def snapshot(self):
@@ -96,12 +100,39 @@ class Harness:
 
     def _on_frames(self, frames):
         with self.frames_lock:
-            self.frames.extend(f for f in frames
-                               if f.chn == bstp.Chn.CANFD_1 and not f.tx)
+            self.frames.extend(f for f in frames if not f.tx)
 
     def clear_frames(self):
         with self.frames_lock:
             self.frames.clear()
+
+    def reset_data(self):
+        self.clear_frames()
+        if self.receiver:
+            self.receiver.clear()
+        channels = [channel for channel in
+                    self.device.capabilities.available_channels
+                    if self.device.capabilities.is_can(channel)]
+        for channel in channels:
+            self.device.bus_off(channel)
+            self.device.reset(channel)
+            self.device.bus_on(channel)
+        time.sleep(0.6)
+        for channel in channels:
+            self.device.request_stat(channel)
+        time.sleep(0.3)
+        self.clear_frames()
+        if self.receiver:
+            self.receiver.clear()
+        stats = [self.device.stats_by_channel[channel] for channel in channels]
+        zero = all(stat.rx_frames == 0 and stat.tx_frames == 0 and
+                   stat.rx_drop == 0 and stat.tx_fail == 0 and
+                   stat.cyc_miss == 0 for stat in stats)
+        check("HW-00", "runtime counters cleared", zero,
+              ", ".join(f"ch{stat.channel}:rx={stat.rx_frames},"
+                        f"tx={stat.tx_frames},drop={stat.rx_drop},"
+                        f"fail={stat.tx_fail},miss={stat.cyc_miss}"
+                        for stat in stats))
 
     def wait_frames(self, predicate, timeout=2.0):
         end = time.time() + timeout
@@ -124,7 +155,19 @@ class Harness:
             time.sleep(0.01)
         return len(got)
 
+    def wait_stat(self, channels, previous, timeout=3.0,
+                  min_advance_us=0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if all(self.device.stats_by_channel[channel].uptime_us >=
+                   previous[channel].uptime_us + min_advance_us
+                   for channel in channels):
+                return True
+            time.sleep(0.02)
+        return False
+
     def start_peer(self) -> bool:
+        peer_channels = [0]
         if self.args.peer == "tosun":
             try:
                 self.peer = TosunPeer(
@@ -135,6 +178,16 @@ class Harness:
                     fd=True,
                     sdk_root=self.args.tosun_sdk or None)
                 self.peer.open()
+                if self.device.capabilities.is_present(bstp.Chn.CANFD_2):
+                    rc = self.peer._ts.tsapp_configure_baudrate_canfd(
+                        self.peer.handle, 1, float(self.args.arb_kbps),
+                        float(self.args.data_kbps),
+                        self.peer._e.TLIBCANFDControllerType.lfdtISOCAN,
+                        self.peer._e.TLIBCANFDControllerMode.lfdmNormal,
+                        self.peer._e.A120.ENABLEA120)
+                    if rc != 0:
+                        raise RuntimeError(f"TOSUN channel 1 configure failed: {rc}")
+                    peer_channels.append(1)
             except Exception as error:
                 print("TOSUN peer open failed:", error)
                 self.peer = None
@@ -152,7 +205,7 @@ class Harness:
                 self.peer = None
                 return False
         time.sleep(0.2)
-        self.receiver = PeerReceiver(self.peer)
+        self.receiver = PeerReceiver(self.peer, peer_channels)
         self.receiver.start()
         return True
 
@@ -326,21 +379,6 @@ class Harness:
         if not self.peer:
             check("HW-11", "filters", None, "no peer")
             return
-        self.device.set_filters([bstp.FilterEntry(can_id=0x123, mask=0x7FF)])
-        time.sleep(0.2)
-        self.clear_frames()
-        for _ in range(10):
-            self.peer_send(0x124, bytes(8))
-        for _ in range(10):
-            self.peer_send(0x123, bytes(8))
-        time.sleep(0.6)
-        with self.frames_lock:
-            blocked = sum(1 for frame in self.frames if frame.can_id == 0x124)
-            passed = sum(1 for frame in self.frames if frame.can_id == 0x123)
-        self.device.set_filters([], bstp.FilterTarget.HARDWARE,
-                                bstp.FilterAction.CLEAR)
-        check("HW-11", "hardware filter", blocked == 0 and passed >= 8,
-              f"blocked={blocked} passed={passed}")
         self.device.set_filters(
             [bstp.FilterEntry(can_id=0x123, mask=0x7FF)],
             bstp.FilterTarget.SOFTWARE, bstp.FilterAction.ADD)
@@ -352,10 +390,28 @@ class Harness:
         with self.frames_lock:
             delivered = sum(1 for frame in self.frames
                             if frame.can_id == 0x124)
+        filtered = self.device.filtered_frames - before
         self.device.clear_software_filters()
+        self.device.set_filters([], bstp.FilterTarget.HARDWARE,
+                                bstp.FilterAction.CLEAR)
         check("HW-11", "software filter",
-              delivered == 0 and self.device.filtered_frames > before,
-              f"delivered={delivered}")
+              delivered == 0 and filtered == 10,
+              f"delivered={delivered} filtered={filtered}")
+        self.device.set_filters([bstp.FilterEntry(can_id=0x123, mask=0x7FF)])
+        time.sleep(0.2)
+        self.clear_frames()
+        for _ in range(10):
+            self.peer_send(0x124, bytes(8))
+        for _ in range(10):
+            self.peer_send(0x123, bytes(8))
+        time.sleep(0.6)
+        with self.frames_lock:
+            blocked = sum(1 for frame in self.frames if frame.can_id == 0x124)
+            passed = sum(1 for frame in self.frames if frame.can_id == 0x123)
+        check("HW-11", "hardware filter", blocked == 0 and passed >= 8,
+              f"blocked={blocked} passed={passed}")
+        self.device.set_filters([], bstp.FilterTarget.HARDWARE,
+                                bstp.FilterAction.CLEAR)
 
     def hw12_13(self):
         group = E2EGroup("Guard", "11", data_id=0x123, data_id_mode=3)
@@ -392,28 +448,199 @@ class Harness:
 
     def hw08(self, seconds: float):
         if not self.peer:
-            check("HW-08", "cyclic 10/100 ms", None, "no peer")
+            check("HW-08", "cyclic 1/10/100 ms", None, "no peer")
             return
-        for period_ms in (10, 100):
+        for period_ms in (1, 10, 100):
             period_us = period_ms * 1000
             slot = self.device.add_cyc(
                 bstp.Frame(can_id=0x220, data=bytes(8), fd=True, brs=True,
                            tx=True), period_us, precise=True)
             time.sleep(1.0)
-            before_tx = self.device.stat.tx_frames
+            self.device.request_stat()
+            time.sleep(0.2)
+            before_stat = self.device.stat
+            before_tx = before_stat.tx_frames
+            before_miss = before_stat.cyc_miss
+            before_fail = before_stat.tx_fail
             start = time.time()
             while time.time() - start < seconds:
                 time.sleep(1.0)
-            stat = self.device.stat
             self.device.remove_cyc(slot)
-            time.sleep(0.3)
+            self.device.request_stat()
+            self.wait_stat([bstp.Chn.CANFD_1],
+                           {bstp.Chn.CANFD_1: before_stat},
+                           min_advance_us=int(seconds * 1_000_000 * 0.95))
+            stat = self.device.stat
             sent = stat.tx_frames - before_tx
+            miss = stat.cyc_miss - before_miss
+            tx_fail = stat.tx_fail - before_fail
             expected = seconds * 1000 / period_ms
             check("HW-08", f"cyclic {period_ms}ms",
-                  stat.cyc_miss == 0 and sent >= expected * 0.95,
+                  miss == 0 and sent >= expected * 0.95,
                   f"sent={sent} expected~{expected:.0f} "
-                  f"p99={stat.jitter_p99_us}us miss={stat.cyc_miss} "
-                  f"tx_fail={stat.tx_fail}")
+                  f"p99={stat.jitter_p99_us}us miss={miss} "
+                  f"tx_fail={tx_fail}")
+
+    def hw08_bidirectional(self, seconds: float, period_us: int = 1000,
+                           dual: bool = True):
+        label = f"{'dual' if dual else 'single'} {period_us / 1000:g}ms TX/RX"
+        if not self.peer or not self.receiver:
+            check("HW-08", label, None, "no peer")
+            return
+        if dual and not self.device.capabilities.is_present(bstp.Chn.CANFD_2):
+            check("HW-08", label, None, "endpoint 3 absent")
+            return
+
+        endpoints = [(bstp.Chn.CANFD_1, 0, 0x230, 0x232)]
+        if dual:
+            endpoints.append((bstp.Chn.CANFD_2, 1, 0x231, 0x233))
+        for channel, _peer_channel, _tx_id, _rx_id in endpoints:
+            ack = self.device.set_canfd_config(bstp.CanFdConfig(
+                channel=channel, arb_kbps=int(self.args.arb_kbps),
+                data_kbps=int(self.args.data_kbps),
+                ctrl_mode=bstp.CtrlMode.NORMAL), timeout=2.0)
+            if ack is None or not ack.ok:
+                check("HW-08", label, False,
+                      f"endpoint {channel} config failed")
+                return
+            self.device.bus_on(channel)
+
+        slots = []
+        for channel, _peer_channel, tx_id, _rx_id in endpoints:
+            slots.append(self.device.add_cyc(
+                bstp.Frame(can_id=tx_id, data=bytes(8), chn=channel,
+                           fd=True, brs=True, tx=True), period_us, precise=True))
+        time.sleep(1.0)
+        for channel, _peer_channel, _tx_id, _rx_id in endpoints:
+            requested_at = time.monotonic()
+            self.device.request_stat(channel)
+            deadline = requested_at + 2.0
+            while (self.device.stat_received_at.get(channel, 0.0) < requested_at
+                   and time.monotonic() < deadline):
+                time.sleep(0.01)
+
+        before_stats = {
+            channel: self.device.stats_by_channel[channel]
+            for channel, _peer_channel, _tx_id, _rx_id in endpoints
+        }
+        before = {
+            channel: (stat.tx_frames, stat.rx_frames,
+                      stat.tx_fail, stat.cyc_miss)
+            for channel, stat in before_stats.items()
+        }
+        self.clear_frames()
+        self.receiver.clear()
+        rx_stop = threading.Event()
+
+        def send_rx(peer_channel, rx_id):
+            next_due = time.monotonic()
+            while not rx_stop.is_set():
+                frame = self.peer.build_frame(
+                    peer_channel, rx_id, bytes(8), fd=True, brs=True)
+                self.peer.send(frame)
+                next_due += period_us / 1_000_000.0
+                delay = next_due - time.monotonic()
+                if delay > 0:
+                    rx_stop.wait(delay)
+                else:
+                    next_due = time.monotonic()
+
+        rx_threads = [
+            threading.Thread(target=send_rx, args=(peer_channel, rx_id),
+                             name=f"hw08-rx-{rx_id:x}", daemon=True)
+            for _channel, peer_channel, _tx_id, rx_id in endpoints
+        ]
+        for thread in rx_threads:
+            thread.start()
+        start = time.monotonic()
+        while time.monotonic() - start < seconds:
+            time.sleep(0.2)
+        rx_stop.set()
+        for thread in rx_threads:
+            thread.join(timeout=1.0)
+        for slot in slots:
+            self.device.remove_cyc(slot)
+        for channel, _peer_channel, _tx_id, _rx_id in endpoints:
+            self.device.request_stat(channel)
+        channels = [channel for channel, _peer_channel, _tx_id, _rx_id
+                    in endpoints]
+        self.wait_stat(channels, before_stats,
+                       min_advance_us=int(seconds * 1_000_000 * 0.95))
+
+        peer_deadline = time.monotonic() + 5.0
+        previous_peer_counts = None
+        stable_peer_polls = 0
+        while time.monotonic() < peer_deadline:
+            peer_snapshot = self.receiver.snapshot()
+            peer_counts = {
+                (channel, tx_id): sum(
+                    frame.can_id == tx_id and frame.channel == peer_channel
+                    for frame in peer_snapshot)
+                for channel, peer_channel, tx_id, _rx_id in endpoints
+            }
+            sent_counts = {
+                (channel, tx_id): (
+                    self.device.stats_by_channel[channel].tx_frames -
+                    before[channel][0])
+                for channel, _peer_channel, tx_id, _rx_id in endpoints
+            }
+            if all(peer_counts[key] >= sent_counts[key] * 0.98
+                   for key in peer_counts):
+                break
+            if peer_counts == previous_peer_counts:
+                stable_peer_polls += 1
+            else:
+                stable_peer_polls = 0
+            previous_peer_counts = peer_counts
+            if stable_peer_polls >= 4:
+                break
+            time.sleep(0.05)
+
+        drain_deadline = time.monotonic() + 20.0
+        while time.monotonic() < drain_deadline:
+            with self.frames_lock:
+                delivered = sum(
+                    frame.can_id == rx_id and frame.chn == channel
+                    for channel, _peer_channel, _tx_id, rx_id in endpoints
+                    for frame in self.frames)
+            received = sum(
+                self.device.stats_by_channel[channel].rx_frames -
+                before[channel][1]
+                for channel, _peer_channel, _tx_id, _rx_id in endpoints)
+            if delivered >= received * 0.90:
+                break
+            time.sleep(0.05)
+        time.sleep(0.2)
+
+        peer_frames = self.receiver.snapshot()
+        with self.frames_lock:
+            app_frames = list(self.frames)
+        expected = seconds * 1_000_000 / period_us
+        details = []
+        ok = True
+        for channel, peer_channel, tx_id, rx_id in endpoints:
+            stat = self.device.stats_by_channel[channel]
+            tx_before, rx_before, fail_before, miss_before = before[channel]
+            sent = stat.tx_frames - tx_before
+            received = stat.rx_frames - rx_before
+            tx_fail = stat.tx_fail - fail_before
+            miss = stat.cyc_miss - miss_before
+            peer_tx = sum(frame.can_id == tx_id and frame.channel == peer_channel
+                          for frame in peer_frames)
+            app_rx = sum(frame.can_id == rx_id and frame.chn == channel
+                         for frame in app_frames)
+            passed = (sent >= expected * 0.95 and
+                      received >= expected * 0.95 and
+                      peer_tx >= expected * 0.95 and
+                      app_rx >= expected * 0.90 and
+                      tx_fail == 0 and miss == 0)
+            ok = ok and passed
+            details.append(
+                f"ep{channel} tx={sent} rx={received} "
+                f"peer_tx={peer_tx} app_rx={app_rx} "
+                f"miss={miss} fail={tx_fail} p99={stat.jitter_p99_us}us")
+        check("HW-08", label, ok,
+              f"expected~{expected:.0f}/direction; " + "; ".join(details))
 
     def hw09(self):
         slot = self.device.add_cyc(
@@ -456,8 +683,8 @@ def main(argv=None) -> int:
     parser.add_argument("--data-kbps", type=float, default=2000.0)
     parser.add_argument("--arb-code", type=lambda v: int(v, 0), default=0x22)
     parser.add_argument("--data-code", type=lambda v: int(v, 0), default=0x00)
-    parser.add_argument("--out", default="docs/evidence/0.4.2/hw")
-    parser.add_argument("--expect-version", default="0.4.2")
+    parser.add_argument("--out", default="docs/evidence/0.4.5/hw")
+    parser.add_argument("--expect-version", default="0.4.5")
     parser.add_argument("--cycle-seconds", type=float, default=60.0)
     parser.add_argument("--quick", action="store_true",
                         help="use 5 s instead of 60 s for HW-08")
@@ -473,6 +700,7 @@ def main(argv=None) -> int:
         harness.hw18()
         if not args.no_peer:
             harness.start_peer()
+        harness.reset_data()
         harness.hw10()
         harness.hw07()
         harness.hw04()
@@ -480,7 +708,11 @@ def main(argv=None) -> int:
         harness.hw06()
         harness.hw11()
         harness.hw12_13()
-        harness.hw08(5.0 if args.quick else args.cycle_seconds)
+        cycle_seconds = 5.0 if args.quick else args.cycle_seconds
+        harness.hw08(cycle_seconds)
+        harness.hw08_bidirectional(cycle_seconds, 1000, dual=True)
+        harness.hw08_bidirectional(cycle_seconds, 500, dual=False)
+        harness.hw08_bidirectional(cycle_seconds, 500, dual=True)
         harness.hw09()
         harness.hw17()
     harness.close()

@@ -1,0 +1,17 @@
+{
+  "variant": "single-sleep",
+  "gui_connected": true,
+  "hardware": {
+    "source": "device",
+    "profile": "ESP32-S3 + 1x MCP2518FD (single CAN-FD)",
+    "version": "BSP-HW-0.1.0",
+    "model": "BusSpy CAN-FD",
+    "serial": "C49E7E38477C",
+    "power_policy": "auto-sleep",
+    "endpoints": [
+      0
+    ]
+  },
+  "trace_frames": 20,
+  "status": "已连接  USB /dev/ttyACM0  ·  自动深睡"
+}

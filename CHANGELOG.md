@@ -5,6 +5,51 @@
 
 版本格式：`MAJOR.MINOR.PATCH.BUILD`
 
+## 1.2.0.1 — 2026-12-15
+
+- 数据库节点新增绿色模拟、黄色监视、无色忽略三态；黄色节点支持不发送报文的软件 Override，并被下一真实帧覆盖；
+- Signal 页支持“所有通道”和显式 ARXML 通道选择，信号选择弹窗支持 Ctrl+A；
+- Graph 按物理通道和数据库隔离同 ID 信号，忽略无效零时间戳；
+- Trace 分离 RX/TX 周期，并在时钟无效时给出提示；
+- 修复 STAT 不刷新及 Wi-Fi 开关未等待 ACK 的问题，设备命令改为等待对应 `CTRL_ACK`；
+- 方向过滤菜单统一使用 ttkbootstrap；
+- ARXML 帧端口路径里的 ECU 名作为权威发送方 / 接收方，端口不带 ECU 时才退回帧名前缀推断（Python 与 native 规则一致）；
+- 新增 DBC 目录对齐（`core/dbc_align.py`）：按名字、再按 `(frame_id, 扩展位)` 匹配，DBC 覆盖发送方、接收方取并集、补进 ARXML 里没有的报文和附加总线，规则与自动化测试框架一致；
+- 数据库加载改为四选一：仅 ARXML、仅 DBC（含 KCD / SYM）、ARXML + DBC 对齐、不加载数据库（原始报文模式）。
+
+## 固件 0.5.0 — 2026-12-15
+
+- 修复 RX FIFO 静默丢帧：缓存的 `CiFIFOCON1` 里残留 `FRESET`，每次接收的 UINC 写入都会复位 RX FIFO 并丢掉队列里其余帧，且不产生溢出计数；现在与 TXQ 一样清除 bit8/9/10；
+- 修复 one-shot 发送死锁：TXQ 里已发送失败的报文（TxAttemptIF / TxError / TxLostArbitration / TxAborted）视为可复用槽位，不再无限等待队列排空；
+- 更正 `mcp2518fd_set_offline()` 注释（写的是 `FRESET`，不是 `TXABT`）；
+- 1 ms / 0.5 ms 双向高负载验收（HW-08）仍未通过，剩余 miss 来自设备周期发送侧。
+
+## 固件 0.4.5 — 2026-12-15
+
+- 周期任务只在槽位到期时获取 CAN/控制器锁，消除空槽扫描造成的 1 ms 发送瓶颈；
+- MCP2518FD SPI 改为轮询发送，TXQ 等待由 1 ms tick 改为 20 μs 轮询；
+- USB TX 回显不再触发控制/STAT 的长重试，避免周期发送被 bulk RX 队列阻塞；
+- 验收新增双路 1 ms 收发，并尝试单路、双路 0.5 ms 双向并发。
+
+## 固件 0.4.4 — 2026-12-15
+
+- USB TX 队列满时，控制与 STAT 包短暂重试并优先于批量 RX，避免统计和控制命令退回 UART 后丢失；
+- 版本号按 bugfix 规则从 0.4.3 升至 0.4.4，继续发布 single/dual × sleep/no-sleep 四个变体。
+
+## 1.2.0.0 — 2026-12-14
+
+- `DEVICE_INFO` 新增电源策略 TLV，区分 `auto-sleep` 与 `no-sleep`；
+- 关于页、底部连接状态和工程硬件快照显示设备上报的电源策略；
+- 旧固件未上报该字段时显示“电源策略未知”，不按版本推断。
+
+## 固件 0.4.3 — 2026-12-14
+
+- 新增 single/dual MCP2518FD 与 sleep/no-sleep 正交构建变体，每版发布四个固件包；
+- 恢复 `BSP-HW-0.1.0` 单路编译配置，单路仅上报端点 0，双路上报端点 0/3；
+- `no-sleep` 同时禁用 MCP 5V 缺失和全通道 NO ACK 两条自动深休眠路径，适合台架无人值守；
+- 四变体使用独立 ESP-IDF 构建目录与 sdkconfig，固件包统一输出到 `firmware/build/`；
+- `developRD` 保持唯一主线，`build/single-mcp` / `build/dual-mcp` 仅作长期构建分支，禁止合入 `main`。
+
 ## 固件 0.4.2 — 2026-12-14
 
 - 修复 `CTRL_DOWNLOAD` 重启前未清理 TinyUSB/USB PHY 的问题；

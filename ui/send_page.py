@@ -219,10 +219,23 @@ class SendPage(tb.Frame):
         tb.Button(bar, text="删除选中", bootstyle="danger-outline",
                   command=self._remove_selected).pack(side=RIGHT, padx=2)
 
+        selection_bar = tb.Frame(listbox)
+        selection_bar.pack(fill=X, pady=(0, 6))
+        tb.Button(selection_bar, text="全选可见", bootstyle="secondary-outline",
+                  command=self._select_all_visible).pack(side=LEFT, padx=2)
+        tb.Button(selection_bar, text="清除选择", bootstyle="secondary-outline",
+                  command=self._clear_selection).pack(side=LEFT, padx=2)
+        self.selection_count_var = tk.StringVar(value="已选 0 条")
+        tb.Label(selection_bar, textvariable=self.selection_count_var).pack(
+            side=LEFT, padx=8)
+        tb.Label(selection_bar, text="Ctrl+单击多选 · Shift+单击连续选择 · Ctrl+A 全选可见",
+                 bootstyle="secondary").pack(side=LEFT, padx=4)
+
         holder = tb.Frame(listbox)
         holder.pack(fill=BOTH, expand=True)
         self.tree = tb.Treeview(holder, columns=[c[0] for c in self.COLUMNS],
-                                show="headings", bootstyle="info")
+                                show="headings", selectmode="extended",
+                                bootstyle="info")
         for key, title, width in self.COLUMNS:
             self.tree.heading(key, text=title)
             self.tree.column(key, width=ui_px(width, self),
@@ -234,8 +247,32 @@ class SendPage(tb.Frame):
         vsb.pack(side=RIGHT, fill=Y)
         self.tree.pack(side=LEFT, fill=BOTH, expand=True)
         self.tree.tag_configure("running", foreground="#2ecc71")
-        self.tree.bind("<Double-1>", lambda _e: self._send_selected())
+        self.tree.bind("<Double-1>", self._on_double_click)
         self.tree.bind("<Button-1>", self._on_header_click, add="+")
+        self.tree.bind("<<TreeviewSelect>>", self._update_selection_count)
+        self.tree.bind("<Control-a>", self._select_all_visible)
+        self.tree.bind("<Control-A>", self._select_all_visible)
+
+    def _select_all_visible(self, _event=None):
+        self.tree.selection_set([iid for iid in self.tree.get_children()
+                                 if iid in self.entries])
+        self.tree.focus_set()
+        self._update_selection_count()
+        return "break"
+
+    def _clear_selection(self):
+        self.tree.selection_remove(self.tree.selection())
+        self._update_selection_count()
+
+    def _update_selection_count(self, _event=None):
+        self.selection_count_var.set(f"已选 {len(self._selected())} 条")
+
+    def _on_double_click(self, event):
+        if self.tree.identify_region(event.x, event.y) == "cell":
+            iid = self.tree.identify_row(event.y)
+            if iid in self.entries and iid in self.tree.get_children():
+                self._send_entries([iid])
+        return "break"
 
     def _on_header_click(self, event):
         if self.tree.identify_region(event.x, event.y) != "heading":
@@ -249,14 +286,14 @@ class SendPage(tb.Frame):
                 self.msg_filter_var.set(value.strip())
                 self._apply_filter()
         elif column == "#2":
-            menu = tk.Menu(self, tearoff=0)
+            menu = tb.Menu(self, tearoff=0)
             for label in ("ALL", "RUNNING", "STOPPED"):
                 menu.add_radiobutton(label=label, value=label,
                                      variable=self.state_filter_var,
                                      command=self._apply_filter)
             menu.tk_popup(event.x_root, event.y_root)
         elif column == "#3":
-            menu = tk.Menu(self, tearoff=0)
+            menu = tb.Menu(self, tearoff=0)
             for label in ["ALL"] + list(CHN_NAMES.values()):
                 menu.add_radiobutton(label=label, value=label,
                                      variable=self.chn_filter_var,
@@ -341,10 +378,13 @@ class SendPage(tb.Frame):
 
     def _apply_filter(self):
         self._filter_job = None
+        selected = set(self._selected())
         self._update_filter_headings()
         wanted = self.msg_filter_var.get().strip().lower()
         channel = self.chn_filter_var.get()
         state = self.state_filter_var.get()
+        # 在 detach 前清除，避免隐藏行保留选中状态；随后只恢复仍可见的行。
+        self.tree.selection_remove(self.tree.selection())
         for iid in list(self.tree.get_children()):
             self.tree.detach(iid)
         for iid, entry in self.entries.items():
@@ -358,12 +398,18 @@ class SendPage(tb.Frame):
             if state == "STOPPED" and entry.running:
                 continue
             self.tree.reattach(iid, "", END)
+        visible = self.tree.get_children()
+        self.tree.selection_set([iid for iid in visible if iid in selected])
+        if self.tree.focus() not in visible:
+            self.tree.focus("")
+        self._update_selection_count()
 
     def _pick_from_db(self):
         messages = self.owner.databases.all_messages(tx_only=True)
         if not messages:
             messagebox.showinfo("没有数据库",
-                                "请先通过「数据库 -> 加载 DBC/ARXML」载入数据库")
+                                "请先通过「数据库 -> 加载数据库…」载入数据库，"
+                                "或直接手填 ID / 数据发送原始帧")
             return
         PickDialog(self, messages, self._apply_picked)
 
@@ -414,7 +460,8 @@ class SendPage(tb.Frame):
         messages = self.owner.databases.all_messages(tx_only=True)
         if not messages:
             messagebox.showinfo("没有数据库",
-                                "请先通过「数据库 -> 加载 DBC/ARXML」载入数据库")
+                                "请先通过「数据库 -> 加载数据库…」载入数据库，"
+                                "或直接手填 ID / 数据发送原始帧")
             return
         PickDialog(self, messages, self._open_signal_editor)
 
@@ -631,7 +678,9 @@ class SendPage(tb.Frame):
                        tags=("running",) if entry.running else ())
 
     def _selected(self):
-        return [iid for iid in self.tree.selection() if iid in self.entries]
+        selected = set(self.tree.selection())
+        return [iid for iid in self.tree.get_children()
+                if iid in selected and iid in self.entries]
 
     def _send_once_from_editor(self):
         frame = self._build_frame()
@@ -654,12 +703,15 @@ class SendPage(tb.Frame):
         self.owner.device.send_frame(frame, sync=bool(self.sync_var.get()))
 
     def _send_selected(self):
+        self._send_entries(self._selected())
+
+    def _send_entries(self, iids):
         if not self.owner.require_device():
             return
         plain = []
         identity_errors = []
         blocked = []
-        for iid in self._selected():
+        for iid in iids:
             entry = self.entries[iid]
             if not self._endpoint_ok(entry.frame.chn):
                 blocked.append(entry.name)
@@ -689,9 +741,10 @@ class SendPage(tb.Frame):
                 "\n".join(blocked))
 
     def _start_selected(self):
+        selected = self._selected()  # 状态筛选可能在逐行启动后改变选择。
         if not self.owner.require_device():
             return
-        for iid in self._selected():
+        for iid in selected:
             self._start(iid)
 
     def _start(self, iid):
@@ -714,6 +767,10 @@ class SendPage(tb.Frame):
         slot = self.owner.device.add_cyc(
             entry.frame, int(entry.period_ms * 1000),
             no_compensation=bool(self.nocomp_var.get()))
+        if slot < 0:
+            logger.error("周期发送启动失败：%s / %s（返回 %s），可手动重试",
+                         entry.name, entry.frame.id_text(), slot)
+            return
         entry.slot_id = slot
         self._refresh_row(iid)
         self._apply_filter()
@@ -745,7 +802,8 @@ class SendPage(tb.Frame):
         self._apply_filter()
 
     def _stop_selected(self):
-        for iid in self._selected():
+        selected = self._selected()
+        for iid in selected:
             self._stop(iid)
 
     def _stop(self, iid):
@@ -770,7 +828,8 @@ class SendPage(tb.Frame):
             self._start(iid) if start else self._stop(iid)
 
     def _remove_selected(self):
-        for iid in self._selected():
+        selected = self._selected()
+        for iid in selected:
             self._stop(iid)
             self.tree.delete(iid)
             self.entries.pop(iid, None)

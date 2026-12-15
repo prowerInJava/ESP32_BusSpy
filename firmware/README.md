@@ -11,15 +11,21 @@ separate from the bring-up demos in [`demo/`](../demo/):
 
 ## Current state
 
-Dual MCP adaptation builds and flashes successfully. CAN-FD1 is endpoint 0 on
-SPI2; CAN-FD2 is endpoint 3 on SPI3. Configuration, counters, filters, cyclic
-slots, E2E and reset are channel-local. The OLED alternates between the two
-controllers. Both timestamps use the CAN1 TBC domain; invalid synchronization
-is reported explicitly rather than switching clock domains. On the bench, both
-endpoints report `clock_valid=True` and pass internal-loopback FD TX/RX with
-TX_ACK. With the current harness, MFD2/endpoint 3 to TFD2/CH1 passes bidirectional
-FD/BRS and 50-frame stress tests; MFD1/endpoint 0 to TFD1/CH0 still reports
-transmit errors. External-bus and long-run timing acceptance remain open.
+The firmware has single- and dual-MCP build profiles. CAN-FD1 is endpoint 0 on
+SPI2; the dual profile adds CAN-FD2 as endpoint 3 on SPI3. Configuration,
+counters, filters, cyclic slots, E2E and reset are channel-local. The OLED
+alternates between the configured controllers. Both timestamps use the CAN1 TBC
+domain; invalid synchronization is reported explicitly rather than switching
+clock domains. On the bench, both endpoints report `clock_valid=True` and pass
+internal-loopback FD TX/RX with TX_ACK. Both channels also passed bidirectional
+FD/BRS and 50-frame stress tests against the TOSUN peer. External-bus and
+long-run timing acceptance remain open.
+
+Each release contains four variants: `single-sleep`, `single-no-sleep`,
+`dual-sleep`, and `dual-no-sleep`. The `no-sleep` variants disable both automatic
+deep-sleep paths while keeping NO ACK detection and bus probing active. Build
+one with `tools/build_firmware.sh --variant <name>` or all four with
+`tools/package_firmware.sh`.
 
 Product firmware (P0/P1 bring-up, no automatic test traffic):
 
@@ -49,9 +55,10 @@ Product firmware (P0/P1 bring-up, no automatic test traffic):
 - supports controller offline/online and a full reset from the host;
 - retries MCP init/Normal mode when the 5 V rail is late; if it is still
   missing 2 minutes after boot and the setup AP has had no client for 30 s,
-  shows a sleep page and deep-sleeps; when both channels stay `NO ACK`
-  for 2 minutes without USB-host BSTP activity or a setup-AP client, it also
-  deep-sleeps; reset or BOOT wakes it;
+  shows a sleep page and deep-sleeps; when every configured channel stays
+  `NO ACK` for 2 minutes without USB-host BSTP activity or a setup-AP client, it
+  also deep-sleeps; reset or BOOT wakes it. Builds with `CONFIG_BUSSPY_DEEP_SLEEP=n`
+  disable both automatic sleep paths;
 - monitors SPI health at runtime and reinitializes the controller if it
   disappears, reporting `DEVICE MISSING` in STAT while unavailable;
 - sends a zero-length standard probe frame `0x7F0` every 2 s. Three

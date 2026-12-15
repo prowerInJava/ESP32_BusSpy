@@ -20,9 +20,9 @@ struct Trigger {
     bool has_id = false;
     bool extended = false;
     bool is_fd = false;
-    std::string direction;
-    std::vector<std::string> ports;
-    std::string port_ecu;
+    std::vector<std::string> out_ecus;
+    std::vector<std::string> in_ecus;
+    bool has_out = false;
 };
 
 std::string lower_alnum(const std::string &text) {
@@ -46,6 +46,35 @@ std::string trim(const std::string &value) {
 std::string last_path(const std::string &path) {
     const size_t slash = path.find_last_of('/');
     return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+std::vector<std::string> split_path(const std::string &path) {
+    std::vector<std::string> out;
+    std::string part;
+    for (char ch : path) {
+        if (ch == '/') {
+            if (!part.empty()) out.push_back(part);
+            part.clear();
+        } else {
+            part += ch;
+        }
+    }
+    if (!part.empty()) out.push_back(part);
+    return out;
+}
+
+// AUTOSAR writes /EcuInstances/<ECU>/<port>/FramePort_In|Out; some extracts
+// nest the instance under a cluster path, so the marker segment is searched.
+std::string ecu_from_port_path(const std::string &path) {
+    const std::vector<std::string> parts = split_path(path);
+    for (size_t i = 0; i + 1 < parts.size(); i++) {
+        std::string lowered;
+        for (unsigned char ch : parts[i]) {
+            lowered += static_cast<char>(std::tolower(ch));
+        }
+        if (lowered == "ecuinstances") return parts[i + 1];
+    }
+    return std::string();
 }
 
 std::string prefix_from_name(const std::string &name,
@@ -133,6 +162,7 @@ bool parse_arxml_metadata(const std::string &path, ArxmlNetwork *network,
                           std::string *error) {
     ArxmlNetwork result;
     std::string ecu;
+    std::vector<std::string> ecu_names;
     std::string cluster;
     std::string channel;
     std::vector<std::string> stack;
@@ -168,8 +198,12 @@ bool parse_arxml_metadata(const std::string &path, ArxmlNetwork *network,
         const std::string parent = stack.empty() ? "" : stack.back();
 
         if (name == "SHORT-NAME") {
-            if (parent == "ECU-INSTANCE" && ecu.empty()) {
-                ecu = value;
+            if (parent == "ECU-INSTANCE") {
+                if (std::find(ecu_names.begin(), ecu_names.end(), value) ==
+                    ecu_names.end()) {
+                    ecu_names.push_back(value);
+                }
+                if (ecu.empty()) ecu = value;
             } else if (parent == "CAN-CLUSTER") {
                 cluster = value;
             } else if (parent == "CAN-PHYSICAL-CHANNEL") {
@@ -205,25 +239,16 @@ bool parse_arxml_metadata(const std::string &path, ArxmlNetwork *network,
         } else if (name == "CAN-FRAME-TX-BEHAVIOR" && in_trigger) {
             if (value.find("CAN-FD") != std::string::npos) trigger.is_fd = true;
         } else if (name == "FRAME-PORT-REF" && in_trigger) {
-            trigger.ports.push_back(value);
-            if (value.find("FramePort_Out") != std::string::npos) {
-                trigger.direction = "tx";
-            } else if (value.find("FramePort_In") != std::string::npos &&
-                       trigger.direction.empty()) {
-                trigger.direction = "rx";
-            }
-            const std::vector<std::string> parts = [&]() {
-                std::vector<std::string> out;
-                std::string part;
-                for (char ch : value) {
-                    if (ch == '/') { if (!part.empty()) out.push_back(part); part.clear(); }
-                    else part += ch;
+            const bool is_out = value.find("FramePort_Out") != std::string::npos;
+            if (is_out) trigger.has_out = true;
+            const std::string port_ecu = ecu_from_port_path(value);
+            if (!port_ecu.empty()) {
+                std::vector<std::string> &target =
+                    is_out ? trigger.out_ecus : trigger.in_ecus;
+                if (std::find(target.begin(), target.end(), port_ecu) ==
+                    target.end()) {
+                    target.push_back(port_ecu);
                 }
-                if (!part.empty()) out.push_back(part);
-                return out;
-            }();
-            if (parts.size() >= 2 && parts[0] == "EcuInstances") {
-                trigger.port_ecu = parts[1];
             }
         } else if (name == "CAN-FRAME-TRIGGERING") {
             if (in_trigger && trigger.has_id) {
@@ -249,6 +274,7 @@ bool parse_arxml_metadata(const std::string &path, ArxmlNetwork *network,
 
     std::set<std::string> nodes;
     nodes.insert(ecu);
+    for (const auto &name : ecu_names) nodes.insert(name);
     for (const auto &item : triggers) {
         const std::string prefix = prefix_from_name(item.frame_name,
                                                     result.channels);
@@ -260,15 +286,31 @@ bool parse_arxml_metadata(const std::string &path, ArxmlNetwork *network,
         frame.length = lengths.count(item.frame_name)
                            ? lengths[item.frame_name] : 0;
         frame.is_fd = item.is_fd || frame.length > 8;
-        frame.direction = item.direction.empty() ? "rx" : item.direction;
-        if (frame.direction == "tx") {
-            frame.sender = ecu;
+        std::string sender;
+        std::string direction;
+        if (!item.out_ecus.empty()) {
+            sender = item.out_ecus.front();
+            direction = sender == ecu ? "tx" : "rx";
+        } else if (item.has_out) {
+            sender = ecu;
+            direction = "tx";
+        } else {
+            sender = canonical_node(prefix, ecu);
+            direction = "rx";
+        }
+        frame.sender = sender;
+        frame.direction = direction;
+        if (!item.in_ecus.empty()) {
+            frame.receivers = item.in_ecus;
+        } else if (direction == "rx") {
+            frame.receivers.push_back(ecu);
+        }
+        for (const auto &name : item.out_ecus) nodes.insert(name);
+        for (const auto &name : item.in_ecus) nodes.insert(name);
+        if (item.out_ecus.empty()) nodes.insert(sender);
+        if (direction == "tx" && item.in_ecus.empty()) {
             const std::string peer = canonical_node(prefix, ecu);
             if (peer != ecu) nodes.insert(peer);
-        } else {
-            frame.sender = canonical_node(prefix, ecu);
-            nodes.insert(frame.sender);
-            frame.receivers.push_back(ecu);
         }
         result.frames.push_back(std::move(frame));
     }

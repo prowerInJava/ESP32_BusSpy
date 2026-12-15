@@ -44,7 +44,7 @@ class TracePage(tb.Frame):
         ("name", "报文名", 180),
         ("dlc", "长度", 60),
         ("type", "类型", 100),
-        ("period", "周期ms", 74),
+        ("period", "周期ms Rx/Tx", 96),
         ("count", "计数", 70),
         ("data", "数据", 440),
     )
@@ -53,6 +53,8 @@ class TracePage(tb.Frame):
         super().__init__(master, padding=6)
         self.owner = owner
         self.buffer: TraceBuffer = owner.buffer
+        self._visible = False       # 主窗口在初始化、切页及工程恢复时同步
+        self.buffer.set_pending_enabled(False)
         self.mode = tk.StringVar(value=MODE_FIXED)
         self.autoscroll = tk.BooleanVar(value=True)
         self.filter_var = tk.StringVar()
@@ -121,7 +123,7 @@ class TracePage(tb.Frame):
             return
         column = self.tree.identify_column(event.x)
         if column == "#3":  # direction
-            menu = tk.Menu(self, tearoff=0)
+            menu = tb.Menu(self, tearoff=0)
             for label in ("ALL", "TX", "RX"):
                 menu.add_radiobutton(label=label, value=label,
                                      variable=self.dir_filter_var,
@@ -156,7 +158,7 @@ class TracePage(tb.Frame):
         if channel is None:
             return
         self.tree.selection_set(iid)
-        menu = tk.Menu(self, tearoff=0)
+        menu = tb.Menu(self, tearoff=0)
         menu.add_command(label="开启通道",
                          command=lambda: self.owner.set_bus_state(channel, True))
         menu.add_command(label="关闭通道",
@@ -179,22 +181,47 @@ class TracePage(tb.Frame):
 
     # ---------- 模式 ----------
 
+    def set_visible(self, visible: bool):
+        """隐藏时停收增量；重新显示时从保留历史重建，不回放隐藏期间的队列。"""
+        if self._visible == visible:
+            return
+        self._visible = visible
+        self.rebuild()
+
     def _on_mode_change(self):
         self.rebuild()
 
     def rebuild(self):
-        """清空控件并按当前模式与过滤条件重建。"""
+        """按当前模式与过滤条件重建；隐藏页延后到显示时再渲染。"""
+        if not self._visible:
+            self.buffer.set_pending_enabled(False)
+            return
+        if self.mode.get() == MODE_SCROLL:
+            # 原子分界必须先于渲染；重建期间到来的帧留给下次增量刷新。
+            frames = self.buffer.snapshot_for_scroll()
+        else:
+            self.buffer.set_pending_enabled(False)
+            frames = None
         self._update_filter_headings()
         self.tree.delete(*self.tree.get_children())
         self._rows.clear()
         self._expanded.clear()
         self._scroll_rows = 0
-        if self.mode.get() == MODE_FIXED:
+        if frames is None:
             for agg in self.buffer.aggregates():
                 self._upsert_fixed(agg)
         else:
-            for frame in self.buffer.recent(MAX_SCROLL_ROWS):
+            # 先过滤再限行，避免最新历史中大量不匹配帧挤掉有效结果。
+            matched = []
+            for frame in reversed(frames):
+                if self._passes_filter(frame, self.owner.lookup_message(frame)):
+                    matched.append(frame)
+                    if len(matched) == MAX_SCROLL_ROWS:
+                        break
+            for frame in reversed(matched):
                 self._append_scroll(frame)
+            if self.autoscroll.get():
+                self.tree.yview_moveto(1.0)
 
     def clear(self):
         self.buffer.clear()
@@ -223,7 +250,9 @@ class TracePage(tb.Frame):
     # ---------- 刷新（由主窗口定时调用） ----------
 
     def refresh(self):
-        """每个 UI tick 调一次。所有渲染都在这里批量做。"""
+        """每个 UI tick 调一次，仅渲染可见页。"""
+        if not self._visible:
+            return
         if self.mode.get() == MODE_FIXED:
             for agg in self.buffer.aggregates():
                 self._upsert_fixed(agg)
@@ -240,12 +269,22 @@ class TracePage(tb.Frame):
 
         pending = self.buffer.pending_count()
         text = f"缓冲 {len(self.buffer):,} 帧 / 共收 {self.buffer.total_received:,}"
-        if self.buffer.dropped:
-            text += f" / 丢弃 {self.buffer.dropped:,}"
+        if self.buffer.history_overwritten:
+            text += f" / 历史覆盖 {self.buffer.history_overwritten:,}"
+        if self.buffer.paused_skipped:
+            text += f" / 暂停跳过 {self.buffer.paused_skipped:,}"
         if self.buffer.pending_dropped:
-            text += f" / UI队列丢弃 {self.buffer.pending_dropped:,}"
+            text += f" / 滚动队列溢出 {self.buffer.pending_dropped:,}"
         if pending > 500:
             text += f" / 积压 {pending:,}"
+        device = getattr(self.owner, "device", None)
+        channels = {agg.chn for agg in self.buffer.aggregates()}
+        if device is not None and any(
+                ch in device.stats_by_channel and
+                not device.stat_is_stale(ch, 5.0) and
+                not device.stats_by_channel[ch].clock_valid
+                for ch in channels):
+            text += " / 时钟无效，周期不可用"
         self.info.configure(text=text)
 
     # ---------- 固定模式 ----------
@@ -305,7 +344,7 @@ class TracePage(tb.Frame):
             info.name if info else "",
             str(len(frame.data)),
             self._frame_type(frame),
-            f"{agg.period_ms:.2f}" if agg.period_us else "",
+            agg.period_text,
             str(agg.count),
             frame.data_text(),
         )

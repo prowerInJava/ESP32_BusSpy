@@ -20,7 +20,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FW="${BUSSPY_FIRMWARE_DIR:-$ROOT/firmware}"
-BUILD_DIR="${BUSSPY_BUILD_DIR:-$FW/build-idf}"
+VARIANT="${BUSSPY_VARIANT:-dual-sleep}"
+BUILD_DIR="${BUSSPY_BUILD_DIR:-$FW/build-idf-$VARIANT}"
 PORT="${1:-}"
 if [ -n "$PORT" ]; then shift; fi
 

@@ -11,12 +11,12 @@ firmware/VERSION
 当前：
 
 ```text
-0.4.2
+0.4.5
 ```
 
 `firmware/CMakeLists.txt` 会把它写入 ESP-IDF 的 `PROJECT_VER`，因此：
 
-- 启动日志显示 `App version: 0.4.2`；
+- 启动日志显示 `App version: 0.4.5`；
 - `HELLO_ACK` 携带版本字符串；
 - 上位机显示的固件版本来自设备上报，不从上位机配置里猜。
 
@@ -26,9 +26,10 @@ firmware/VERSION
 [`DESIGN.md`](DESIGN.md)。
 
 后续每个固件 Release 必须注明目标硬件 profile/版本及其 endpoint 清单。
-当前 `GET_DEVICE_INFO`/`DEVICE_INFO` 已上报硬件版本、profile、固件版本和逐端点
-能力；0.4.2 的已装配端点为 0 和 3。上位机使用协议版本、能力位和设备清单，
-不用固件语义版本号猜测端点。
+当前 `GET_DEVICE_INFO`/`DEVICE_INFO` 已上报硬件版本、profile、固件版本、电源策略和逐端点
+能力；双路 profile 的已装配端点为 0 和 3，单路 profile 仅端点 0。电源策略使用独立
+TLV（tag 7）：`auto-sleep` 表示启用自动深睡，`no-sleep` 表示禁用自动深睡，硬件版本号
+不因此改变。上位机使用协议版本、能力位和设备清单，不用固件语义版本号猜测端点或电源策略。
 
 ## Wi-Fi 射频策略（0.3.1 起）
 
@@ -64,28 +65,71 @@ EN，不能依赖它恢复应用。
 GUI 对应「设备 → 进入下载模式…」菜单。点击后原生 USB 会断开，改用 CH343P
 烧录即可。首次烧录仍可手动按住 BOOT、点 RESET 进入下载模式。
 
+## 固件变体
+
+每个固件版本固定发布四个包，硬件 profile 与电源策略正交组合：
+
+| 变体 | 硬件 | 端点 | 自动深睡 |
+|---|---|---|---|
+| `single-sleep` | `BSP-HW-0.1.0`，单 MCP2518FD | 0 | 开启 |
+| `single-no-sleep` | `BSP-HW-0.1.0`，单 MCP2518FD | 0 | 关闭 |
+| `dual-sleep` | `BSP-HW-0.2.0`，双 MCP2518FD | 0/3 | 开启 |
+| `dual-no-sleep` | `BSP-HW-0.2.0`，双 MCP2518FD | 0/3 | 关闭 |
+
+`no-sleep` 同时关闭“MCP 5V 缺失且热点闲置”和“全部通道 NO ACK 120 秒”
+两条自动深睡路径，适合需要长期无人值守留在唤醒态的台架。它不会改变
+NO ACK、OFFLINE、总线探针或控制器自动复位逻辑。
+
 ## 构建与打包
 
 ```bash
-tools/build_firmware.sh
+# 一次构建并打包全部四个变体
 tools/package_firmware.sh
+
+# 只构建一个变体
+tools/build_firmware.sh --variant single-no-sleep
+
+# 已有四个构建目录时，仅重新打包
+tools/package_firmware.sh --no-build
 ```
 
 输出：
 
 ```text
-firmware/build/busspy.bin
-firmware/build/busspy.elf
-firmware/build/bootloader/bootloader.bin
-firmware/build/partition_table/partition-table.bin
-firmware/build/ota_data_initial.bin
-
-firmware/build/release/busspy-0.4.2/
-firmware/build/busspy-0.4.2.zip
+firmware/sdkconfig.<variant>
+firmware/build/release/busspy-0.4.5-<variant>/
+firmware/build/busspy-0.4.5-single-sleep.zip
+firmware/build/busspy-0.4.5-single-no-sleep.zip
+firmware/build/busspy-0.4.5-dual-sleep.zip
+firmware/build/busspy-0.4.5-dual-no-sleep.zip
 ```
 
-`firmware/build/` 不提交到源码仓库；`tools/package_firmware.sh` 生成 zip 后，
-在 GitHub Release 里作为 **Release Asset** 上传。
+烧录时通过 `BUSSPY_VARIANT` 选择对应构建目录，例如：
+
+```bash
+BUSSPY_VARIANT=single-no-sleep tools/flash_firmware.sh /dev/ttyACM1
+```
+
+`firmware/build-idf-*`、独立 `sdkconfig.<variant>` 和解包目录均不提交；
+只有 `firmware/build/busspy-*.zip` 允许进入版本库和 GitHub Release。
+
+## 构建分支边界
+
+- `developRD` 是唯一持续合入 `main` 的主线；
+- `build/single-mcp` 与 `build/dual-mcp` 是长期固件构建分支，只承载对应
+  硬件 profile 的构建/发布产物，**不得合入 `main`**；
+- 构建分支从已验收的 `developRD` 提交创建，后续通过 rebase 或 cherry-pick
+  同步主线源码，不反向合并构建分支。
+
+构建分支可用 `BUSSPY_VARIANTS` 只生成本硬件 profile 的两个包：
+
+```bash
+# build/single-mcp
+BUSSPY_VARIANTS="single-sleep single-no-sleep" tools/package_firmware.sh
+
+# build/dual-mcp
+BUSSPY_VARIANTS="dual-sleep dual-no-sleep" tools/package_firmware.sh
+```
 
 ## GitHub Release 步骤
 
@@ -96,15 +140,18 @@ firmware/build/busspy-0.4.2.zip
    tools/package_firmware.sh
    ```
 
-3. 在 GitHub 创建 tag，例如 `firmware-v0.4.2`；
+3. 在 GitHub 创建 tag，例如 `firmware-v0.4.5`；
 4. 新建 Release，上传：
 
    ```text
-   firmware/build/busspy-0.4.2.zip
+   firmware/build/busspy-0.4.5-single-sleep.zip
+   firmware/build/busspy-0.4.5-single-no-sleep.zip
+   firmware/build/busspy-0.4.5-dual-sleep.zip
+   firmware/build/busspy-0.4.5-dual-no-sleep.zip
    ```
 
 5. Release notes 至少写明：
-   - 版本号；
+   - 版本号与固件变体（single/dual、sleep/no-sleep）；
    - 目标硬件版本/profile 与已实现的 endpoint（已实现能力发现后同时核对设备上报）；
    - 支持的波特率/模式；
    - 已知限制；

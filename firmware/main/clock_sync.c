@@ -117,8 +117,12 @@ bool clock_sync_sample(void)
     if (!read_sample(0, &master_tbc, &master_mid, &master_epoch)) {
         return false;
     }
+#if MCP2518FD_COUNT > 1
     const bool follower_ok = read_sample(1, &follower_tbc, &follower_mid,
                                          &follower_epoch);
+#else
+    const bool follower_ok = false;
+#endif
 
     taskENTER_CRITICAL(&s_lock);
     if (master_generation != s_master.generation) {
@@ -152,6 +156,16 @@ bool clock_sync_channel_valid(unsigned index)
                        (index == 0 || fresh(&s_follower, now));
     taskEXIT_CRITICAL(&s_lock);
     return valid;
+}
+
+uint32_t clock_sync_master_generation(void)
+{
+    const int64_t now = esp_timer_get_time();
+    taskENTER_CRITICAL(&s_lock);
+    const uint32_t generation = fresh(&s_master, now)
+                                    ? s_master.timestamp_generation : 0;
+    taskEXIT_CRITICAL(&s_lock);
+    return generation;
 }
 
 uint64_t clock_sync_local_to_master(unsigned index, uint64_t local_us,
