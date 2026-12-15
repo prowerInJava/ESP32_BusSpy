@@ -512,13 +512,14 @@ static esp_err_t configure_controller(mcp2518fd_t *dev)
                                    FIFOCON_RXTSEN | (1u << 10))) != ESP_OK) return err;
     if ((err = mcp2518fd_write_reg(dev, REG_C1FIFOSTA1, 0)) != ESP_OK) return err;
     /* Cache the quiescent control words so a send or receive never has to read
-     * them back: UINC/TXREQ writes must not carry a stale TXABT request. */
+     * them back, then drop the self-clearing command bits they may still
+     * hold: FRESET read back as 1 flushes the queue on every UINC write. */
     dev->txqcon_base = 0;
     dev->fifocon1_base = 0;
     if ((err = mcp2518fd_read_reg(dev, REG_C1TXQCON, &dev->txqcon_base)) != ESP_OK) return err;
     if ((err = mcp2518fd_read_reg(dev, REG_C1FIFOCON1, &dev->fifocon1_base)) != ESP_OK) return err;
     dev->txqcon_base &= ~((1u << 8) | (1u << 9) | (1u << 10));
-    dev->fifocon1_base &= ~(1u << 8);
+    dev->fifocon1_base &= ~((1u << 8) | (1u << 9) | (1u << 10));
 
     /* Filters: clear all eight, then either program the host list or fall
      * back to a single accept-all filter on FIFO1. */
@@ -787,12 +788,12 @@ esp_err_t mcp2518fd_set_offline(mcp2518fd_t *dev)
 {
     esp_err_t err = lock_device(dev, true);
     if (err != ESP_OK) return err;
-    /* Abort the pending TXQ object, then stop the controller. Configuration
-     * mode keeps the bus silent and does not acknowledge frames. */
+    /* Flush the TXQ, then stop the controller. Configuration mode keeps the bus
+     * silent and does not acknowledge frames. */
     uint32_t txqcon;
     err = mcp2518fd_read_reg(dev, REG_C1TXQCON, &txqcon);
     if (err == ESP_OK) {
-        txqcon |= (1u << 10);              /* TXABT */
+        txqcon |= (1u << 10);              /* FRESET */
         err = mcp2518fd_write_reg(dev, REG_C1TXQCON, txqcon);
     }
     if (err == ESP_OK) err = request_mode(dev, REQOP_CONFIG);
@@ -1165,6 +1166,36 @@ static esp_err_t wait_txq_empty(mcp2518fd_t *dev, TickType_t timeout,
     return ESP_OK;
 }
 
+/* TxAttemptIF, TxError, TxLostArbitration and TxAborted mark a message whose
+ * transmission already failed. */
+#define TXQ_DEAD_MASK ((1u << 4) | (1u << 5) | (1u << 6) | (1u << 7))
+
+/* Wait for a free TXQ slot. One-shot TX (RTXAT) spends its single attempt and
+ * then keeps the failed message in the depth-1 queue forever, so a dead
+ * message is a reusable slot rather than something to wait for. */
+static esp_err_t acquire_txq_slot(mcp2518fd_t *dev, TickType_t timeout,
+                                  uint32_t *address_out)
+{
+    const int64_t start_us = esp_timer_get_time();
+    const int64_t timeout_us = (int64_t)timeout * portTICK_PERIOD_MS * 1000;
+    uint32_t regs[2] = {0, 0};
+    esp_err_t err = ESP_OK;
+    while (true) {
+        if ((err = read_regs(dev, REG_C1TXQSTA, regs, 2)) != ESP_OK) return err;
+        if (regs[0] & (1u << 2)) break;             /* TXQEIF: queue empty */
+        if (regs[0] & TXQ_DEAD_MASK) break;        /* failed message: reuse slot */
+        if (esp_timer_get_time() - start_us >= timeout_us) break;
+        esp_rom_delay_us(20);
+    }
+    if (address_out != NULL) {
+        *address_out = regs[1];
+    }
+    if ((regs[0] & (1u << 2)) == 0 && (regs[0] & TXQ_DEAD_MASK) == 0) {
+        return ESP_ERR_TIMEOUT;
+    }
+    return ESP_OK;
+}
+
 static esp_err_t txq_error(uint32_t status)
 {
     if (status & (1u << 5)) return ESP_FAIL;               /* TXERR */
@@ -1177,14 +1208,10 @@ static esp_err_t send_locked(mcp2518fd_t *dev, const mcp2518fd_frame_t *frame,
 {
     esp_err_t err = validate_frame(dev, frame);
     if (err != ESP_OK) return err;
-    uint32_t status = 0;
     uint32_t user_address = 0;
-    if ((err = wait_txq_empty(dev, timeout, &status, &user_address)) != ESP_OK) return err;
-    if ((err = txq_error(status)) != ESP_OK) {
-        (void)mcp2518fd_write_reg(dev, REG_C1TXQSTA, 0);
-        return err;
-    }
+    if ((err = acquire_txq_slot(dev, timeout, &user_address)) != ESP_OK) return err;
     if ((err = queue_object_locked(dev, frame, user_address)) != ESP_OK) return err;
+    uint32_t status = 0;
     if ((err = wait_txq_empty(dev, timeout, &status, NULL)) != ESP_OK) return err;
     if ((err = txq_error(status)) != ESP_OK) {
         (void)mcp2518fd_write_reg(dev, REG_C1TXQSTA, 0);
@@ -1203,13 +1230,8 @@ static esp_err_t send_queued_locked(mcp2518fd_t *dev,
     esp_err_t err = validate_frame(dev, frame);
     if (err != ESP_OK) return err;
 
-    uint32_t status = 0;
     uint32_t user_address = 0;
-    if ((err = wait_txq_empty(dev, timeout, &status, &user_address)) != ESP_OK) {
-        return err;
-    }
-    if ((err = txq_error(status)) != ESP_OK) {
-        (void)mcp2518fd_write_reg(dev, REG_C1TXQSTA, 0);
+    if ((err = acquire_txq_slot(dev, timeout, &user_address)) != ESP_OK) {
         return err;
     }
     return queue_object_locked(dev, frame, user_address);

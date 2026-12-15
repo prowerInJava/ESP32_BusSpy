@@ -17,6 +17,13 @@
 - 新增 DBC 目录对齐（`core/dbc_align.py`）：按名字、再按 `(frame_id, 扩展位)` 匹配，DBC 覆盖发送方、接收方取并集、补进 ARXML 里没有的报文和附加总线，规则与自动化测试框架一致；
 - 数据库加载改为四选一：仅 ARXML、仅 DBC（含 KCD / SYM）、ARXML + DBC 对齐、不加载数据库（原始报文模式）。
 
+## 固件 0.5.0 — 2026-12-15
+
+- 修复 RX FIFO 静默丢帧：缓存的 `CiFIFOCON1` 里残留 `FRESET`，每次接收的 UINC 写入都会复位 RX FIFO 并丢掉队列里其余帧，且不产生溢出计数；现在与 TXQ 一样清除 bit8/9/10；
+- 修复 one-shot 发送死锁：TXQ 里已发送失败的报文（TxAttemptIF / TxError / TxLostArbitration / TxAborted）视为可复用槽位，不再无限等待队列排空；
+- 更正 `mcp2518fd_set_offline()` 注释（写的是 `FRESET`，不是 `TXABT`）；
+- 1 ms / 0.5 ms 双向高负载验收（HW-08）仍未通过，剩余 miss 来自设备周期发送侧。
+
 ## 固件 0.4.5 — 2026-12-15
 
 - 周期任务只在槽位到期时获取 CAN/控制器锁，消除空槽扫描造成的 1 ms 发送瓶颈；
