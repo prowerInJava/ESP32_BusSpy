@@ -5,6 +5,20 @@
 
 版本格式：`MAJOR.MINOR.PATCH.BUILD`
 
+## 1.2.0.1 — 2026-12-15
+
+- 数据库节点新增绿色模拟、黄色监视、无色忽略三态；黄色节点支持不发送报文的软件 Override，并被下一真实帧覆盖；
+- Signal 页支持“所有通道”和显式 ARXML 通道选择，信号选择弹窗支持 Ctrl+A；
+- Graph 按物理通道和数据库隔离同 ID 信号，忽略无效零时间戳；
+- Trace 分离 RX/TX 周期，并在时钟无效时给出提示；
+- 修复 STAT 不刷新及 Wi-Fi 开关未等待 ACK 的问题，设备命令改为等待对应 `CTRL_ACK`；
+- 方向过滤菜单统一使用 ttkbootstrap。
+
+## 固件 0.4.4 — 2026-12-15
+
+- USB TX 队列满时，控制与 STAT 包短暂重试并优先于批量 RX，避免统计和控制命令退回 UART 后丢失；
+- 版本号按 bugfix 规则从 0.4.3 升至 0.4.4，继续发布 single/dual × sleep/no-sleep 四个变体。
+
 ## 1.2.0.0 — 2026-12-14
 
 - `DEVICE_INFO` 新增电源策略 TLV，区分 `auto-sleep` 与 `no-sleep`；

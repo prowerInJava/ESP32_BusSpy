@@ -10,12 +10,12 @@ observation.
 Usage:
     python -m BusSpyTool.tools.hw_acceptance_031 \
         --usb /dev/ttyACM0 --peer zqwl --peer-port /dev/ttyACM3 \
-        --out docs/evidence/0.4.2/hw
+        --out docs/evidence/0.4.4/hw
 
     python -m BusSpyTool.tools.hw_acceptance_031 \
         --usb /dev/ttyACM0 --peer tosun \
         --tosun-serial 7035383B263B11BF \
-        --out docs/evidence/0.4.2/hw
+        --out docs/evidence/0.4.4/hw
 """
 from __future__ import annotations
 
@@ -457,8 +457,8 @@ def main(argv=None) -> int:
     parser.add_argument("--data-kbps", type=float, default=2000.0)
     parser.add_argument("--arb-code", type=lambda v: int(v, 0), default=0x22)
     parser.add_argument("--data-code", type=lambda v: int(v, 0), default=0x00)
-    parser.add_argument("--out", default="docs/evidence/0.4.2/hw")
-    parser.add_argument("--expect-version", default="0.4.2")
+    parser.add_argument("--out", default="docs/evidence/0.4.4/hw")
+    parser.add_argument("--expect-version", default="0.4.4")
     parser.add_argument("--cycle-seconds", type=float, default=60.0)
     parser.add_argument("--quick", action="store_true",
                         help="use 5 s instead of 60 s for HW-08")

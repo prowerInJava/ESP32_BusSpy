@@ -249,14 +249,14 @@ class SendPage(tb.Frame):
                 self.msg_filter_var.set(value.strip())
                 self._apply_filter()
         elif column == "#2":
-            menu = tk.Menu(self, tearoff=0)
+            menu = tb.Menu(self, tearoff=0)
             for label in ("ALL", "RUNNING", "STOPPED"):
                 menu.add_radiobutton(label=label, value=label,
                                      variable=self.state_filter_var,
                                      command=self._apply_filter)
             menu.tk_popup(event.x_root, event.y_root)
         elif column == "#3":
-            menu = tk.Menu(self, tearoff=0)
+            menu = tb.Menu(self, tearoff=0)
             for label in ["ALL"] + list(CHN_NAMES.values()):
                 menu.add_radiobutton(label=label, value=label,
                                      variable=self.chn_filter_var,

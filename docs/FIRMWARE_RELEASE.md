@@ -11,12 +11,12 @@ firmware/VERSION
 当前：
 
 ```text
-0.4.3
+0.4.4
 ```
 
 `firmware/CMakeLists.txt` 会把它写入 ESP-IDF 的 `PROJECT_VER`，因此：
 
-- 启动日志显示 `App version: 0.4.3`；
+- 启动日志显示 `App version: 0.4.4`；
 - `HELLO_ACK` 携带版本字符串；
 - 上位机显示的固件版本来自设备上报，不从上位机配置里猜。
 
@@ -97,11 +97,11 @@ tools/package_firmware.sh --no-build
 
 ```text
 firmware/sdkconfig.<variant>
-firmware/build/release/busspy-0.4.3-<variant>/
-firmware/build/busspy-0.4.3-single-sleep.zip
-firmware/build/busspy-0.4.3-single-no-sleep.zip
-firmware/build/busspy-0.4.3-dual-sleep.zip
-firmware/build/busspy-0.4.3-dual-no-sleep.zip
+firmware/build/release/busspy-0.4.4-<variant>/
+firmware/build/busspy-0.4.4-single-sleep.zip
+firmware/build/busspy-0.4.4-single-no-sleep.zip
+firmware/build/busspy-0.4.4-dual-sleep.zip
+firmware/build/busspy-0.4.4-dual-no-sleep.zip
 ```
 
 烧录时通过 `BUSSPY_VARIANT` 选择对应构建目录，例如：
@@ -140,14 +140,14 @@ BUSSPY_VARIANTS="dual-sleep dual-no-sleep" tools/package_firmware.sh
    tools/package_firmware.sh
    ```
 
-3. 在 GitHub 创建 tag，例如 `firmware-v0.4.3`；
+3. 在 GitHub 创建 tag，例如 `firmware-v0.4.4`；
 4. 新建 Release，上传：
 
    ```text
-   firmware/build/busspy-0.4.3-single-sleep.zip
-   firmware/build/busspy-0.4.3-single-no-sleep.zip
-   firmware/build/busspy-0.4.3-dual-sleep.zip
-   firmware/build/busspy-0.4.3-dual-no-sleep.zip
+   firmware/build/busspy-0.4.4-single-sleep.zip
+   firmware/build/busspy-0.4.4-single-no-sleep.zip
+   firmware/build/busspy-0.4.4-dual-sleep.zip
+   firmware/build/busspy-0.4.4-dual-no-sleep.zip
    ```
 
 5. Release notes 至少写明：

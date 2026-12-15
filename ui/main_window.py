@@ -19,6 +19,7 @@ import csv
 import json
 import os
 import sys
+import threading
 import tkinter as tk
 from tkinter import filedialog
 from typing import Any, Dict, Optional
@@ -28,7 +29,7 @@ from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, W, X, Y
 
 from BusSpyTool import paths
 from BusSpyTool.config import app_meta
-from BusSpyTool.core.bstp import CHANNEL_NAMES
+from BusSpyTool.core.bstp import CHANNEL_NAMES, Chn
 from BusSpyTool.core.database import SUPPORTED_SUFFIXES, DatabaseManager
 from BusSpyTool.core.device import Device
 from BusSpyTool.core.mock import MockDevice
@@ -126,6 +127,9 @@ class MainWindow(tb.Window):
         self._canfd_dialog = None
         self._pages = {}
         self.e2e_configs = {}
+        self._selected_arxml_channel: Optional[str] = None
+        self._signal_overrides = {}
+        self._signal_override_lock = threading.RLock()
         # 页面在 _build() 里创建时就会注册/标脏，必须先于 _build 初始化
         self._frame_listeners = []
         self._stat_listeners = []
@@ -300,8 +304,8 @@ class MainWindow(tb.Window):
 
         theme_menu = self._add_menu(bar, "主题")
         self.theme_var = tk.StringVar(value=self.style.theme.name)
-        light = tk.Menu(theme_menu, tearoff=0)
-        dark = tk.Menu(theme_menu, tearoff=0)
+        light = tb.Menu(theme_menu, tearoff=0)
+        dark = tb.Menu(theme_menu, tearoff=0)
         names = sorted(self.style.theme_names())
         for name in names:
             target = dark if is_dark_theme(name) else light
@@ -313,7 +317,7 @@ class MainWindow(tb.Window):
         self._menus.extend([light, dark])
 
         view_menu = self._add_menu(bar, "视图")
-        zoom_menu = tk.Menu(view_menu, tearoff=0)
+        zoom_menu = tb.Menu(view_menu, tearoff=0)
         self.scale_var = tk.StringVar(
             value=f"{int(round(self._ui_scale * 100))}%")
         for percent in (100, 125, 150, 175, 200):
@@ -331,16 +335,16 @@ class MainWindow(tb.Window):
         help_menu.add_command(label="关于", command=self._about)
 
     def _add_menu(self, parent, text):
-        # Use a normal ttkbootstrap Button and post the classic Tk menu on
-        # click. ttk's Menubutton always draws an indicator arrow, which looks
-        # heavy in this flat toolbar.
+        # Use a normal ttkbootstrap Button and post a themed menu on click.
+        # ttk's Menubutton always draws an indicator arrow, which looks heavy
+        # in this flat toolbar.
         theme = self.style.theme.name
         button = tb.Button(parent, text=text,
                            bootstyle="dark" if is_dark_theme(theme) else "light",
                            padding=(10, 2))
         self._menu_buttons.append(button)
         button.pack(side=LEFT, padx=1)
-        menu = tk.Menu(button, tearoff=0)
+        menu = tb.Menu(button, tearoff=0)
 
         def post_menu(_event=None, anchor=button, popup=menu):
             try:
@@ -409,6 +413,8 @@ class MainWindow(tb.Window):
         node_font = ("Consolas", 10)
         self.db_tree.tag_configure("simulated", background="#c8e6c9",
                                    foreground="#1b5e20", font=node_font)
+        self.db_tree.tag_configure("monitored", background="#fff3bf",
+                                   foreground="#7a5b00", font=node_font)
         self.db_tree.tag_configure("node", foreground="#2c3e50",
                                    font=node_font)
         self.db_tree.bind("<Double-1>", self._on_db_tree_double)
@@ -442,6 +448,11 @@ class MainWindow(tb.Window):
             "simulated",
             background="#1e4d2b" if dark else "#c8e6c9",
             foreground="#c8e6c9" if dark else "#1b5e20",
+            font=node_font)
+        self.db_tree.tag_configure(
+            "monitored",
+            background="#5a4a12" if dark else "#fff3bf",
+            foreground="#ffe08a" if dark else "#7a5b00",
             font=node_font)
 
     def _build_statusbar(self):
@@ -765,7 +776,16 @@ class MainWindow(tb.Window):
                         "已开启" if enabled.get() else "已关闭",
                         int(power.get()))
             top.destroy()
-            self.after(600, self._sync_wifi_from_device)
+
+            def refresh_state(attempt=0):
+                if self.device is None:
+                    return
+                self.device.request_stat(Chn.CANFD_1)
+                self._sync_wifi_from_device()
+                if attempt < 4:
+                    self.after(400, lambda: refresh_state(attempt + 1))
+
+            self.after(200, refresh_state)
 
         buttons = tb.Frame(frame)
         buttons.grid(row=3, column=0, columnspan=3, sticky="e", pady=(10, 0))
@@ -892,14 +912,26 @@ class MainWindow(tb.Window):
 
     def _remove_database(self):
         selection = self.db_tree.selection()
+        removed = []
         for iid in selection:
             if iid.startswith("db::"):
-                self.databases.remove(iid[4:])
+                path = iid[4:]
+                database = next((db for db in self.databases.databases
+                                 if db.path == path), None)
+                if database is not None:
+                    for node in database.nodes:
+                        self._clear_signal_overrides_for_node(database, node)
+                self.databases.remove(path)
+                removed.append(path)
+        if self._selected_arxml_channel not in self.arxml_channels():
+            self._selected_arxml_channel = None
         self._reload_db_tree()
-        if selection:
+        if removed:
             self.mark_project_dirty()
 
     def _clear_databases(self):
+        self._clear_all_signal_overrides()
+        self._selected_arxml_channel = None
         self.databases.clear()
         self._reload_db_tree()
         self.mark_project_dirty()
@@ -920,22 +952,26 @@ class MainWindow(tb.Window):
             if len(short_name) > 30:
                 short_name = short_name[:27] + "..."
             roles = ",".join(sorted(database.simulated_nodes)) or "-"
+            monitored = ",".join(sorted(database.monitored_nodes)) or "-"
+            role_text = f"模拟 {roles}"
+            if database.monitored_nodes:
+                role_text += f" | 监视 {monitored}"
             if database.load_error:
                 label = f"[加载失败] {short_name}"
             elif database.network:
-                label = (f"{database.active_channel} | 模拟 {roles} | "
+                label = (f"{database.active_channel} | {role_text} | "
                          f"{short_name} ({len(database.messages)})")
-            elif database.simulated_nodes:
-                label = (f"模拟 {roles} | "
+            elif database.simulated_nodes or database.monitored_nodes:
+                label = (f"{role_text} | "
                          f"{short_name} ({len(database.messages)})")
             else:
                 label = f"{short_name} ({len(database.messages)})"
             full_label = database.name
             if database.network:
-                full_label = (f"{database.active_channel} | 模拟 {roles}" +
+                full_label = (f"{database.active_channel} | {role_text}" +
                               chr(10) + database.name)
-            elif database.simulated_nodes:
-                full_label = f"模拟 {roles}" + chr(10) + database.name
+            elif database.simulated_nodes or database.monitored_nodes:
+                full_label = role_text + chr(10) + database.name
             endpoint = (self.capabilities.label(database.chn)
                         if self.capabilities is not None else
                         CHANNEL_NAMES.get(database.chn, str(database.chn)))
@@ -950,7 +986,7 @@ class MainWindow(tb.Window):
                 nodes_root = self.db_tree.insert(
                     root, END, text=f"节点 ({len(node_names)})", open=True)
                 for node in node_names:
-                    selected = node in database.simulated_nodes
+                    state = self._db_node_state(database, node)
                     if database.network:
                         channel_infos = [info for info in
                                          database.all_channel_messages
@@ -964,16 +1000,20 @@ class MainWindow(tb.Window):
                                  if node in info.senders)
                         rx = sum(1 for info in database.messages
                                  if node in info.receivers)
-                    marker = "●" if selected else "○"
+                    marker, tag, state_text = {
+                        "simulated": ("●", "simulated", "绿色：模拟并发送"),
+                        "monitored": ("◐", "monitored", "黄色：监视 / Override"),
+                        "ignored": ("○", "node", "无色：忽略"),
+                    }[state]
                     node_iid = f"node::{database.path}::{node}"
                     self._db_tooltips[node_iid] = (
-                        f"双击切换模拟节点：{node}\n"
-                        f"模拟后该节点发送的报文记为 TX，其余记为 RX")
+                        f"{state_text}：{node}\n"
+                        "双击按无色→绿色→黄色→无色循环；右键可选择状态")
                     self.db_tree.insert(
                         nodes_root, END,
                         iid=node_iid,
                         text=f"{marker} {node:<10}   TX {tx:3d}   RX {rx:3d}",
-                        tags=("simulated",) if selected else ("node",))
+                        tags=(tag,))
             messages = self.db_tree.insert(root, END, text="报文", open=False)
             # 只挂前 500 条，几万条报文全挂进 Treeview 会卡住界面
             for msg_index, info in enumerate(database.messages[:500]):
@@ -1036,13 +1076,93 @@ class MainWindow(tb.Window):
                 pass
             self._db_tooltip = None
 
+    @staticmethod
+    def _db_node_state(database, node: str) -> str:
+        if node in database.simulated_nodes:
+            return "simulated"
+        if node in database.monitored_nodes:
+            return "monitored"
+        return "ignored"
+
+    def _database_for_node_iid(self, iid: str):
+        if not iid or not iid.startswith("node::"):
+            return None, None
+        _prefix, path, node = iid.split("::", 2)
+        database = next((db for db in self.databases.databases
+                         if db.path == path), None)
+        return database, node
+
+    def _set_db_node_state(self, database, node: str, state: str):
+        selected = set(database.simulated_nodes)
+        monitored = set(database.monitored_nodes)
+        if state == "simulated":
+            selected.add(node)
+            monitored.discard(node)
+        elif state == "monitored":
+            selected.discard(node)
+            monitored.add(node)
+        else:
+            selected.discard(node)
+            monitored.discard(node)
+        database.set_selection(database.active_channel, selected, monitored)
+        if state != "monitored":
+            self._clear_signal_overrides_for_node(database, node)
+        logger.info("节点 %s -> %s；模拟 %s；监视 %s", node, state,
+                    ", ".join(sorted(selected)) or "-",
+                    ", ".join(sorted(monitored)) or "-")
+        self._reload_db_tree()
+        self.mark_project_dirty()
+
+    def _monitor_all_nodes(self, database):
+        node_names = (list(database.network.nodes)
+                      if database.network else database.nodes)
+        monitored = set(node_names) - set(database.simulated_nodes)
+        database.set_selection(database.active_channel,
+                               database.simulated_nodes, monitored)
+        self._reload_db_tree()
+        self.mark_project_dirty()
+
+    def _clear_monitored_nodes(self, database):
+        database.set_selection(database.active_channel,
+                               database.simulated_nodes, set())
+        for node in list(database.nodes):
+            self._clear_signal_overrides_for_node(database, node)
+        self._reload_db_tree()
+        self.mark_project_dirty()
+
     def _on_db_tree_right(self, event):
         iid = self.db_tree.identify_row(event.y)
+        database, node = self._database_for_node_iid(iid)
+        if database is not None:
+            if iid not in self.db_tree.selection():
+                self.db_tree.selection_set(iid)
+            state = self._db_node_state(database, node)
+            menu = tb.Menu(self, tearoff=0)
+            menu.add_command(
+                label="绿色：模拟并发送" + ("  ✓" if state == "simulated" else ""),
+                command=lambda: self._set_db_node_state(
+                    database, node, "simulated"))
+            menu.add_command(
+                label="黄色：监视 / 允许 Override" +
+                     ("  ✓" if state == "monitored" else ""),
+                command=lambda: self._set_db_node_state(
+                    database, node, "monitored"))
+            menu.add_command(
+                label="无色：忽略" + ("  ✓" if state == "ignored" else ""),
+                command=lambda: self._set_db_node_state(
+                    database, node, "ignored"))
+            menu.add_separator()
+            menu.add_command(label="全部监视（黄色）",
+                             command=lambda: self._monitor_all_nodes(database))
+            menu.add_command(label="全部取消监视",
+                             command=lambda: self._clear_monitored_nodes(database))
+            menu.tk_popup(event.x_root, event.y_root)
+            return
         if iid not in self._db_node_map:
             return
         if iid not in self.db_tree.selection():
             self.db_tree.selection_set(iid)
-        menu = tk.Menu(self, tearoff=0)
+        menu = tb.Menu(self, tearoff=0)
         menu.add_command(label="添加到发送列表",
                          command=self._db_add_to_send)
         menu.add_command(label="添加到信号监视",
@@ -1083,27 +1203,15 @@ class MainWindow(tb.Window):
 
     def _on_db_tree_double(self, event):
         iid = self.db_tree.identify_row(event.y)
-        if iid and iid.startswith("node::"):
-            _prefix, path, node = iid.split("::", 2)
-            database = next((db for db in self.databases.databases
-                             if db.path == path), None)
-            if database is None:
-                return
-            selected = set(database.simulated_nodes)
-            if node in selected:
-                # ARXML 至少保留一个模拟节点；DBC 允许清空（只监视不模拟）
-                if database.network and len(selected) <= 1:
-                    return
-                selected.remove(node)
-                action = "取消模拟"
-            else:
-                selected.add(node)
-                action = "模拟"
-            database.set_selection(database.active_channel, selected)
-            logger.info("%s节点: %s；当前模拟 %s", action, node,
-                        ", ".join(sorted(selected)))
-            self._reload_db_tree()
-            self.mark_project_dirty()
+        database, node = self._database_for_node_iid(iid)
+        if database is not None:
+            state = self._db_node_state(database, node)
+            next_state = {
+                "ignored": "simulated",
+                "simulated": "monitored",
+                "monitored": "ignored",
+            }[state]
+            self._set_db_node_state(database, node, next_state)
             return
         if not iid or not iid.startswith("db::"):
             return
@@ -1130,38 +1238,102 @@ class MainWindow(tb.Window):
         return channels
 
     def set_arxml_channel(self, channel: str):
+        if channel not in self.arxml_channels():
+            return
         old = self.current_arxml_channel()
+        self._selected_arxml_channel = channel
         for database in self.databases.databases:
             if database.network and channel in database.channels:
-                database.set_selection(channel, database.simulated_nodes)
+                database.set_selection(channel, database.simulated_nodes,
+                                       database.monitored_nodes)
         self._reload_db_tree()
         self.mark_project_dirty()
         if old != channel:
             logger.info("切换 ARXML 通道: %s -> %s", old or "-", channel)
 
     def current_arxml_channel(self):
+        channels = self.arxml_channels()
+        if self._selected_arxml_channel in channels:
+            return self._selected_arxml_channel
         for database in self.databases.databases:
             if database.network and database.active_channel:
                 return database.active_channel
         return None
 
+    @staticmethod
+    def _signal_override_key(info, signal):
+        return (id(info), id(signal))
+
+    @staticmethod
+    def _frame_override_token(frame):
+        return (frame.ts_us, frame.data)
+
+    def _message_nodes(self, info):
+        database = self.databases.database_for_message(info)
+        if database is None:
+            return set()
+        if database.network:
+            if info.direction == "tx":
+                return {database.ecu} if database.ecu else set()
+            return {info.sender} if info.sender else set()
+        return set(info.senders)
+
+    def _message_edit_state(self, info):
+        database = self.databases.database_for_message(info)
+        if database is None:
+            return "ignored"
+        nodes = self._message_nodes(info)
+        if nodes & set(database.simulated_nodes):
+            return "simulated"
+        if nodes & set(database.monitored_nodes):
+            return "monitored"
+        return "ignored"
+
+    def _clear_signal_overrides_for_node(self, database, node):
+        with self._signal_override_lock:
+            for key, record in list(self._signal_overrides.items()):
+                info = record[0]
+                owner = self.databases.database_for_message(info)
+                if owner is database and node in self._message_nodes(info):
+                    self._signal_overrides.pop(key, None)
+
+    def _clear_all_signal_overrides(self):
+        with self._signal_override_lock:
+            self._signal_overrides.clear()
+
+    def _expire_signal_overrides(self, info, frame):
+        token = self._frame_override_token(frame)
+        with self._signal_override_lock:
+            for key, record in list(self._signal_overrides.items()):
+                if record[0] is info and record[3] != token:
+                    self._signal_overrides.pop(key, None)
+
+    def _apply_signal_overrides(self, info, frame, decoded):
+        if info is None or not decoded:
+            return decoded
+        with self._signal_override_lock:
+            self._expire_signal_overrides(info, frame)
+            for record in self._signal_overrides.values():
+                if record[0] is info:
+                    decoded[record[1].name] = record[2]
+        return decoded
+
     def lookup_message(self, frame):
         return self.databases.lookup(frame.can_id, frame.ide, frame.chn)
 
+    def decode_message(self, info, frame):
+        decoded = self.databases.decode_message(info, frame.data)
+        return self._apply_signal_overrides(info, frame, decoded)
+
     def decode_frame(self, frame):
-        return self.databases.decode(frame.can_id, frame.data, frame.ide,
-                                     frame.chn)
+        info = self.lookup_message(frame)
+        if info is None:
+            return None, None
+        decoded = self.databases.decode_message(info, frame.data)
+        return info, self._apply_signal_overrides(info, frame, decoded)
 
     def apply_signal_edit(self, info, signal, frame, text):
-        """Encode one edited signal into a frame and send it immediately.
-
-        Returns (ok, message). CRC/counter signals are owned by the E2E
-        engine; everything else (including update bits) is editable.
-        Out-of-range or unparsable input is rejected and the display keeps
-        the previous value.
-        """
-        if self.device is None:
-            return False, "未连接设备"
+        """Edit a signal by immediate TX or by a yellow-node software override."""
         e2e = (self.databases.e2e_config_for_message(info)
                or self.e2e_configs.get(info.name))
         if e2e is not None:
@@ -1180,6 +1352,25 @@ class MainWindow(tb.Window):
             return False, f"低于最小值 {signal.minimum}"
         if signal.maximum is not None and value > signal.maximum:
             return False, f"高于最大值 {signal.maximum}"
+        state = self._message_edit_state(info)
+        if state == "ignored":
+            return False, "节点为无色；请先设为绿色模拟或黄色监视"
+        if state == "monitored":
+            key = self._signal_override_key(info, signal)
+            with self._signal_override_lock:
+                self._signal_overrides[key] = (
+                    info, signal, value, self._frame_override_token(frame))
+            graph = self._pages.get("graph")
+            if graph is not None:
+                graph.apply_override(info, signal, value, frame)
+            signal_page = self._pages.get("signal")
+            if signal_page is not None:
+                signal_page.refresh()
+            logger.info("信号 Override %s.%s = %s（下一真实帧清除）",
+                        info.name, signal.name, raw)
+            return True, "OVERRIDE"
+        if self.device is None:
+            return False, "未连接设备"
         decoded = self.databases.decode_message(info, frame.data)
         if not decoded:
             decoded = {}
@@ -1236,6 +1427,8 @@ class MainWindow(tb.Window):
                 item["arxml_channel"] = db.active_channel
             if db.simulated_nodes:
                 item["nodes"] = sorted(db.simulated_nodes)
+            if db.monitored_nodes:
+                item["monitored_nodes"] = sorted(db.monitored_nodes)
             project.databases.append(item)
         project.device = {"mode": self.conn_mode.get(),
                           "target": self.target_var.get()}
@@ -1255,6 +1448,8 @@ class MainWindow(tb.Window):
     def _apply_project(self, project: Project):
         self._loading_project = True
         try:
+            self._clear_all_signal_overrides()
+            self._selected_arxml_channel = None
             self.databases.clear()
             for item in project.databases:
                 path = item.get("path")
@@ -1264,7 +1459,9 @@ class MainWindow(tb.Window):
                 database = load_database_with_progress(
                     self, path, int(item.get("channel", 0)),
                     channel=item.get("arxml_channel"),
-                    nodes=item.get("nodes"), ask_selection=False)
+                    nodes=item.get("nodes"),
+                    monitored_nodes=item.get("monitored_nodes"),
+                    ask_selection=False)
                 if database is None:
                     continue
                 if database.load_error:
@@ -1323,6 +1520,8 @@ class MainWindow(tb.Window):
     def _new_project(self):
         if not self._confirm_discard():
             return
+        self._clear_all_signal_overrides()
+        self._selected_arxml_channel = None
         self.databases.clear()
         self._reload_db_tree()
         for key in ("send", "signal", "graph"):

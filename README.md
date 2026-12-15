@@ -32,15 +32,15 @@ ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / 
 | BSTP 协议 / 传输层 / 数据库 | ✅ 已实现；以目标 commit 的回归结果为准 |
 | 模拟设备 | ✅ 可用，**无硬件也能完整演示** |
 | 信号收发 / E2E | ✅ 发送页支持按 DBC/ARXML 报文编辑信号、编码为原始帧；E2E 从 ARXML `END-TO-END-PROTECTION-SET` 自动解析，旧式 G 与标准 Profile 1/2/4/5/6/7/11/22 的 TX Protect/RX Check 已接入，含 `Fault=crc/counter` 注入、counter 连续性检查与参考向量；固件周期槽支持 P01/P11 pre-TX。详见 [`docs/E2E_PROFILES.md`](docs/E2E_PROFILES.md) |
-| ESP32 固件 | 🧪 双 MCP2518FD 软件适配完成，固件 `0.4.3` 提供 single/dual × sleep/no-sleep 四个构建变体；双路内部 Loopback、端点 0/3、独立状态和 `clock_valid=True` 已验证。同星 CH0/CH1 各 20 帧 FD/BRS 双向收发通过、`tx_fail=0`，外部总线长时验收仍待完成 |
+| ESP32 固件 | 🧪 双 MCP2518FD 软件适配完成，固件 `0.4.4` 提供 single/dual × sleep/no-sleep 四个构建变体；双路内部 Loopback、端点 0/3、独立状态和 `clock_valid=True` 已验证。同星 CH0/CH1 各 20 帧 FD/BRS 双向收发通过、`tx_fail=0`，外部总线长时验收仍待完成 |
 | 多路 CAN / W5500 | ⏳ 双路 CAN-FD 的固件、上位机和协议适配完成，同星基础收发通过；另外 4 路 CAN、W5500 固件、并发负载与双路硬件长时验收仍未完成 |
 | ASC/BLF 录制 | ⏳ 目前只有有限 Trace 缓冲导出 CSV；实时 ASC 尚未实现，BLF 读写范围未决定 |
 | 构建/烧录环境 | Linux 工作站见 [`docs/LINUX_WORKSTATION.md`](docs/LINUX_WORKSTATION.md)；macOS 使用 [`docs/MACOS_BUILD_FLASH.md`](docs/MACOS_BUILD_FLASH.md)，支持 ESP-IDF v6.1.1 |
 | 能力基线（对齐同星 CAN-FD） | 📋 [`docs/TOSUN_PARITY.md`](docs/TOSUN_PARITY.md)，含 IniMap 反编译结论与分阶段验收 |
 | P0 测试计划（单路 CAN-FD） | 📋 [`docs/P0_TEST_PLAN.md`](docs/P0_TEST_PLAN.md)，内部回环 / ZQWL 对端 / 5–8 Mbps 分级；对端工具 `tools/zqwl_peer.py` |
 
-上位机与固件版本分开管理；固件版本由 `firmware/VERSION` 定义（当前 `0.4.3`），上位机版本由
-根目录 `HOST_VERSION` 定义（当前 `1.2.0.0`，变更见 [`CHANGELOG.md`](CHANGELOG.md)）；
+上位机与固件版本分开管理；固件版本由 `firmware/VERSION` 定义（当前 `0.4.4`），上位机版本由
+根目录 `HOST_VERSION` 定义（当前 `1.2.0.1`，变更见 [`CHANGELOG.md`](CHANGELOG.md)）；
 当前开发原型硬件支持 `BSP-HW-0.1.0`（单路，端点 0）和 `BSP-HW-0.2.0`（双路，端点 0/3），由设备在 `DEVICE_INFO` 中上报。
 
 ## Wi-Fi 射频（默认关闭）

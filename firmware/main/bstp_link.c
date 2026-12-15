@@ -497,7 +497,17 @@ static void send_packet(uint8_t msg_type, uint16_t seq,
         if (length != 0 && payload != NULL) {
             memcpy(frame + sizeof(header), payload, length);
         }
-        if (usb_link_write(frame, sizeof(header) + length) == ESP_OK) {
+        esp_err_t usb_err = usb_link_write(frame, sizeof(header) + length);
+        /* Control/STAT must win briefly over a full bulk RX queue. */
+        if (usb_err == ESP_ERR_NO_MEM && msg_type != MSG_RX_FRAME) {
+            for (int attempt = 0;
+                 attempt < 20 && usb_err == ESP_ERR_NO_MEM &&
+                 usb_link_connected(); attempt++) {
+                vTaskDelay(pdMS_TO_TICKS(1));
+                usb_err = usb_link_write(frame, sizeof(header) + length);
+            }
+        }
+        if (usb_err == ESP_OK) {
             if (s_tx_lock != NULL) {
                 xSemaphoreGive(s_tx_lock);
             }

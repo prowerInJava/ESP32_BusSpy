@@ -58,6 +58,7 @@ class StatPage(tb.Frame):
         self._host_rates = {}
         self._channels = {}
         self._channel = None
+        self._last_stat_request = 0.0
         self.channel_var = tk.StringVar()
         owner.register_stat_listener(self._on_stat)
         self._build()
@@ -92,6 +93,7 @@ class StatPage(tb.Frame):
             state="readonly" if len(self._channels) > 1 else "disabled")
         if self._channel is not None and self.owner.device is not None:
             self.owner.device.request_stat(channel=self._channel)
+            self._last_stat_request = time.monotonic()
         self.refresh()
 
     def _on_channel_selected(self, _event=None):
@@ -103,6 +105,7 @@ class StatPage(tb.Frame):
         self._channel = channel
         if self.owner.device is not None:
             self.owner.device.request_stat(channel=channel)
+            self._last_stat_request = time.monotonic()
 
     def _build(self):
         bar = tb.Frame(self)
@@ -154,17 +157,25 @@ class StatPage(tb.Frame):
         return value
 
     def refresh(self):
-        self._refresh_host()
         device = self.owner.device
         channel = self._channel
+        now = time.monotonic()
+        if (device is not None and channel is not None and
+                now - self._last_stat_request >= 0.5):
+            device.request_stat(channel=channel)
+            self._last_stat_request = now
+        self._refresh_host()
         stat = (device.stats_by_channel.get(channel)
                 if device is not None and self.has_stat(channel) else None)
         title = (self.channel_var.get()
                  if channel is not None else "未选择 CAN 通道")
-        self._device_group.configure(
-            text=f"设备侧 · {title}" +
-                 ("（等待 STAT 上报）" if channel is not None and not self.has_stat(channel)
-                  else "（STAT 周期查询）"))
+        if channel is not None and not self.has_stat(channel):
+            state = "等待 STAT 上报"
+        elif channel is not None and device.stat_is_stale(channel):
+            state = "STAT 超时，显示上次数据"
+        else:
+            state = "STAT 周期查询"
+        self._device_group.configure(text=f"设备侧 · {title}（{state}）")
         if stat is None:
             for label in self._device_values.values():
                 label.configure(text="-")

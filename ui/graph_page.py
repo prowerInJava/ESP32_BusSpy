@@ -54,8 +54,8 @@ class Series:
         return self.signal.name
 
     @property
-    def key(self) -> Tuple[int, bool, str]:
-        return (self.message.frame_id, self.message.is_extended, self.signal.name)
+    def key(self) -> Tuple[int, int]:
+        return (id(self.message), id(self.signal))
 
 
 class GraphPage(tb.Frame):
@@ -63,7 +63,7 @@ class GraphPage(tb.Frame):
         super().__init__(master, padding=6)
         self.owner = owner
         self.series: Dict[str, Series] = {}
-        self._watched: Dict[Tuple[int, bool], List[Series]] = {}
+        self._watched: Dict[Tuple[int, int, bool], List[Series]] = {}
         self._lock = threading.Lock()
         self._t0_us: Optional[int] = None
         self._latest_us = 0
@@ -104,7 +104,7 @@ class GraphPage(tb.Frame):
         tb.Radiobutton(bar, text="各自缩放", value="each",
                        variable=self.scale_mode,
                        bootstyle="toolbutton").pack(side=LEFT, padx=2)
-        tb.Radiobutton(bar, text="共用", value="shared",
+        tb.Radiobutton(bar, text="原始值", value="shared",
                        variable=self.scale_mode,
                        bootstyle="toolbutton").pack(side=LEFT, padx=2)
 
@@ -141,18 +141,25 @@ class GraphPage(tb.Frame):
         if self._paused or not self._watched:
             return
         for frame in frames:
-            key = (frame.can_id, frame.ide)
+            if frame.ts_us <= 0:
+                continue
+            key = (frame.chn, frame.can_id, frame.ide)
             series_list = self._watched.get(key)
             if not series_list:
-                continue
-            _info, decoded = self.owner.decode_frame(frame)
-            if not decoded:
                 continue
             if self._t0_us is None:
                 self._t0_us = frame.ts_us
             elapsed = (frame.ts_us - self._t0_us) / 1e6
             self._latest_us = frame.ts_us
+            decoded_by_message = {}
             for series in series_list:
+                message_key = id(series.message)
+                if message_key not in decoded_by_message:
+                    decoded_by_message[message_key] = self.owner.decode_message(
+                        series.message, frame)
+                decoded = decoded_by_message[message_key]
+                if not decoded:
+                    continue
                 value = decoded.get(series.signal.name)
                 if value is None:
                     continue
@@ -164,9 +171,10 @@ class GraphPage(tb.Frame):
                 series.last_value = numeric
 
     def _rebuild_watch(self):
-        watched: Dict[Tuple[int, bool], List[Series]] = {}
+        watched: Dict[Tuple[int, int, bool], List[Series]] = {}
         for series in self.series.values():
-            key = (series.message.frame_id, series.message.is_extended)
+            key = (series.message.chn, series.message.frame_id,
+                   series.message.is_extended)
             watched.setdefault(key, []).append(series)
         self._watched = watched
 
@@ -205,6 +213,15 @@ class GraphPage(tb.Frame):
             series.last_value = None
         self._t0_us = None
         self.canvas.delete("all")
+
+    def apply_override(self, message, signal, value, frame):
+        if self._t0_us is None:
+            self._t0_us = frame.ts_us
+        elapsed = (frame.ts_us - self._t0_us) / 1e6
+        for series in self.series.values():
+            if series.message is message and series.signal.name == signal.name:
+                series.points.append((elapsed, float(value)))
+                series.last_value = float(value)
 
     # ---------- 工程序列化 ----------
 

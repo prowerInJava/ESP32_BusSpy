@@ -159,6 +159,7 @@ class Device:
         self.selected_channel = Chn.CANFD_1
         self.stat: Stat = Stat()
         self.stats_by_channel: Dict[int, Stat] = {Chn.CANFD_1: self.stat}
+        self.stat_received_at: Dict[int, float] = {}
         self.channel_counters: Dict[int, Counters] = {Chn.CANFD_1: Counters()}
         self.rates_by_channel: Dict[int, Tuple[float, float]] = {}
         self._rate_baselines: Dict[int, Stat] = {}
@@ -225,6 +226,7 @@ class Device:
         self._rate_baselines.clear()
         self.rates_by_channel.clear()
         self.stats_by_channel.clear()
+        self.stat_received_at.clear()
         self.stat = Stat()
         self.stats_by_channel[Chn.CANFD_1] = self.stat
         self.rx_fps = self.tx_fps = 0.0
@@ -432,8 +434,9 @@ class Device:
             return pending
 
     def _request(self, kind: int, payload: bytes, reply: int,
-                 timeout: float, channel: Optional[int] = None):
-        seq, pending = self._new_pending(reply, channel,
+                 timeout: float, channel: Optional[int] = None,
+                 command: Optional[int] = None):
+        seq, pending = self._new_pending(reply, channel, command,
                                          expires=time.monotonic() + timeout)
         try:
             if not self._send(Packet(kind, seq, payload=payload)):
@@ -743,10 +746,17 @@ class Device:
             self.rx_fps = self.tx_fps = 0.0
 
     def set_wifi_enabled(self, enabled: bool) -> bool:
-        return self.control(Ctrl.WIFI_ON if enabled else Ctrl.WIFI_OFF)
+        command = Ctrl.WIFI_ON if enabled else Ctrl.WIFI_OFF
+        reply = self._request(
+            MsgType.CTRL, bstp.ctrl_packet(command).payload,
+            MsgType.CTRL_ACK, 3.0, command=command)
+        return bool(reply and reply[1] == 0)
 
     def set_wifi_power(self, dbm: int) -> bool:
-        return self.control(Ctrl.WIFI_POWER, int(dbm))
+        reply = self._request(
+            MsgType.CTRL, bstp.ctrl_packet(Ctrl.WIFI_POWER, int(dbm)).payload,
+            MsgType.CTRL_ACK, 2.0, command=Ctrl.WIFI_POWER)
+        return bool(reply and reply[1] == 0)
 
     def enter_download_mode(self) -> bool:
         """Ask firmware to reboot into the ROM USB download mode."""
@@ -808,6 +818,7 @@ class Device:
                 return
             self._update_rates(stat)
             self.stats_by_channel[stat.channel] = stat
+            self.stat_received_at[stat.channel] = time.monotonic()
             if stat.channel == Chn.CANFD_1:
                 self.stat = stat
             for callback in self._stat_listeners:
@@ -953,6 +964,14 @@ class Device:
             return False
         return self._send(bstp.stat_packet(channel, self._take_seq()))
 
+    def stat_age(self, channel: int) -> Optional[float]:
+        received = self.stat_received_at.get(channel)
+        return None if received is None else max(0.0, time.monotonic() - received)
+
+    def stat_is_stale(self, channel: int, timeout: float = 3.0) -> bool:
+        age = self.stat_age(channel)
+        return age is None or age > timeout
+
     def _poll_stats(self):
         channels = [channel for channel in self.capabilities.available_channels
                     if self.capabilities.is_can(channel)]
@@ -963,5 +982,8 @@ class Device:
 
     def _stat_loop(self):
         while not self._stop.is_set():
-            self._poll_stats()
+            try:
+                self._poll_stats()
+            except Exception as error:
+                logger.warning("STAT 轮询异常: %s", error)
             self._stop.wait(1.0)

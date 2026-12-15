@@ -40,23 +40,47 @@ class Aggregate:
     last: Optional[Frame] = None
     first_ts_us: int = 0
     last_ts_us: int = 0
-    period_us: float = 0.0        # 实测周期（指数滑动平均）
+    period_us: float = 0.0        # 最近方向实测周期（指数滑动平均）
+    rx_period_us: float = 0.0
+    tx_period_us: float = 0.0
     min_period_us: Optional[int] = None
     max_period_us: Optional[int] = None
+    _rx_last_ts_us: int = 0
+    _tx_last_ts_us: int = 0
 
     def update(self, frame: Frame):
+        if frame.ts_us <= 0:
+            self.rx_period_us = 0.0
+            self.tx_period_us = 0.0
+            self.period_us = 0.0
+            self.min_period_us = None
+            self.max_period_us = None
+            self._rx_last_ts_us = 0
+            self._tx_last_ts_us = 0
         if self.count == 0:
             self.first_ts_us = frame.ts_us
-        elif frame.ts_us > self.last_ts_us:
-            delta = frame.ts_us - self.last_ts_us
-            # EMA 平滑：单次抖动不该让显示的周期跳来跳去，
-            # 但真实的周期变化要在一秒内跟上
-            self.period_us = delta if self.period_us == 0 else \
-                self.period_us * 0.8 + delta * 0.2
+        last_direction_ts = self._tx_last_ts_us if frame.tx else self._rx_last_ts_us
+        if last_direction_ts and frame.ts_us > last_direction_ts:
+            delta = frame.ts_us - last_direction_ts
+            if frame.tx:
+                self.tx_period_us = (delta if self.tx_period_us == 0 else
+                                     self.tx_period_us * 0.8 + delta * 0.2)
+                self.period_us = self.tx_period_us
+                self._tx_last_ts_us = frame.ts_us
+            else:
+                self.rx_period_us = (delta if self.rx_period_us == 0 else
+                                     self.rx_period_us * 0.8 + delta * 0.2)
+                self.period_us = self.rx_period_us
+                self._rx_last_ts_us = frame.ts_us
             if self.min_period_us is None or delta < self.min_period_us:
                 self.min_period_us = delta
             if self.max_period_us is None or delta > self.max_period_us:
                 self.max_period_us = delta
+        elif not last_direction_ts:
+            if frame.tx:
+                self._tx_last_ts_us = frame.ts_us
+            else:
+                self._rx_last_ts_us = frame.ts_us
         self.count += 1
         if frame.tx:
             self.tx_count += 1
@@ -74,6 +98,14 @@ class Aggregate:
     @property
     def period_ms(self) -> float:
         return self.period_us / 1000.0
+
+    @property
+    def period_text(self) -> str:
+        if self.rx_period_us and self.tx_period_us:
+            return (f"{self.rx_period_us / 1000.0:.2f}/"
+                    f"{self.tx_period_us / 1000.0:.2f}")
+        period = self.rx_period_us or self.tx_period_us
+        return f"{period / 1000.0:.2f}" if period else ""
 
     @property
     def jitter_us(self) -> Optional[int]:

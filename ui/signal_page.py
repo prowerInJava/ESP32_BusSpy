@@ -59,7 +59,7 @@ class SignalPage(tb.Frame):
         super().__init__(master, padding=6)
         self.owner = owner
         self.items: Dict[str, WatchItem] = {}
-        self.channel_var = tk.StringVar()
+        self.channel_var = tk.StringVar(value="ALL")
         self.capabilities = None
         self._filter_job = None
         self.msg_filter_var = tk.StringVar()
@@ -78,9 +78,10 @@ class SignalPage(tb.Frame):
                               lambda _e: self._select_channel())
         tb.Button(bar, text="添加信号…", bootstyle="primary",
                   command=self._add_dialog).pack(side=LEFT, padx=2)
-        tb.Button(bar, text="选择当前通道 RX 信号…",
-                  bootstyle="info-outline",
-                  command=self._pick_channel_rx).pack(side=LEFT, padx=2)
+        self.rx_button = tb.Button(
+            bar, text="选择所有通道 RX 信号…",
+            bootstyle="info-outline", command=self._pick_channel_rx)
+        self.rx_button.pack(side=LEFT, padx=2)
         tb.Separator(bar, orient="vertical").pack(
             side=LEFT, fill=Y, padx=6)
         tb.Button(bar, text="删除选中", bootstyle="danger-outline",
@@ -89,7 +90,7 @@ class SignalPage(tb.Frame):
                   command=self.clear).pack(side=LEFT, padx=2)
         self.hint = tb.Label(
             bar, bootstyle="secondary",
-            text="仅显示已选信号；从“添加信号”开始监视")
+            text="绿色改值立即发送；黄色改值 Override，下一真实帧恢复")
         self.hint.pack(side=RIGHT)
         self.node_label = tb.Label(bar, text="模拟节点: -",
                                    bootstyle="secondary")
@@ -165,7 +166,7 @@ class SignalPage(tb.Frame):
             return
         column = self.tree.identify_column(event.x)
         if column == "#4":  # direction
-            menu = tk.Menu(self, tearoff=0)
+            menu = tb.Menu(self, tearoff=0)
             for label in ("ALL", "TX", "RX"):
                 menu.add_radiobutton(label=label, value=label,
                                      variable=self.dir_filter_var,
@@ -213,23 +214,36 @@ class SignalPage(tb.Frame):
         network_dbs = [db for db in self.owner.databases.databases
                        if db.network]
         if network_dbs:
-            nodes = sorted(network_dbs[0].simulated_nodes)
+            database = network_dbs[0]
+            nodes = sorted(database.simulated_nodes)
+            monitored = sorted(database.monitored_nodes)
             self.node_label.configure(
-                text=f"模拟节点: {', '.join(nodes) if nodes else '-'}")
+                text=(f"模拟: {', '.join(nodes) or '-'} | "
+                      f"监视: {', '.join(monitored) or '-'}"))
         else:
             self.node_label.configure(text="模拟节点: raw / 无 ARXML")
-        channels = self.owner.arxml_channels()
+        channels = ["ALL"] + self.owner.arxml_channels()
         if list(self.channel_box["values"]) != channels:
             self.channel_box.configure(values=channels)
-        current = self.owner.current_arxml_channel() or ""
-        if self.channel_var.get() != current:
-            self.channel_var.set(current)
+        if self.channel_var.get() not in channels:
+            self.channel_var.set("ALL")
+        self.rx_button.configure(
+            text=("选择所有通道 RX 信号…" if self.channel_var.get() == "ALL"
+                  else f"选择 {self.channel_var.get()} RX 信号…"))
+
+    def _selected_channel(self) -> Optional[str]:
+        channel = self.channel_var.get()
+        return None if channel in ("", "ALL") else channel
+
+    def _channel_matches(self, message: MessageInfo) -> bool:
+        channel = self._selected_channel()
+        return channel is None or message.channel == channel
 
     def _select_channel(self):
-        channel = self.channel_var.get()
-        if channel and channel != self.owner.current_arxml_channel():
+        channel = self._selected_channel()
+        if channel is not None and channel != self.owner.current_arxml_channel():
             self.owner.set_arxml_channel(channel)
-        self.clear()
+        self._apply_filter()
 
     def apply_capabilities(self, capabilities) -> None:
         """Only offer signals from present endpoints; keep existing rows."""
@@ -242,22 +256,25 @@ class SignalPage(tb.Frame):
         return caps is None or caps.is_present(chn)
 
     def _current_rx_messages(self) -> List[MessageInfo]:
-        channel = self.owner.current_arxml_channel()
-        if not channel:
+        channel = self._selected_channel()
+        if channel is None and not self.owner.arxml_channels():
             return []
         messages = []
         for database in self.owner.databases.databases:
-            if not database.network or database.active_channel != channel:
+            if not database.network:
+                continue
+            if channel is not None and database.active_channel != channel:
                 continue
             for info in database.messages:
-                if (database.message_is_rx(info) and info.signals and
+                if (self._channel_matches(info) and
+                        database.message_is_rx(info) and info.signals and
                         self._endpoint_present(info.chn)):
                     messages.append(info)
         return messages
 
     def _pick_channel_rx(self):
-        channel = self.owner.current_arxml_channel()
-        if not channel:
+        channel = self._selected_channel()
+        if channel is None and not self.owner.arxml_channels():
             messagebox.showinfo(
                 "没有 ARXML 通道",
                 "请先加载 ARXML 并选择逻辑通道；DBC 信号请用“添加信号”选择。")
@@ -266,13 +283,16 @@ class SignalPage(tb.Frame):
         if not messages:
             messagebox.showinfo(
                 "没有 RX 信号",
-                f"ARXML 通道 {channel} 没有当前模拟节点接收的信号。")
+                (f"ARXML 通道 {channel} 没有当前模拟节点接收的信号。"
+                 if channel is not None else
+                 "所有 ARXML 通道都没有当前模拟节点接收的信号。"))
             return
         SignalPickDialog(self, messages, self._add_items)
 
     def _add_dialog(self):
         messages = [info for info in self.owner.databases.all_messages()
-                    if self._endpoint_present(info.chn)]
+                    if self._endpoint_present(info.chn) and
+                    self._channel_matches(info)]
         if not messages:
             messagebox.showinfo("没有数据库",
                                 "请先通过「数据库 -> 加载 DBC/ARXML」载入数据库")
@@ -305,6 +325,8 @@ class SignalPage(tb.Frame):
             if not self.tree.exists(iid):
                 continue
             message = item.message
+            if not self._channel_matches(message):
+                continue
             if wanted_msg and (wanted_msg not in message.name.lower() and
                                wanted_msg not in message.id_text().lower()):
                 continue
@@ -466,9 +488,8 @@ class SignalPage(tb.Frame):
                     continue
                 decode_key = (id(item.message), frame.ts_us, frame.data)
                 if decode_key not in decoded_cache:
-                    decoded_cache[decode_key] = \
-                        self.owner.databases.decode_message(item.message,
-                                                            frame.data)
+                    decoded_cache[decode_key] = self.owner.decode_message(
+                        item.message, frame)
                 decoded = decoded_cache[decode_key]
                 if not decoded:
                     continue
@@ -527,11 +548,19 @@ class SignalPickDialog(tb.Toplevel):
                                    selectmode="extended")
         self.msg_list.pack(fill=BOTH, expand=True)
         self.msg_list.bind("<<ListboxSelect>>", lambda _e: self._reload_signals())
+        self.msg_list.bind("<Control-a>", self._select_all)
+        self.msg_list.bind("<Control-A>", self._select_all)
+        self.msg_list.bind("<Control-Key-a>", self._select_all)
+        self.msg_list.bind("<Control-Key-A>", self._select_all)
 
         right = tb.Labelframe(panes, text="信号（可多选）", padding=4)
         right.pack(side=LEFT, fill=BOTH, expand=True, padx=(4, 0))
         self.sig_list = tk.Listbox(right, selectmode="extended", exportselection=False)
         self.sig_list.pack(fill=BOTH, expand=True)
+        self.sig_list.bind("<Control-a>", self._select_all)
+        self.sig_list.bind("<Control-A>", self._select_all)
+        self.sig_list.bind("<Control-Key-a>", self._select_all)
+        self.sig_list.bind("<Control-Key-A>", self._select_all)
         self._sig_pairs = []
 
         tb.Button(self, text="添加", bootstyle="primary",
@@ -540,6 +569,12 @@ class SignalPickDialog(tb.Toplevel):
         self._reload_messages()
         self.transient(master)
         self.grab_set()
+
+    @staticmethod
+    def _select_all(event):
+        widget = event.widget
+        widget.selection_set(0, END)
+        return "break"
 
     def _reload_messages(self):
         text = self.filter_var.get().lower()

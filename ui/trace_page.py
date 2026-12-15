@@ -44,7 +44,7 @@ class TracePage(tb.Frame):
         ("name", "报文名", 180),
         ("dlc", "长度", 60),
         ("type", "类型", 100),
-        ("period", "周期ms", 74),
+        ("period", "周期ms Rx/Tx", 96),
         ("count", "计数", 70),
         ("data", "数据", 440),
     )
@@ -121,7 +121,7 @@ class TracePage(tb.Frame):
             return
         column = self.tree.identify_column(event.x)
         if column == "#3":  # direction
-            menu = tk.Menu(self, tearoff=0)
+            menu = tb.Menu(self, tearoff=0)
             for label in ("ALL", "TX", "RX"):
                 menu.add_radiobutton(label=label, value=label,
                                      variable=self.dir_filter_var,
@@ -156,7 +156,7 @@ class TracePage(tb.Frame):
         if channel is None:
             return
         self.tree.selection_set(iid)
-        menu = tk.Menu(self, tearoff=0)
+        menu = tb.Menu(self, tearoff=0)
         menu.add_command(label="开启通道",
                          command=lambda: self.owner.set_bus_state(channel, True))
         menu.add_command(label="关闭通道",
@@ -246,6 +246,14 @@ class TracePage(tb.Frame):
             text += f" / UI队列丢弃 {self.buffer.pending_dropped:,}"
         if pending > 500:
             text += f" / 积压 {pending:,}"
+        device = getattr(self.owner, "device", None)
+        channels = {agg.chn for agg in self.buffer.aggregates()}
+        if device is not None and any(
+                ch in device.stats_by_channel and
+                not device.stat_is_stale(ch, 5.0) and
+                not device.stats_by_channel[ch].clock_valid
+                for ch in channels):
+            text += " / 时钟无效，周期不可用"
         self.info.configure(text=text)
 
     # ---------- 固定模式 ----------
@@ -305,7 +313,7 @@ class TracePage(tb.Frame):
             info.name if info else "",
             str(len(frame.data)),
             self._frame_type(frame),
-            f"{agg.period_ms:.2f}" if agg.period_us else "",
+            agg.period_text,
             str(agg.count),
             frame.data_text(),
         )

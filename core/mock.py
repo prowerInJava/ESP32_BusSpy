@@ -38,7 +38,7 @@ class MockDevice(Device):
         self.port = port
         self.frame_rate = frame_rate
         self.capability_mode = capability_mode
-        self.firmware_version = "0.4.3-mock"
+        self.firmware_version = "0.4.4-mock"
         manifest = self._make_device_info(capability_mode != "legacy")
         self.device_info = manifest if capability_mode != "unknown" else None
         if capability_mode == "legacy":
@@ -90,7 +90,7 @@ class MockDevice(Device):
         return bstp.DeviceInfo(
             model="BusSpy Mock", hw_version="BSP-HW-0.2.0",
             hw_profile="mock dual MCP CAN-FD" if dual else "mock single CAN-FD",
-            serial="MOCK00000001", firmware="0.4.3-mock",
+            serial="MOCK00000001", firmware="0.4.4-mock",
             power_policy="no-sleep", endpoints=endpoints)
 
     def load_traffic(self, messages, limit: int = 40):

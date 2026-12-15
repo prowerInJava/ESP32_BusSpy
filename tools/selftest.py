@@ -1079,7 +1079,14 @@ def test_dual_gating():
                   blocked and len(transport.packets) == before)
     check("unknown still permits channel-0 diagnostics only",
           device.request_stat(0) and not device.request_stat(3))
+    def ack_wifi(packet):
+        if (packet.msg_type == MsgType.CTRL and
+                packet.payload[0] == bstp.Ctrl.WIFI_OFF):
+            device._dispatch(Packet(MsgType.CTRL_ACK, packet.seq,
+                                    payload=bytes((bstp.Ctrl.WIFI_OFF, 0))))
+    transport.on_send = ack_wifi
     check("global Wi-Fi controls do not require a CAN endpoint", device.set_wifi_enabled(False))
+    transport.on_send = None
     device.capabilities = device._legacy_capabilities()
     check("legacy only transmits endpoint 0",
           device.send_frame(Frame(1, chn=0)) and not device.send_frame(Frame(1, chn=3)))

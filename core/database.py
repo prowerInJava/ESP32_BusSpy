@@ -118,6 +118,7 @@ class CanDatabase:
         self.network: Optional[ArxmlNetwork] = None
         self.active_channel: Optional[str] = None
         self.simulated_nodes: set[str] = set()
+        self.monitored_nodes: set[str] = set()
         self.load_error: Optional[str] = None
         self._decode_warned = False
         self._native = None
@@ -441,11 +442,13 @@ class CanDatabase:
         return self._by_name.get(name)
 
     def set_selection(self, channel: Optional[str] = None,
-                      nodes: Optional[Iterable[str]] = None):
+                      nodes: Optional[Iterable[str]] = None,
+                      monitored_nodes: Optional[Iterable[str]] = None):
         """Select the active ARXML cluster and the ECUs to simulate.
 
         DBC 没有 cluster 概念，channel 参数会被忽略；simulated_nodes 仍然可用来
-        决定一条报文相对被模拟节点是 TX 还是 RX。
+        决定一条报文相对被模拟节点是 TX 还是 RX。monitored_nodes 只用于界面
+        标识，不参与发送方向判断。
         """
         if self.network:
             if channel in self.network.channels:
@@ -453,14 +456,21 @@ class CanDatabase:
             if nodes is not None:
                 self.simulated_nodes = {node for node in nodes
                                         if node in self.network.nodes}
-            if not self.simulated_nodes and self.network.ecu:
-                self.simulated_nodes = {self.network.ecu}
+            if monitored_nodes is not None:
+                self.monitored_nodes = {node for node in monitored_nodes
+                                        if node in self.network.nodes}
+            self.monitored_nodes.difference_update(self.simulated_nodes)
             self._build_e2e_configs()
             return
         if nodes is not None:
             known = set(self.nodes)
             self.simulated_nodes = {node for node in nodes
                                     if node in known}
+        if monitored_nodes is not None:
+            known = set(self.nodes)
+            self.monitored_nodes = {node for node in monitored_nodes
+                                    if node in known}
+        self.monitored_nodes.difference_update(self.simulated_nodes)
 
     def message_is_tx(self, info: MessageInfo,
                       nodes: Optional[Iterable[str]] = None) -> bool:
@@ -474,7 +484,7 @@ class CanDatabase:
             return bool(selected & set(info.senders))
         selected = set(nodes) if nodes is not None else set(self.simulated_nodes)
         if not selected:
-            selected = {self.network.ecu}
+            return False
         if info.direction == "rx":
             return info.sender in selected
         if info.direction == "tx":

@@ -117,7 +117,8 @@ class NetworkDialog(tb.Toplevel):
         tb.Label(
             body, bootstyle="secondary", wraplength=400, justify=LEFT,
             text=("勾选 ECU 后，工具按该 ECU 的方向收发：勾选 ADCU 表示发送 "
-                  "ADCU 的报文；勾选 BCM/PSCM/FLR 等表示向 ADCU 发送这些节点的报文。")
+                  "ADCU 的报文；勾选 BCM/PSCM/FLR 等表示向 ADCU 发送这些节点的报文。"
+                  "全部取消勾选表示仅监听，不发送任何节点报文。")
         ).pack(anchor="w", pady=(2, 6))
 
         holder = tb.Frame(body)
@@ -170,17 +171,14 @@ class NetworkDialog(tb.Toplevel):
         self.listbox.selection_clear(0, END)
 
     def _accept(self):
-        nodes = self._selected_nodes()
-        if not nodes:
-            messagebox.showwarning("未选择节点", "至少选择一个模拟节点", parent=self)
-            return
-        self.result = (self.channel_var.get(), nodes)
+        self.result = (self.channel_var.get(), self._selected_nodes())
         self.destroy()
 
 
 def load_database_with_progress(parent, path: str, chn: int = 0,
                                 channel: Optional[str] = None,
                                 nodes: Optional[Iterable[str]] = None,
+                                monitored_nodes: Optional[Iterable[str]] = None,
                                 ask_selection: bool = True) -> Optional[CanDatabase]:
     """Load a database with a modal progress bar; optionally choose channel/nodes."""
     dialog = _LoadProgressDialog(parent, path, chn=chn)
@@ -190,14 +188,14 @@ def load_database_with_progress(parent, path: str, chn: int = 0,
         return db
     if db.network:
         if channel is not None:
-            db.set_selection(channel, nodes)
+            db.set_selection(channel, nodes, monitored_nodes)
         elif ask_selection:
             picker = NetworkDialog(parent, db)
             parent.wait_window(picker)
             if picker.result is None:
                 return None
             db.set_selection(*picker.result)
-    elif nodes is not None:
-        # DBC 没有通道概念，恢复工程时只还原模拟节点。
-        db.set_selection(None, nodes)
+    elif nodes is not None or monitored_nodes is not None:
+        # DBC 没有通道概念，恢复工程时只还原模拟/监视节点。
+        db.set_selection(None, nodes, monitored_nodes)
     return db
