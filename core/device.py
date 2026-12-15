@@ -816,6 +816,10 @@ class Device:
             except bstp.BstpError:
                 self.counters.bad_packets += 1
                 return
+            previous = self.stats_by_channel.get(stat.channel)
+            if (previous is not None and previous.uptime_us != 0 and
+                    stat.uptime_us < previous.uptime_us):
+                return
             self._update_rates(stat)
             self.stats_by_channel[stat.channel] = stat
             self.stat_received_at[stat.channel] = time.monotonic()

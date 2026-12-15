@@ -119,8 +119,14 @@ esp_err_t mcp2518fd_reset(mcp2518fd_t *dev);
 
 esp_err_t mcp2518fd_send(mcp2518fd_t *dev, const mcp2518fd_frame_t *frame,
                         TickType_t timeout);
+/* Queue a frame and return once the TXQ accepted it, without waiting for the
+ * frame to leave the queue. Waits for a free slot before writing. */
+esp_err_t mcp2518fd_send_queued(mcp2518fd_t *dev, const mcp2518fd_frame_t *frame,
+                                TickType_t timeout);
 /* Poll the RX FIFO. Returns ESP_ERR_NOT_FOUND when no frame is pending. */
 esp_err_t mcp2518fd_receive(mcp2518fd_t *dev, mcp2518fd_frame_t *frame);
+size_t mcp2518fd_receive_batch(mcp2518fd_t *dev, mcp2518fd_frame_t *frames,
+                               size_t capacity);
 
 esp_err_t mcp2518fd_read_reg(mcp2518fd_t *dev, uint16_t address, uint32_t *value);
 esp_err_t mcp2518fd_write_reg(mcp2518fd_t *dev, uint16_t address, uint32_t value);
@@ -136,5 +142,5 @@ esp_err_t mcp2518fd_read_timestamp(mcp2518fd_t *dev, uint64_t *timestamp_us,
  * RX timestamps may predate the latest poll; reset restarts the time base. */
 uint64_t mcp2518fd_timestamp_us64(mcp2518fd_t *dev);
 void mcp2518fd_poll_timestamp(mcp2518fd_t *dev);
-/* RX FIFO overflow count since init/reset. */
+/* RX FIFO overflow events since init/reset, not an exact lost-frame count. */
 uint32_t mcp2518fd_get_rx_drop(mcp2518fd_t *dev);

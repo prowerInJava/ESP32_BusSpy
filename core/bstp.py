@@ -36,6 +36,7 @@ CYC_HDR_SIZE = struct.calcsize(CYC_FMT)      # 12 —— 必须凑到 4 的倍�
 
 STAT_FMT = "<QIIIIIIIHBBBBB"
 STAT_EXT_FMT = "<IIIIIIIBBBx"
+STAT_QUEUE_FMT = "<IIIII"
 
 # UDP payload 上限：MTU 1500 - 20(IP) - 8(UDP)
 MTU_PAYLOAD = 1472
@@ -427,6 +428,11 @@ class Stat:
     wifi_power_dbm: int = 2
     channel: int = Chn.CANFD_1
     clock_valid: bool = False
+    tx_echo_drop: Optional[int] = None
+    rx_queue_drop: Optional[int] = None
+    rx_queue_depth: Optional[int] = None
+    tx_echo_queue_depth: Optional[int] = None
+    rx_overflow: Optional[int] = None
 
     @property
     def bus_load_percent(self) -> float:
@@ -447,11 +453,17 @@ class Stat:
             self.jitter_p99_us, self.bus_load_permille, self.err_state,
             self.tec, self.rec, 1 if self.link_up else 0,
             1 if self.wifi_up else 0)
-        return base + struct.pack(
+        payload = base + struct.pack(
             STAT_EXT_FMT, self.peak_load_permille, self.rx_standard,
             self.rx_extended, self.rx_remote, self.rx_fd, self.rx_classic,
             self.tx_echo, 1 if self.rx_pending else 0, self.txq_free,
             self.wifi_power_dbm) + bytes((self.channel, int(self.clock_valid)))
+        if self.tx_echo_drop is not None:
+            payload += struct.pack(
+                STAT_QUEUE_FMT, self.tx_echo_drop, self.rx_queue_drop or 0,
+                self.rx_queue_depth or 0, self.tx_echo_queue_depth or 0,
+                self.rx_overflow or 0)
+        return payload
 
     @classmethod
     def decode(cls, buf) -> "Stat":
@@ -481,6 +493,11 @@ class Stat:
             stat.channel = buf[size + ext_size]
         if len(buf) >= size + ext_size + 2:
             stat.clock_valid = bool(buf[size + ext_size + 1])
+        queue_offset = size + ext_size + 2
+        if len(buf) >= queue_offset + struct.calcsize(STAT_QUEUE_FMT):
+            (stat.tx_echo_drop, stat.rx_queue_drop, stat.rx_queue_depth,
+             stat.tx_echo_queue_depth, stat.rx_overflow) = struct.unpack_from(
+                 STAT_QUEUE_FMT, buf, queue_offset)
         return stat
 
 

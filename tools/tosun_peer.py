@@ -235,17 +235,18 @@ class TosunPeer:
         return rc
 
     # ---- receive --------------------------------------------------------
-    def poll(self) -> List[Frame]:
+    def poll(self, channel: Optional[int] = None) -> List[Frame]:
+        channel = self.channel if channel is None else channel
         pending = ctypes.c_int32(0)
         rc = self._ts.tsfifo_read_canfd_buffer_frame_count(
-            self.handle, self.channel, ctypes.byref(pending))
+            self.handle, channel, ctypes.byref(pending))
         if rc != 0 or pending.value <= 0:
             return []
         buffer_size = min(int(pending.value), 1024)
         buffer = (self._s.TLIBCANFD * buffer_size)()
         count = ctypes.c_int32(buffer_size)
         rc = self._ts.tsfifo_receive_canfd_msgs(
-            self.handle, buffer, ctypes.byref(count), self.channel, 1)
+            self.handle, buffer, ctypes.byref(count), channel, 1)
         if rc != 0:
             return []
         frames = []

@@ -30,7 +30,7 @@ from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, W, X, Y
 from BusSpyTool import paths
 from BusSpyTool.config import app_meta
 from BusSpyTool.core.bstp import CHANNEL_NAMES, Chn
-from BusSpyTool.core.database import SUPPORTED_SUFFIXES, DatabaseManager
+from BusSpyTool.core.database import DatabaseManager
 from BusSpyTool.core.device import Device
 from BusSpyTool.core.mock import MockDevice
 from BusSpyTool.core.project import PROJECT_SUFFIX, Project
@@ -42,7 +42,8 @@ from BusSpyTool.ui import (apply_titlebar_mode, apply_ui_scale,
                            style_menus, tk_scaling_for, virtual_screen,
                            monitor_work_area)
 from BusSpyTool.ui.database_dialogs import (
-    NetworkDialog, load_database_with_progress,
+    DatabaseModeDialog, DbcAlignDialog, NetworkDialog,
+    load_database_with_progress,
 )
 from BusSpyTool.ui.dialogs import messagebox
 from BusSpyTool.ui.eth_page import EthPage
@@ -257,12 +258,15 @@ class MainWindow(tb.Window):
             page = factory(self.notebook, self)
             self.notebook.add(page, text=title)
             self._pages[key] = page
+        self.notebook.bind("<<NotebookTabChanged>>",
+                           self._on_notebook_tab_changed, add="+")
         body.add(right, weight=5)
 
         self.log_dock = LogDock(self, self)
         self.log_dock.pack(fill=X, padx=8, pady=(0, 2))
         self._build_statusbar()
         self._apply_capabilities(None)
+        self._on_notebook_tab_changed()
 
     def _build_menubar(self):
         bar = tb.Frame(self, padding=(6, 3))
@@ -284,7 +288,7 @@ class MainWindow(tb.Window):
         file_menu.add_command(label="退出", command=self._on_close)
 
         db_menu = self._add_menu(bar, "数据库")
-        db_menu.add_command(label="加载 DBC / ARXML…", command=self._load_database)
+        db_menu.add_command(label="加载数据库…", command=self._load_database)
         db_menu.add_command(label="移除选中", command=self._remove_database)
         db_menu.add_command(label="全部卸载", command=self._clear_databases)
 
@@ -885,18 +889,41 @@ class MainWindow(tb.Window):
         if not self._require_can_channel():
             return
         channel = self.selected_channel
+        chooser = DatabaseModeDialog(self)
+        self.wait_window(chooser)
+        mode = chooser.result
+        if mode is None:
+            return
+        if mode == "none":
+            self._enter_raw_mode()
+            return
+        wanted = (".dbc", ".kcd", ".sym") if mode == "dbc" else (".arxml",)
         filenames = filedialog.askopenfilenames(
             title="加载 CAN 数据库",
-            filetypes=[("CAN 数据库", "*.dbc *.arxml *.kcd *.sym"),
-                       ("DBC", "*.dbc"), ("ARXML", "*.arxml"),
+            filetypes=[("DBC", "*.dbc"), ("ARXML", "*.arxml"),
                        ("所有文件", "*.*")])
         loaded = 0
         for path in filenames:
-            if not path.lower().endswith(SUPPORTED_SUFFIXES):
-                logger.warning("跳过不支持的文件：%s", path)
+            if not path.lower().endswith(wanted):
+                logger.warning("跳过与所选方式不符的文件：%s", path)
                 continue
+            dbc_dir = None
+            extra_buses: list = []
+            if mode == "arxml_dbc":
+                align = DbcAlignDialog(self)
+                self.wait_window(align)
+                if align.result is None:
+                    continue                # 取消加载
+                dbc_dir, extra_buses = align.result
+                if not dbc_dir:
+                    messagebox.showwarning(
+                        "缺少 DBC 目录",
+                        "ARXML + DBC 对齐需要指定 DBC 目录；\n"
+                        "只想用 ARXML 请选「仅 ARXML」。")
+                    continue
             database = load_database_with_progress(
-                self, path, chn=channel)
+                self, path, chn=channel, dbc_dir=dbc_dir,
+                extra_buses=extra_buses)
             if database is None:
                 continue                    # cancelled channel/node dialog
             if database.load_error:
@@ -909,6 +936,18 @@ class MainWindow(tb.Window):
         self._reload_db_tree()
         if loaded:
             self.mark_project_dirty()
+
+    def _enter_raw_mode(self):
+        """原始报文模式：卸载全部数据库，只收发原始帧。"""
+        if self.databases.databases:
+            if not messagebox.askyesno(
+                    "切换到原始报文模式",
+                    f"当前已加载 {len(self.databases)} 个数据库，"
+                    "切换后会全部卸载。\n继续？"):
+                return
+            self._clear_databases()
+        self.status_db.configure(text="无数据库（原始报文模式）")
+        logger.info("原始报文模式：未加载数据库")
 
     def _remove_database(self):
         selection = self.db_tree.selection()
@@ -1425,6 +1464,10 @@ class MainWindow(tb.Window):
             item = {"path": db.path, "channel": db.chn}
             if db.network:
                 item["arxml_channel"] = db.active_channel
+            if getattr(db, "dbc_dir", None):
+                item["dbc_dir"] = db.dbc_dir
+            if getattr(db, "extra_buses", None):
+                item["extra_buses"] = list(db.extra_buses)
             if db.simulated_nodes:
                 item["nodes"] = sorted(db.simulated_nodes)
             if db.monitored_nodes:
@@ -1461,7 +1504,9 @@ class MainWindow(tb.Window):
                     channel=item.get("arxml_channel"),
                     nodes=item.get("nodes"),
                     monitored_nodes=item.get("monitored_nodes"),
-                    ask_selection=False)
+                    ask_selection=False,
+                    dbc_dir=item.get("dbc_dir"),
+                    extra_buses=item.get("extra_buses") or ())
                 if database is None:
                     continue
                 if database.load_error:
@@ -1500,6 +1545,7 @@ class MainWindow(tb.Window):
                     pass
         finally:
             self._loading_project = False
+            self._on_notebook_tab_changed()   # 工程恢复后立即同步增量开关
         self.project = project
         self.project.dirty = False
         self._update_title()
@@ -1625,6 +1671,11 @@ class MainWindow(tb.Window):
         logger.info("已导出 %d 帧到 %s", len(frames), path)
 
     # ---------- 刷新 ----------
+
+    def _on_notebook_tab_changed(self, _event=None):
+        trace = self._pages.get("trace")
+        if trace is not None:
+            trace.set_visible(self.notebook.select() == str(trace))
 
     def _tick(self):
         try:

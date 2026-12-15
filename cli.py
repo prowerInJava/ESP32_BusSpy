@@ -79,17 +79,21 @@ def cmd_monitor(args) -> int:
     if device is None:
         return 1
     count = [0]
+    count_lock = threading.Lock()
+    stopped = False
 
     def on_frames(frames: List[Frame]):
         for frame in frames:
             if args.channel is not None and frame.chn != args.channel:
                 continue
-            count[0] += 1
-            if args.limit and count[0] > args.limit:
-                return
-            print(f"{frame.ts_us / 1e6:12.4f}  chn{frame.chn}  "
-                  f"{frame.direction}  {frame.id_text():>8}  "
-                  f"[{len(frame.data):2d}]  {frame.data_text()}")
+            # Accept, print and count atomically, including concurrent batches.
+            with count_lock:
+                if stopped or (args.limit and count[0] >= args.limit):
+                    return
+                print(f"{frame.ts_us / 1e6:12.4f}  chn{frame.chn}  "
+                      f"{frame.direction}  {frame.id_text():>8}  "
+                      f"[{len(frame.data):2d}]  {frame.data_text()}")
+                count[0] += 1
 
     device.add_listener(on_frames)
     if not device.connect():
@@ -101,14 +105,19 @@ def cmd_monitor(args) -> int:
     print("监听中，Ctrl+C 退出")
     try:
         while True:
-            if args.limit and count[0] >= args.limit:
-                break
+            with count_lock:
+                if args.limit and count[0] >= args.limit:
+                    break
             time.sleep(0.2)
     except KeyboardInterrupt:
         pass
     finally:
+        # Freeze the summary before disconnect's bounded thread joins.
+        with count_lock:
+            stopped = True
+            total = count[0]
         device.disconnect()
-    print(f"共收到 {count[0]} 帧")
+    print(f"共收到 {total} 帧")
     return 0
 
 
@@ -378,8 +387,15 @@ def cmd_stat(args) -> int:
           f"({rx_fps:.0f}/{tx_fps:.0f} fps)")
     print(f"帧类型        标准 {stat.rx_standard:,}  扩展 {stat.rx_extended:,}  "
           f"远程 {stat.rx_remote:,}  FD {stat.rx_fd:,}  经典 {stat.rx_classic:,}")
-    print(f"丢弃/过滤     RX drop {stat.rx_drop:,}  "
+    print(f"丢弃/过滤     RX丢弃下界 {stat.rx_drop:,}  "
           f"软件过滤 {device.filtered_frames:,}")
+    if stat.tx_echo_drop is None:
+        print(f"TX回显入队    {stat.tx_echo:,}（丢弃与队列诊断：固件未上报）")
+    else:
+        print(f"硬件RX溢出    {stat.rx_overflow:,} 次（非精确丢帧数）")
+        print(f"主机队列丢帧  {stat.rx_queue_drop:,}")
+        print(f"TX回显入/丢   {stat.tx_echo:,} / {stat.tx_echo_drop:,}")
+        print(f"RX/回显积压   {stat.rx_queue_depth:,} / {stat.tx_echo_queue_depth:,}")
     print(f"周期槽/miss   {stat.cyc_slots_active} / {stat.cyc_miss}")
     print(f"周期抖动 p99  {stat.jitter_p99_us} us")
     return 0

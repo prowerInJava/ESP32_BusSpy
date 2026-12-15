@@ -124,8 +124,11 @@ class TraceBuffer:
         self._frames: deque = deque(maxlen=capacity)
         self._aggregates: "OrderedDict[Key, Aggregate]" = OrderedDict()
         self._pending: List[Frame] = []
+        self._pending_enabled = True
         self.total_received = 0
-        self.dropped = 0
+        self.dropped = 0             # 兼容旧接口：历史覆盖 + 暂停跳过，非链路丢帧
+        self.history_overwritten = 0
+        self.paused_skipped = 0
         self.pending_dropped = 0
         self.paused = False
 
@@ -137,7 +140,7 @@ class TraceBuffer:
             return
         with self._lock:
             if self.paused:
-                # 暂停时仍更新计数，让用户看到「暂停期间漏了多少」
+                self.paused_skipped += len(frames)
                 self.dropped += len(frames)
                 self.total_received += len(frames)
                 return
@@ -145,12 +148,14 @@ class TraceBuffer:
             self._frames.extend(frames)
             overflow = before + len(frames) - self.capacity
             if overflow > 0:
+                self.history_overwritten += overflow
                 self.dropped += overflow
-            self._pending.extend(frames)
-            pending_overflow = len(self._pending) - self.capacity
-            if pending_overflow > 0:
-                del self._pending[:pending_overflow]
-                self.pending_dropped += pending_overflow
+            if self._pending_enabled:
+                self._pending.extend(frames)
+                pending_overflow = len(self._pending) - self.capacity
+                if pending_overflow > 0:
+                    del self._pending[:pending_overflow]
+                    self.pending_dropped += pending_overflow
             self.total_received += len(frames)
             for frame in frames:
                 key = (frame.chn, frame.can_id, frame.ide)
@@ -161,6 +166,21 @@ class TraceBuffer:
                 agg.update(frame)
 
     # ---------- 读取（UI 线程） ----------
+
+    def set_pending_enabled(self, enabled: bool):
+        """关闭增量不影响历史和聚合；滚动重建必须用 snapshot_for_scroll 原子开启。"""
+        with self._lock:
+            self._pending_enabled = enabled
+            if not enabled:
+                self._pending.clear()
+
+    def snapshot_for_scroll(self) -> List[Frame]:
+        """在同一锁内划分快照与后续增量，避免重建时重放或漏掉并发到达的帧。"""
+        with self._lock:
+            frames = list(self._frames)
+            self._pending.clear()
+            self._pending_enabled = True
+            return frames
 
     def drain_pending(self, limit: int = 2000) -> List[Frame]:
         """取走自上次以来的新帧，供滚动模式增量渲染。
@@ -214,4 +234,6 @@ class TraceBuffer:
             self._pending.clear()
             self.total_received = 0
             self.dropped = 0
+            self.history_overwritten = 0
+            self.paused_skipped = 0
             self.pending_dropped = 0

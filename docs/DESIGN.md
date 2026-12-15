@@ -7,7 +7,7 @@
 >
 > 另一种树莓派 + SocketCAN 方案尚未实现；本文描述 MCU 固件路线，两者无代码共用。
 
-## 当前状态（固件 0.4.4 / 上位机 1.2.0.1）
+## 当前状态（固件 0.4.5 / 上位机 1.2.0.1）
 
 | 部分 | 状态 |
 |---|---|
@@ -17,7 +17,7 @@
 | DBC / ARXML | ✅ 运行时加载、信号编解码、ARXML 节点方向和 E2E 元数据 |
 | 上位机 GUI / CLI | ✅ 已实现；测试报告记录过 Windows/Linux GUI 与真实单路硬件验证 |
 | 工程文件 | ✅ `.bsp` 保存/加载已实现；详见 5.4 |
-| **ESP32 产品固件** | ✅ `firmware/VERSION` 为 0.4.4；single/dual 与 sleep/no-sleep 四变体，双路 MCP2518FD、BSTP、独立配置/过滤/统计/复位、周期调度、E2E 与 `DEVICE_INFO` 端点清单已实现 |
+| **ESP32 产品固件** | ✅ `firmware/VERSION` 为 0.4.5；single/dual 与 sleep/no-sleep 四变体，双路 MCP2518FD、BSTP、独立配置/过滤/统计/复位、周期调度、E2E 与 `DEVICE_INFO` 端点清单已实现 |
 | **多物理 CAN 控制器** | ✅ 双路 CAN-FD 已实现端点 0/3；双路内部 Loopback 通过，外部链路与并发长时验收仍待完成 |
 | W5500 裸 UDP / SOME-IP | ❌ 固件侧尚未实现；上位机页面/协议规划不代表设备端可用 |
 | **正式验收目标** | 🧪 0.4.0 软件回归与双路内部 Loopback 已执行；0.4.1 已完成 USB 双 CDC、状态机与深休眠修复验证，0.4.2 完成软件下载与 CH343P 自动恢复修复；外部总线、长时精度和并发负载尚未验收完成 |
@@ -32,7 +32,7 @@
 > 详见 [`LINUX_WORKSTATION.md`](LINUX_WORKSTATION.md)。
 
 固件版本由 `firmware/VERSION` 管理，并由设备在 `HELLO_ACK` 与 `DEVICE_INFO` 上报；上位机版本独立管理，
-当前源码版本为固件 `0.4.4`、上位机 `1.2.0.1`。历史报告中的旧版本结果不替代
+当前源码版本为固件 `0.4.5`、上位机 `1.2.0.1`。历史报告中的旧版本结果不替代
 当前版本回归，也不能把版本号本身当成测试通过证明。
 
 ## 命名规范
@@ -1012,6 +1012,23 @@ cantools 全量解码          ~75 us/帧    → 4000 帧/s 约占 30% CPU  ← 
   不允许只凭报文名在重复名称间猜测。
 - 多个物理控制器尚未接入固件。现有隔离规则是多路扩展基础，不代表多路硬件已经验收。
 
+#### ARXML 节点来源与 DBC 目录对齐
+
+- 帧端口路径里的 ECU 名是**权威**的：`/EcuInstances/<ECU>/<port>/FramePort_Out` 的
+  `<ECU>` 就是发送方，`FramePort_In` 的 `<ECU>` 进接收方；只有端口路径不带 ECU 时
+  才退回帧名前缀推断。Python（`core/arxml_network.py`）与 native（`native/src/arxml_parser.cpp`）
+  规则一致，`tools/arxml_meta_diff.py` 可比对。
+- ADCU 的 ARXML extract 只带本 ECU 自己的端口，对端节点要靠 DBC 才能确定。指定 DBC 目录后
+  按自动化测试框架的规则对齐：报文先按名字、再按 `(frame_id, 扩展位)` 匹配；DBC 发送方
+  不含 ADCU/ASDM 时覆盖 ARXML 结果，`ASDM`/`ADCU9`/`ADCU20` 归一到本 ECU；接收方取并集；
+  ARXML 里没有的报文从 DBC 补进对应通道（跳过带 `VectFr` 的帧）；附加总线整条从 DBC 生成。
+- DBC 文件的挑选**照搬框架**：目录里第一个文件名含 `<总线>_` 的条目（排除 `.ini`）。
+  superset 目录里同一条总线有几十个按 ECU 组合切出来的变体，发送方互相矛盾
+  （`BcmZCUDCANFD1NMFr` 在纯 superset 里记 BBM，在框架挑中的变体里记 ESC），
+  自行"挑好看的"会和框架输出分叉。
+- 加载方式四选一：仅 ARXML、仅 DBC（含 KCD/SYM）、ARXML + DBC 对齐、不加载数据库
+  （原始报文模式，Trace 只显示原始帧、发送页手填 ID/数据）。
+
 #### 实测结果
 
 | 平台 | 帧率 | 结果 |
@@ -1237,7 +1254,7 @@ SD 需要多播 `224.244.224.245:30490`（lwIP 的 IGMP 支持，W5500 可用）
 ### 固件（P 阶段；双路 CAN-FD 主干已实现）
 
 独立的 OLED / Wi-Fi 配网 / BLE demo 位于 `demo/fireware/`，不包含 BSTP 或总线功能。
-产品固件工程位于 `firmware/`；当前 `VERSION` 为 0.4.4，提供 single/dual MCP2518FD
+产品固件工程位于 `firmware/`；当前 `VERSION` 为 0.4.5，提供 single/dual MCP2518FD
 与 sleep/no-sleep 四个变体。历史报告记录了单路
 MCP2518FD、BSTP over UART0 + 原生 USB CDC、TDC 配置/扫参、周期引擎、OLED 状态页
 和 P01/P11 pre-TX E2E 的实现及测试；当前版本已扩展为双路 MCP2518FD、双 CDC、

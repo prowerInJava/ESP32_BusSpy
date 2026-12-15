@@ -124,6 +124,8 @@ BLOCKED 项及原因：
 
 ![Trace 固定聚合周期](evidence/0.4.4/host-fixes/linux-044-trace-fixed.png)
 
+![Linux 实机波形图](evidence/0.4.4/host-fixes/linux-044-graph.png)
+
 ## 6. 已知限制
 
 - 本轮 0.4.4 只实机烧录并验收 `dual-no-sleep`，其余三个变体未做无刷写回归；

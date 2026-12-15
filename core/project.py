@@ -92,7 +92,10 @@ class Project:
             "name": self.name,
             "hardware": self.hardware,
             "databases": [
-                {**item, "path": self.to_relative(item.get("path", ""))}
+                {**item,
+                 "path": self.to_relative(item.get("path", "")),
+                 **({"dbc_dir": self.to_relative(item["dbc_dir"])}
+                    if item.get("dbc_dir") else {})}
                 for item in self.databases
             ],
             "device": self.device,
@@ -161,6 +164,8 @@ class Project:
         # 路径转回绝对，后续各层只跟绝对路径打交道
         for item in project.databases:
             item["path"] = project.to_absolute(item.get("path", ""))
+            if item.get("dbc_dir"):
+                item["dbc_dir"] = project.to_absolute(item["dbc_dir"])
         for item in project.watch:
             if item.get("database"):
                 item["database"] = project.to_absolute(item["database"])

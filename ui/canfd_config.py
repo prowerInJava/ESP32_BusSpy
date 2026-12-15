@@ -10,14 +10,25 @@ from __future__ import annotations
 import queue
 import threading
 import tkinter as tk
-from tkinter import BOTH, LEFT, W, YES
+from tkinter import LEFT, W
 from typing import Optional
 
 import ttkbootstrap as tb
 from ttkbootstrap.dialogs import Messagebox
+try:
+    from ttkbootstrap.widgets.scrolled import ScrolledFrame
+except ImportError:  # ttkbootstrap 1.x
+    from ttkbootstrap.scrolled import ScrolledFrame
 
 from BusSpyTool.core import bstp
-from BusSpyTool.ui import apply_window_icon, ui_px
+from BusSpyTool.ui import apply_window_icon, monitor_work_area, ui_px
+
+
+class _ConfigScrolledFrame(ScrolledFrame):
+    def _on_mousewheel(self, event):
+        # Prevent Combobox/Spinbox wheel bindings from changing form values.
+        super()._on_mousewheel(event)
+        return "break"
 
 
 class CanFdConfigDialog(tb.Toplevel):
@@ -26,17 +37,32 @@ class CanFdConfigDialog(tb.Toplevel):
         self.owner = owner
         self.device = owner.device
         self.title("CAN-FD / 控制器配置")
-        self.geometry(f"{ui_px(600, self)}x{ui_px(740, self)}")
-        self.minsize(ui_px(600, self), ui_px(720, self))
-        self.resizable(False, False)
+        bounds = monitor_work_area(
+            master.winfo_rootx() + master.winfo_width() // 2,
+            master.winfo_rooty() + master.winfo_height() // 2)
+        screen_x, screen_y, screen_w, screen_h = bounds or (
+            0, 0, self.winfo_screenwidth(), self.winfo_screenheight())
+        # Leave space for desktop panels and window decorations (also on X11).
+        width = min(ui_px(600, self), max(1, screen_w - ui_px(40, self)))
+        height = min(ui_px(740, self), max(1, screen_h - ui_px(100, self)))
+        x = screen_x + (screen_w - width) // 2
+        y = screen_y + (screen_h - height) // 3
+        self.geometry(f"{width}x{height}{x:+d}{y:+d}")
+        self.minsize(width, min(ui_px(360, self), height))
+        self.resizable(True, True)
         self.transient(master)
         apply_window_icon(self)
         self._calibrating = False
         self._calibration_job = None
         self._channel = None
 
-        body = tb.Frame(self, padding=16)
-        body.pack(fill=BOTH, expand=YES)
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+        body = _ConfigScrolledFrame(self, padding=16, bootstyle="round")
+        body.grid(row=0, column=0, sticky="nsew")
+        # This row never scrolls or gives up its requested height to the form.
+        footer = tb.Frame(self, padding=(16, 8, 16, 16))
+        footer.grid(row=1, column=0, sticky="ew")
 
         self.heading = tb.Label(body, text="Timing / Controller",
                                 font=("", 15, "bold"))
@@ -145,11 +171,11 @@ class CanFdConfigDialog(tb.Toplevel):
             bootstyle="secondary", wraplength=540, justify=LEFT)
         self.hint.pack(anchor=W, pady=(10, 4))
 
-        self.status = tb.Label(body, text="", bootstyle="info", wraplength=540,
+        self.status = tb.Label(footer, text="", bootstyle="info", wraplength=540,
                                justify=LEFT, anchor=W)
         self.status.pack(fill="x", pady=(0, 10))
 
-        buttons = tb.Frame(body)
+        buttons = tb.Frame(footer)
         buttons.pack(anchor=W, pady=(6, 0))
         self.apply_btn = tb.Button(buttons, text="应用并下发", bootstyle="success",
                                    width=13, command=self._apply)
@@ -160,6 +186,11 @@ class CanFdConfigDialog(tb.Toplevel):
         self.cal_btn = tb.Button(buttons, text="测建议值", bootstyle="secondary-outline",
                                  width=11, command=self._calibrate)
         self.cal_btn.pack(side=LEFT)
+        body.bind("<Configure>", lambda event: self.hint.configure(
+            wraplength=max(1, event.width - ui_px(32, self))), add="+")
+        footer.bind("<Configure>", lambda event: self.status.configure(
+            wraplength=max(1, event.width - ui_px(32, self))), add="+")
+        body.enable_scrolling()
         self.bind("<Control-Return>", lambda _e: self._apply())
         self.lift()
         self.sync_channel()

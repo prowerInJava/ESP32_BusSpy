@@ -158,6 +158,16 @@ bool clock_sync_channel_valid(unsigned index)
     return valid;
 }
 
+uint32_t clock_sync_master_generation(void)
+{
+    const int64_t now = esp_timer_get_time();
+    taskENTER_CRITICAL(&s_lock);
+    const uint32_t generation = fresh(&s_master, now)
+                                    ? s_master.timestamp_generation : 0;
+    taskEXIT_CRITICAL(&s_lock);
+    return generation;
+}
+
 uint64_t clock_sync_local_to_master(unsigned index, uint64_t local_us,
                                     uint32_t timestamp_generation)
 {

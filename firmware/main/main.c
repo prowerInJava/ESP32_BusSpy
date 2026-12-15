@@ -262,9 +262,6 @@ static void status_task(void *arg)
             offline[i] = ready[i] && mcp2518fd_is_offline(dev);
             listen[i] = ready[i] && !offline[i] &&
                         mcp2518fd_get_ctrl_mode(dev) == MCP_MODE_LISTEN_ONLY;
-            if (ready[i]) {
-                mcp2518fd_poll_timestamp(dev);
-            }
             const uint32_t trec = ready[i] ? mcp2518fd_debug_trec(dev) : 0;
             const bool controller_fault =
                 (trec & ((1u << 21) | (1u << 20) | (1u << 19))) != 0;
@@ -359,40 +356,6 @@ static void status_task(void *arg)
         }
         page = (page + 1) % MCP2518FD_COUNT;
         vTaskDelay(pdMS_TO_TICKS(1000));
-    }
-}
-
-static void can_rx_task(void *arg)
-{
-    const unsigned index = (unsigned)(uintptr_t)arg;
-    mcp2518fd_t *dev = mcp2518fd_get(index);
-    while (true) {
-        if (!mcp2518fd_is_ready(dev) || mcp2518fd_is_offline(dev)) {
-            vTaskDelay(pdMS_TO_TICKS(20));
-            continue;
-        }
-        mcp2518fd_frame_t frames[8];
-        size_t count = 0;
-        for (int i = 0; i < 8; i++) {
-            const esp_err_t err = mcp2518fd_receive(dev, &frames[count]);
-            if (err == ESP_OK) {
-                frames[count].timestamp_us = clock_sync_local_to_master(
-                    index, frames[count].timestamp_us,
-                    frames[count].timestamp_generation);
-                count++;
-            } else if (err == ESP_ERR_NOT_FOUND) {
-                break;
-            } else {
-                ESP_LOGW(TAG, "CAN-FD %u RX error: %s", index + 1,
-                         esp_err_to_name(err));
-                break;
-            }
-        }
-        if (count > 0) {
-            rgb_status_note_rx();
-            bstp_link_send_rx_batch(frames, count, s_channels[index]);
-        }
-        vTaskDelay(1);
     }
 }
 
@@ -595,13 +558,8 @@ void app_main(void)
     boot_step("USB", usb_ok ? "OK" : "WARN");
     show_status("BusSpy", CHANNEL_SUMMARY, "STARTING", "");
     for (unsigned i = 0; i < MCP2518FD_COUNT; i++) {
-        char rx_name[16], monitor_name[16];
-        snprintf(rx_name, sizeof(rx_name), "can%u_rx", i + 1);
+        char monitor_name[16];
         snprintf(monitor_name, sizeof(monitor_name), "can%u_mon", i + 1);
-        if (xTaskCreate(can_rx_task, rx_name, 4096, (void *)(uintptr_t)i,
-                        7, NULL) != pdPASS) {
-            ESP_LOGE(TAG, "Could not start CAN-FD %u RX task", i + 1);
-        }
         if (xTaskCreate(mcp_monitor_task, monitor_name, 3072,
                         (void *)(uintptr_t)i, 3, NULL) != pdPASS) {
             ESP_LOGE(TAG, "Could not start CAN-FD %u monitor task", i + 1);

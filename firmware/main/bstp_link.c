@@ -11,6 +11,7 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
 #include "soc/rtc_cntl_reg.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -271,6 +272,7 @@ static const char *TAG = "bstp";
  * independent per-controller mutexes; never hold a spinlock across SPI/IO. */
 static SemaphoreHandle_t s_tx_lock;
 static portMUX_TYPE s_state_mux = portMUX_INITIALIZER_UNLOCKED;
+static portMUX_TYPE s_rx_queue_mux = portMUX_INITIALIZER_UNLOCKED;
 #define BUS_PROBE_ID 0x7F0u
 #define BUS_PROBE_PERIOD_MS 2000
 #define BUS_PROBE_FAIL_LIMIT 3
@@ -284,6 +286,23 @@ static TickType_t s_last_host_tick;    /* protected by s_state_mux */
 
 #define JITTER_SAMPLES 256
 #define MAX_CYC_SLOTS 32              /* per endpoint */
+#define RX_QUEUE_BYTES ((size_t)CONFIG_BUSSPY_HOST_CACHE_KB * 1024u)
+#define TX_ECHO_QUEUE_BYTES (RX_QUEUE_BYTES / 4u)
+#define RX_DRAIN_BATCH 12
+#define RX_POLL_BATCH 4
+#define CYC_RUN_BUDGET_US 1000
+typedef struct {
+    mcp2518fd_frame_t frame;
+    bool tx;
+} rx_queue_entry_t;
+
+typedef struct {
+    rx_queue_entry_t *entries;
+    volatile uint32_t head;
+    volatile uint32_t tail;
+    uint32_t generation;
+    uint32_t capacity;
+} rx_queue_t;
 typedef struct {
     bool used;
     bool no_comp;
@@ -303,7 +322,10 @@ typedef struct {
     uint32_t rx_frames;
     uint32_t tx_frames;
     uint32_t tx_fail;
+    uint32_t cyc_miss;
     uint32_t tx_echo_count;
+    uint32_t tx_echo_drop;
+    uint32_t rx_queue_drop;
     uint32_t peak_load_permille;
     uint32_t bus_probe_fail;
     bool bus_probe_seen;
@@ -339,6 +361,8 @@ static channel_ctx_t s_channels[] = {
 #define CAN_CHANNEL_COUNT (sizeof(s_channels) / sizeof(s_channels[0]))
 _Static_assert(MCP2518FD_COUNT == CAN_CHANNEL_COUNT,
                "BSTP channels must match the hardware profile");
+static rx_queue_t s_rx_queues[CAN_CHANNEL_COUNT];
+static rx_queue_t s_tx_echo_queues[CAN_CHANNEL_COUNT];
 
 /* Endpoint IDs are not physical indices. Unknown IDs must never fall back to
  * CAN1, including queries and malformed requests. */
@@ -468,11 +492,11 @@ static uint32_t frame_bus_time(const mcp2518fd_frame_t *frame)
                     : (overhead + (uint32_t)frame->dlc * 8u) * 2u;
 }
 
-static void send_packet(uint8_t msg_type, uint16_t seq,
-                        const uint8_t *payload, uint16_t length)
+static esp_err_t send_packet(uint8_t msg_type, uint16_t seq,
+                             const uint8_t *payload, uint16_t length)
 {
     if (s_tx_lock == NULL) {
-        return;
+        return ESP_ERR_INVALID_STATE;
     }
     bstp_header_t header = {
         .magic = BSTP_MAGIC,
@@ -483,44 +507,43 @@ static void send_packet(uint8_t msg_type, uint16_t seq,
         .flags = 0,
         .reserved = 0,
     };
-    if (s_tx_lock != NULL) {
-        xSemaphoreTake(s_tx_lock, portMAX_DELAY);
-    }
-    /* Allocate RX/echo sequence numbers in exactly the same order as writes.
-     * Both CAN RX tasks and both cyclic tasks share this transport. */
+    xSemaphoreTake(s_tx_lock, portMAX_DELAY);
     if (msg_type == MSG_RX_FRAME) {
-        header.seq = s_rx_seq++;
+        header.seq = s_rx_seq;
     }
-    if (usb_link_connected() && length <= BSTP_MAX_PAYLOAD) {
+    esp_err_t err;
+    if (usb_link_connected()) {
+        if (length > BSTP_MAX_PAYLOAD) {
+            xSemaphoreGive(s_tx_lock);
+            return ESP_ERR_INVALID_SIZE;
+        }
         uint8_t frame[sizeof(header) + BSTP_MAX_PAYLOAD];
         memcpy(frame, &header, sizeof(header));
         if (length != 0 && payload != NULL) {
             memcpy(frame + sizeof(header), payload, length);
         }
-        esp_err_t usb_err = usb_link_write(frame, sizeof(header) + length);
-        /* Control/STAT must win briefly over a full bulk RX queue. */
-        if (usb_err == ESP_ERR_NO_MEM && msg_type != MSG_RX_FRAME) {
-            for (int attempt = 0;
-                 attempt < 20 && usb_err == ESP_ERR_NO_MEM &&
-                 usb_link_connected(); attempt++) {
-                vTaskDelay(pdMS_TO_TICKS(1));
-                usb_err = usb_link_write(frame, sizeof(header) + length);
-            }
+        err = usb_link_write(frame, sizeof(header) + length);
+        /* Reserve the next available FIFO space for control replies. */
+        for (int attempt = 0;
+             attempt < 20 && err == ESP_ERR_NO_MEM &&
+             msg_type != MSG_RX_FRAME && msg_type != MSG_TX_FRAME &&
+             usb_link_connected(); attempt++) {
+            vTaskDelay(1);
+            err = usb_link_write(frame, sizeof(header) + length);
         }
-        if (usb_err == ESP_OK) {
-            if (s_tx_lock != NULL) {
-                xSemaphoreGive(s_tx_lock);
-            }
-            return;
-        }
+    } else {
+        const int header_bytes = uart_write_bytes(BSTP_UART, &header, sizeof(header));
+        const int payload_bytes = length == 0 || payload == NULL ? 0 :
+            uart_write_bytes(BSTP_UART, payload, length);
+        err = header_bytes == sizeof(header) &&
+              payload_bytes == (length == 0 || payload == NULL ? 0 : length)
+            ? ESP_OK : ESP_FAIL;
     }
-    uart_write_bytes(BSTP_UART, &header, sizeof(header));
-    if (length != 0 && payload != NULL) {
-        uart_write_bytes(BSTP_UART, payload, length);
+    if (err == ESP_OK && msg_type == MSG_RX_FRAME) {
+        s_rx_seq++;
     }
-    if (s_tx_lock != NULL) {
-        xSemaphoreGive(s_tx_lock);
-    }
+    xSemaphoreGive(s_tx_lock);
+    return err;
 }
 
 /* Caller owns this channel's CAN mutex. No global CAN serialization. */
@@ -530,9 +553,25 @@ static esp_err_t can_send(channel_ctx_t *ctx, mcp2518fd_frame_t *frame)
         return ESP_ERR_INVALID_STATE;
     }
     mcp2518fd_t *dev = channel_device(ctx);
+    const uint32_t master_generation = clock_sync_master_generation();
     const esp_err_t err = mcp2518fd_read_timestamp(
         dev, &frame->timestamp_us, &frame->timestamp_generation);
-    return err == ESP_OK ? mcp2518fd_send(dev, frame, CAN_SEND_WAIT) : err;
+    if (err != ESP_OK) return err;
+    frame->timestamp_us = clock_sync_local_to_master(
+        ctx->physical_index, frame->timestamp_us, frame->timestamp_generation);
+    frame->timestamp_generation = master_generation;
+    return mcp2518fd_send(dev, frame, CAN_SEND_WAIT);
+}
+
+static esp_err_t can_send_cyclic(channel_ctx_t *ctx, mcp2518fd_frame_t *frame,
+                                 int64_t due_mcp_us)
+{
+    if (!channel_can_transmit(ctx)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    frame->timestamp_us = due_mcp_us;
+    frame->timestamp_generation = clock_sync_master_generation();
+    return mcp2518fd_send_queued(channel_device(ctx), frame, 0);
 }
 
 static esp_err_t can_send_locked(channel_ctx_t *ctx,
@@ -619,6 +658,82 @@ void bstp_link_usb_rx(const uint8_t *data, size_t length)
     }
 }
 
+static uint16_t encode_rx_frames(const rx_queue_entry_t *entries, size_t count,
+                                 uint8_t channel, uint8_t *payload,
+                                 uint64_t *busy_us, size_t *encoded)
+{
+    uint16_t used = 0;
+    const size_t max_payload = usb_link_connected() &&
+        CONFIG_TINYUSB_CDC_TX_BUFSIZE < BSTP_MAX_PAYLOAD + sizeof(bstp_header_t)
+            ? CONFIG_TINYUSB_CDC_TX_BUFSIZE - sizeof(bstp_header_t)
+            : BSTP_MAX_PAYLOAD;
+    *busy_us = 0;
+    *encoded = 0;
+    for (size_t i = 0; i < count; i++) {
+        const mcp2518fd_frame_t *frame = &entries[i].frame;
+        if (frame->dlc > 64) {
+            continue;
+        }
+        const uint16_t padded = (uint16_t)((frame->dlc + 3u) & ~3u);
+        const uint16_t record_len = (uint16_t)(16 + padded);
+        if (used + record_len > max_payload) {
+            break;
+        }
+        bstp_frame_hdr_t *header = (bstp_frame_hdr_t *)(payload + used);
+        /* RX timestamps are already translated by main; TX is translated
+         * before enqueueing. */
+        header->ts_us = frame->timestamp_us;
+        header->raw_id = frame->id & 0x1FFFFFFF;
+        if (frame->extended) header->raw_id |= ID_IDE;
+        if (frame->rtr) header->raw_id |= ID_RTR;
+        header->chn = channel;
+        header->len = frame->dlc;
+        header->flags = (entries[i].tx ? F_TX : 0) |
+                        (frame->fd ? F_FD : 0) |
+                        (frame->brs ? F_BRS : 0) |
+                        (frame->esi ? F_ESI : 0);
+        header->reserved = 0;
+        memcpy(payload + used + 16, frame->data, frame->dlc);
+        memset(payload + used + 16 + frame->dlc, 0, padded - frame->dlc);
+        used += record_len;
+        (*encoded)++;
+        if (!entries[i].tx) {
+            *busy_us += frame_bus_time(frame);
+        }
+    }
+    return used;
+}
+
+static void enqueue_host_frame(channel_ctx_t *ctx,
+                               const mcp2518fd_frame_t *frame, bool tx)
+{
+    const unsigned queue_index = ctx->physical_index;
+    rx_queue_t *queue = tx ? &s_tx_echo_queues[queue_index]
+                           : &s_rx_queues[queue_index];
+    portENTER_CRITICAL(&s_rx_queue_mux);
+    portENTER_CRITICAL(&s_state_mux);
+    if (queue->head - queue->tail >= queue->capacity) {
+        queue->tail++;
+        if (tx) {
+            ctx->stats.tx_echo_drop++;
+        } else {
+            ctx->stats.rx_queue_drop++;
+        }
+    }
+    rx_queue_entry_t *entry = &queue->entries[queue->head % queue->capacity];
+    entry->frame = *frame;
+    entry->tx = tx;
+    queue->head++;
+    if (tx) {
+        ctx->stats.tx_echo_count++;
+    } else {
+        ctx->stats.rx_frames++;
+        ctx->stats.bus_busy_us += frame_bus_time(frame);
+    }
+    portEXIT_CRITICAL(&s_state_mux);
+    portEXIT_CRITICAL(&s_rx_queue_mux);
+}
+
 void bstp_link_send_rx_batch(const mcp2518fd_frame_t *frames, size_t count,
                              uint8_t channel)
 {
@@ -626,48 +741,11 @@ void bstp_link_send_rx_batch(const mcp2518fd_frame_t *frames, size_t count,
     if (frames == NULL || count == 0 || !channel_ready(ctx)) {
         return;
     }
-    uint8_t payload[BSTP_MAX_PAYLOAD];
-    uint16_t used = 0;
-    uint32_t sent = 0;
-    uint64_t busy_us = 0;
-
     for (size_t i = 0; i < count; i++) {
-        const mcp2518fd_frame_t *frame = &frames[i];
-        if (frame->dlc > 64) {
-            continue;
+        if (frames[i].dlc <= 64) {
+            enqueue_host_frame(ctx, &frames[i], false);
         }
-        const uint16_t padded = (uint16_t)((frame->dlc + 3u) & ~3u);
-        const uint16_t record_len = (uint16_t)(16 + padded);
-        if (used + record_len > sizeof(payload)) {
-            send_packet(MSG_RX_FRAME, 0, payload, used);
-            used = 0;
-        }
-        bstp_frame_hdr_t *header = (bstp_frame_hdr_t *)(payload + used);
-        /* main's RX task already translated the controller-local TBC. */
-        header->ts_us = clock_sync_channel_valid(ctx->physical_index)
-                            ? frame->timestamp_us : 0;
-        header->raw_id = frame->id & 0x1FFFFFFF;
-        if (frame->extended) header->raw_id |= ID_IDE;
-        if (frame->rtr) header->raw_id |= ID_RTR;
-        header->chn = channel;
-        header->len = frame->dlc;
-        header->flags = (frame->fd ? F_FD : 0) |
-                        (frame->brs ? F_BRS : 0) |
-                        (frame->esi ? F_ESI : 0);
-        header->reserved = 0;
-        memcpy(payload + used + 16, frame->data, frame->dlc);
-        memset(payload + used + 16 + frame->dlc, 0, padded - frame->dlc);
-        used += record_len;
-        sent++;
-        busy_us += frame_bus_time(frame);
     }
-    if (used > 0) {
-        send_packet(MSG_RX_FRAME, 0, payload, used);
-    }
-    portENTER_CRITICAL(&s_state_mux);
-    ctx->stats.rx_frames += sent;
-    ctx->stats.bus_busy_us += busy_us;
-    portEXIT_CRITICAL(&s_state_mux);
 }
 
 void bstp_link_send_rx(const mcp2518fd_frame_t *frame, uint8_t channel,
@@ -681,6 +759,64 @@ void bstp_link_send_rx(const mcp2518fd_frame_t *frame, uint8_t channel,
     bstp_link_send_rx_batch(&copy, 1, channel);
 }
 
+static size_t drain_host_queue(rx_queue_t *queue, uint8_t channel)
+{
+    uint8_t payload[BSTP_MAX_PAYLOAD];
+    rx_queue_entry_t batch[RX_DRAIN_BATCH];
+    uint32_t tail = 0;
+    uint32_t head = 0;
+    uint32_t generation = 0;
+    size_t count = 0;
+    portENTER_CRITICAL(&s_rx_queue_mux);
+    tail = queue->tail;
+    head = queue->head;
+    generation = queue->generation;
+    count = head - tail;
+    if (count > RX_DRAIN_BATCH) count = RX_DRAIN_BATCH;
+    for (size_t n = 0; n < count; n++) {
+        batch[n] = queue->entries[(tail + n) % queue->capacity];
+    }
+    portEXIT_CRITICAL(&s_rx_queue_mux);
+    if (count == 0) {
+        return 0;
+    }
+    uint64_t busy_us = 0;
+    size_t encoded = 0;
+    const uint16_t used = encode_rx_frames(
+        batch, count, channel, payload, &busy_us, &encoded);
+    if (used == 0 || encoded == 0 ||
+        send_packet(MSG_RX_FRAME, 0, payload, used) != ESP_OK) {
+        return 0;
+    }
+    portENTER_CRITICAL(&s_rx_queue_mux);
+    if (queue->generation == generation &&
+        (uint32_t)(queue->tail - tail) < encoded) {
+        queue->tail = tail + (uint32_t)encoded;
+    }
+    portEXIT_CRITICAL(&s_rx_queue_mux);
+    return encoded;
+}
+
+static void rx_drain_task(void *arg)
+{
+    (void)arg;
+    size_t first = 0;
+    const size_t queue_count = CAN_CHANNEL_COUNT * 2;
+    while (true) {
+        if (bstp_link_host_connected()) {
+            for (size_t n = 0; n < queue_count; n++) {
+                const size_t index = (first + n) % queue_count;
+                const size_t channel = index / 2;
+                rx_queue_t *queue = index % 2 ? &s_tx_echo_queues[channel]
+                                              : &s_rx_queues[channel];
+                (void)drain_host_queue(queue, s_channels[channel].channel);
+            }
+            first = (first + 1) % queue_count;
+        }
+        vTaskDelay(1);
+    }
+}
+
 void bstp_link_send_tx(const mcp2518fd_frame_t *frame, uint8_t channel)
 {
     channel_ctx_t *ctx = channel_context(channel);
@@ -691,26 +827,11 @@ void bstp_link_send_tx(const mcp2518fd_frame_t *frame, uint8_t channel)
     if ((channel_options(ctx) & CFG_OPT_ECHO_TX) == 0) {
         return;
     }
-    portENTER_CRITICAL(&s_state_mux);
-    ctx->stats.tx_echo_count++;
-    portEXIT_CRITICAL(&s_state_mux);
-    uint8_t payload[16 + 64];
-    const uint16_t padded = (uint16_t)((frame->dlc + 3u) & ~3u);
-    bstp_frame_hdr_t *header = (bstp_frame_hdr_t *)payload;
-    header->ts_us = clock_sync_local_to_master(ctx->physical_index,
-                                               frame->timestamp_us,
-                                               frame->timestamp_generation);
-    header->raw_id = frame->id & 0x1FFFFFFF;
-    if (frame->extended) header->raw_id |= ID_IDE;
-    if (frame->rtr) header->raw_id |= ID_RTR;
-    header->chn = channel;
-    header->len = frame->dlc;
-    header->flags = F_TX | (frame->fd ? F_FD : 0) |
-                    (frame->brs ? F_BRS : 0) | (frame->esi ? F_ESI : 0);
-    header->reserved = 0;
-    memcpy(payload + 16, frame->data, frame->dlc);
-    memset(payload + 16 + frame->dlc, 0, padded - frame->dlc);
-    send_packet(MSG_RX_FRAME, 0, payload, 16 + padded);
+    mcp2518fd_frame_t copy = *frame;
+    /* Both synchronous and cyclic TX timestamps are already in master time. */
+    copy.timestamp_us = clock_sync_local_to_master(0, frame->timestamp_us,
+                                                   frame->timestamp_generation);
+    enqueue_host_frame(ctx, &copy, true);
 }
 
 static void handle_tx_frames(const uint8_t *payload, uint16_t length,
@@ -1199,8 +1320,19 @@ static void handle_filter_set(const uint8_t *payload, uint16_t length)
     }
     mcp2518fd_t *dev = channel_device(ctx);
     if (action == 2) {
-        if (mcp2518fd_set_filters(dev, NULL, 0) == ESP_OK) {
+        const esp_err_t clear_err = mcp2518fd_set_filters(dev, NULL, 0);
+        if (clear_err == ESP_OK) {
             ctx->hw_filter_count = 0;
+            uint32_t fltcon = 0, object = 0, mask = 0;
+            (void)mcp2518fd_read_reg(dev, 0x1D0, &fltcon);
+            (void)mcp2518fd_read_reg(dev, 0x1F0, &object);
+            (void)mcp2518fd_read_reg(dev, 0x1F4, &mask);
+            ESP_LOGI(TAG, "CAN ep%u filters cleared: con=%08lx obj=%08lx mask=%08lx",
+                     ctx->channel, (unsigned long)fltcon,
+                     (unsigned long)object, (unsigned long)mask);
+        } else {
+            ESP_LOGE(TAG, "CAN ep%u filters clear failed: %s",
+                     ctx->channel, esp_err_to_name(clear_err));
         }
         xSemaphoreGive(ctx->can_lock);
         return;
@@ -1457,18 +1589,90 @@ static void bus_health_task(void *arg)
     }
 }
 
+static void cyc_wake_timer(void *arg)
+{
+    TaskHandle_t task = (TaskHandle_t)arg;
+    xTaskNotifyGive(task);
+}
+
+static bool cyc_wait_until(esp_timer_handle_t timer, int64_t deadline_us)
+{
+    bool waited = false;
+    while (true) {
+        const int64_t delay_us = deadline_us - esp_timer_get_time();
+        if (delay_us <= 0) {
+            return waited;
+        }
+        ulTaskNotifyTake(pdTRUE, 0);
+        esp_timer_stop(timer);
+        if (esp_timer_start_once(timer, (uint64_t)delay_us) != ESP_OK) {
+            vTaskDelay(1);
+            waited = true;
+            continue;
+        }
+        waited = true;
+        if (ulTaskNotifyTake(pdTRUE, portMAX_DELAY) == pdTRUE) {
+            return waited;
+        }
+    }
+}
+
+static size_t poll_channel_rx(channel_ctx_t *ctx)
+{
+    if (xSemaphoreTake(ctx->can_lock, 0) != pdTRUE) {
+        return 0;
+    }
+    mcp2518fd_frame_t rx_frames[RX_POLL_BATCH];
+    const size_t rx_count = mcp2518fd_receive_batch(
+        channel_device(ctx), rx_frames, RX_POLL_BATCH);
+    for (size_t i = 0; i < rx_count; i++) {
+        rx_frames[i].timestamp_us = clock_sync_local_to_master(
+            ctx->physical_index, rx_frames[i].timestamp_us,
+            rx_frames[i].timestamp_generation);
+    }
+    if (rx_count > 0) {
+        rgb_status_note_rx();
+        bstp_link_send_rx_batch(rx_frames, rx_count, ctx->channel);
+    }
+    xSemaphoreGive(ctx->can_lock);
+    return rx_count;
+}
+
+static void can_rx_task(void *arg)
+{
+    channel_ctx_t *ctx = (channel_ctx_t *)arg;
+    while (true) {
+        for (size_t batch = 0; batch < 4; batch++) {
+            if (poll_channel_rx(ctx) < RX_POLL_BATCH) {
+                break;
+            }
+        }
+        vTaskDelay(1);
+    }
+}
+
 static void cyc_task(void *arg)
 {
     channel_ctx_t *ctx = (channel_ctx_t *)arg;
-    /* One scheduler per physical CAN: an unacknowledged CAN2 send must not
-     * stall CAN1. Lock order is can_lock -> cyc_lock -> short stats spinlock.
-     * No SPI or transport IO is performed while holding cyc_lock. */
+    const esp_timer_create_args_t timer_args = {
+        .callback = cyc_wake_timer,
+        .arg = xTaskGetCurrentTaskHandle(),
+        .name = "cyc-wake",
+    };
+    esp_timer_handle_t wake_timer = NULL;
+    if (esp_timer_create(&timer_args, &wake_timer) != ESP_OK) {
+        ESP_LOGE(TAG, "Could not create cyclic wake timer");
+        return;
+    }
+    /* Lock order: can_lock -> cyc_lock -> short stats spinlock. */
+    int64_t run_started_us = 0;
     while (true) {
         if (!bstp_link_host_connected()) {
             xSemaphoreTake(ctx->cyc_lock, portMAX_DELAY);
             memset(ctx->cyc, 0, sizeof(ctx->cyc));
             xSemaphoreGive(ctx->cyc_lock);
-            vTaskDelay(pdMS_TO_TICKS(20));
+            run_started_us = 0;
+            vTaskDelay(1);
             continue;
         }
         const int64_t now = timebase_now_mcp();
@@ -1477,12 +1681,15 @@ static void cyc_task(void *arg)
             /* Do not compare ESP time with MCP deadlines or catch up stale
              * slots in a burst when synchronization/bus service returns. */
             disarm_cyclic_deadlines(ctx);
-            vTaskDelay(pdMS_TO_TICKS(5));
+            run_started_us = 0;
+            vTaskDelay(1);
             continue;
+        }
+        if (run_started_us == 0) {
+            run_started_us = esp_timer_get_time();
         }
 
         int64_t earliest = INT64_MAX;
-        bool precise_due = false;
         xSemaphoreTake(ctx->cyc_lock, portMAX_DELAY);
         for (int i = 0; i < MAX_CYC_SLOTS; i++) {
             cyc_slot_t *slot = &ctx->cyc[i];
@@ -1494,37 +1701,44 @@ static void cyc_task(void *arg)
             }
             if (slot->next_due_mcp_us < earliest) {
                 earliest = slot->next_due_mcp_us;
-                precise_due = slot->precise;
             }
         }
         xSemaphoreGive(ctx->cyc_lock);
         if (earliest == INT64_MAX) {
-            vTaskDelay(pdMS_TO_TICKS(5));
-            continue;
-        }
-
-        const int64_t earliest_esp = timebase_mcp_to_esp(earliest);
-        if (earliest_esp == 0) {
+            run_started_us = 0;
             vTaskDelay(1);
             continue;
         }
-        const int64_t spin_us = precise_due ? 3000 : 1500;
-        const int64_t now_esp = esp_timer_get_time();
-        if (now_esp + spin_us < earliest_esp) {
-            int64_t sleep_us = earliest_esp - now_esp - spin_us;
-            if (sleep_us > 2000) sleep_us = 2000;
-            const TickType_t ticks = pdMS_TO_TICKS((uint32_t)(sleep_us / 1000));
-            if (ticks > 0) {
-                vTaskDelay(ticks);
-                continue;
+        const int64_t earliest_esp = timebase_mcp_to_esp(earliest);
+        if (earliest_esp == 0) {
+            run_started_us = 0;
+            vTaskDelay(1);
+            continue;
+        }
+        const int64_t recheck_esp = esp_timer_get_time() + 1000;
+        if (cyc_wait_until(wake_timer, earliest_esp < recheck_esp
+                                         ? earliest_esp : recheck_esp)) {
+            run_started_us = esp_timer_get_time();
+        }
+        uint8_t due_slots[MAX_CYC_SLOTS];
+        uint8_t due_count = 0;
+        const int64_t due_now_mcp = timebase_now_mcp();
+        xSemaphoreTake(ctx->cyc_lock, portMAX_DELAY);
+        for (int i = 0; i < MAX_CYC_SLOTS; i++) {
+            cyc_slot_t *slot = &ctx->cyc[i];
+            if (slot->used && !slot->paused && slot->period_us != 0 &&
+                slot->next_due_mcp_us != 0 &&
+                due_now_mcp >= slot->next_due_mcp_us) {
+                due_slots[due_count++] = (uint8_t)i;
             }
         }
-        while (esp_timer_get_time() < earliest_esp &&
-               clock_sync_channel_valid(ctx->physical_index)) {
-            /* Short bounded busy wait for sub-tick deadlines. */
-        }
+        xSemaphoreGive(ctx->cyc_lock);
 
-        for (int i = 0; i < MAX_CYC_SLOTS; i++) {
+        for (uint8_t due_index = 0; due_index < due_count; due_index++) {
+            if (esp_timer_get_time() - run_started_us >= CYC_RUN_BUDGET_US) {
+                break;
+            }
+            const int i = due_slots[due_index];
             if (xSemaphoreTake(ctx->can_lock, CAN_SEND_WAIT) != pdTRUE) {
                 break;
             }
@@ -1552,6 +1766,9 @@ static void cyc_task(void *arg)
                 slot->next_due_mcp_us += slot->period_us;
                 if (slot->next_due_mcp_us <= now_mcp) {
                     slot->miss++;
+                    portENTER_CRITICAL(&s_state_mux);
+                    ctx->stats.cyc_miss++;
+                    portEXIT_CRITICAL(&s_state_mux);
                     slot->next_due_mcp_us = now_mcp + slot->period_us;
                 }
             }
@@ -1562,7 +1779,7 @@ static void cyc_task(void *arg)
                 xSemaphoreGive(ctx->can_lock);
                 break;
             }
-            const esp_err_t err = can_send(ctx, &frame);
+            const esp_err_t err = can_send_cyclic(ctx, &frame, due);
             bstp_link_note_tx(ctx->channel, err == ESP_OK, &frame);
             if (err == ESP_OK) {
                 note_jitter(ctx, start_us - due_esp);
@@ -1572,20 +1789,23 @@ static void cyc_task(void *arg)
                 bstp_link_send_tx(&frame, ctx->channel);
             }
         }
-        /* Yield even with overdue/sub-tick slots; do not starve RX/sampling. */
-        taskYIELD();
+        /* taskYIELD cannot schedule lower-priority RX during sustained overload. */
+        if (esp_timer_get_time() - run_started_us >= CYC_RUN_BUDGET_US) {
+            vTaskDelay(1);
+            run_started_us = 0;
+        }
     }
 }
 
 static void send_stat(uint16_t seq, uint8_t channel)
 {
-    uint8_t payload[77] = {0};
+    uint8_t payload[97] = {0};
     payload[75] = channel;
     channel_ctx_t *ctx = channel_context(channel);
     channel_stats_t stats = {0};
     uint32_t trec = 0, rx_drop = 0;
     uint32_t rx_std = 0, rx_ext = 0, rx_remote = 0, rx_fd = 0, rx_classic = 0;
-    uint32_t cyc_active = 0, cyc_miss = 0;
+    uint32_t cyc_active = 0;
     bool ready = false, offline = false, pending = false;
     const int64_t now_us = esp_timer_get_time();
     if (ctx != NULL) {
@@ -1601,15 +1821,6 @@ static void send_stat(uint16_t seq, uint8_t channel)
                                        &rx_fd, &rx_classic);
                 pending = mcp2518fd_rx_pending(dev);
             }
-            xSemaphoreTake(ctx->cyc_lock, portMAX_DELAY);
-            for (int i = 0; i < MAX_CYC_SLOTS; i++) {
-                if (ctx->cyc[i].used && !ctx->cyc[i].paused &&
-                    ctx->cyc[i].period_us != 0) {
-                    cyc_active++;
-                    cyc_miss += ctx->cyc[i].miss;
-                }
-            }
-            xSemaphoreGive(ctx->cyc_lock);
             portENTER_CRITICAL(&s_state_mux);
             stats = ctx->stats;
             ctx->stats.bus_busy_us = 0;
@@ -1625,6 +1836,25 @@ static void send_stat(uint16_t seq, uint8_t channel)
         }
     }
 
+    uint32_t rx_depth = 0, echo_depth = 0;
+    if (ctx != NULL) {
+        xSemaphoreTake(ctx->cyc_lock, portMAX_DELAY);
+        for (int i = 0; i < MAX_CYC_SLOTS; i++) {
+            if (ctx->cyc[i].used && !ctx->cyc[i].paused &&
+                ctx->cyc[i].period_us != 0) {
+                cyc_active++;
+            }
+        }
+        xSemaphoreGive(ctx->cyc_lock);
+        portENTER_CRITICAL(&s_rx_queue_mux);
+        const rx_queue_t *rx = &s_rx_queues[ctx->physical_index];
+        const rx_queue_t *echo = &s_tx_echo_queues[ctx->physical_index];
+        rx_depth = rx->head - rx->tail;
+        echo_depth = echo->head - echo->tail;
+        portEXIT_CRITICAL(&s_rx_queue_mux);
+    }
+    const uint32_t rx_overflow = rx_drop;
+    rx_drop += stats.rx_queue_drop;
     const uint8_t tec = (uint8_t)((trec >> 8) & 0xFF);
     const uint8_t rec = (uint8_t)(trec & 0xFF);
     const bool controller_fault =
@@ -1663,7 +1893,7 @@ static void send_stat(uint16_t seq, uint8_t channel)
     put_u32(payload + 16, rx_drop);
     put_u32(payload + 20, stats.tx_fail);
     put_u32(payload + 24, cyc_active);
-    put_u32(payload + 28, cyc_miss);
+    put_u32(payload + 28, stats.cyc_miss);
     put_u32(payload + 32, jitter_p99(&stats));
     payload[36] = (uint8_t)(load & 0xFF);
     payload[37] = (uint8_t)(load >> 8);
@@ -1681,6 +1911,11 @@ static void send_stat(uint16_t seq, uint8_t channel)
     payload[71] = pending ? 1 : 0;
     payload[73] = (uint8_t)wifi_portal_get_tx_power();
     payload[76] = master_now > 0 ? 1 : 0;
+    put_u32(payload + 77, stats.tx_echo_drop);
+    put_u32(payload + 81, stats.rx_queue_drop);
+    put_u32(payload + 85, rx_depth);
+    put_u32(payload + 89, echo_depth);
+    put_u32(payload + 93, rx_overflow);
     send_packet(MSG_STAT, seq, payload, sizeof(payload));
 }
 
@@ -1718,6 +1953,16 @@ static void reset_runtime_state(channel_ctx_t *ctx)
         ctx->e2e[i].counter = 0;
     }
     memset(ctx->cyc, 0, sizeof(ctx->cyc));
+    rx_queue_t *rx_queue = &s_rx_queues[ctx->physical_index];
+    rx_queue_t *tx_echo_queue = &s_tx_echo_queues[ctx->physical_index];
+    portENTER_CRITICAL(&s_rx_queue_mux);
+    rx_queue->head = 0;
+    rx_queue->tail = 0;
+    rx_queue->generation++;
+    tx_echo_queue->head = 0;
+    tx_echo_queue->tail = 0;
+    tx_echo_queue->generation++;
+    portEXIT_CRITICAL(&s_rx_queue_mux);
     portENTER_CRITICAL(&s_state_mux);
     memset(&ctx->stats, 0, sizeof(ctx->stats));
     portEXIT_CRITICAL(&s_state_mux);
@@ -2035,8 +2280,7 @@ static void bstp_task(void *arg)
     (void)arg;
     uint8_t chunk[256];
     while (true) {
-        const int got = uart_read_bytes(BSTP_UART, chunk, sizeof(chunk),
-                                        pdMS_TO_TICKS(20));
+        const int got = uart_read_bytes(BSTP_UART, chunk, sizeof(chunk), 0);
         if (got > 0) {
             if (s_rx_len + (size_t)got > sizeof(s_rx_buf)) {
                 s_rx_len = 0;
@@ -2048,7 +2292,7 @@ static void bstp_task(void *arg)
         uint8_t usb_chunk[256];
         const size_t usb_got = s_usb_stream != NULL
             ? xStreamBufferReceive(s_usb_stream, usb_chunk,
-                                   sizeof(usb_chunk), 0)
+                                   sizeof(usb_chunk), got > 0 ? 0 : 1)
             : 0;
         if (usb_got > 0) {
             if (s_rx_len + usb_got > sizeof(s_rx_buf)) {
@@ -2131,13 +2375,34 @@ esp_err_t bstp_link_start(void)
             return ESP_ERR_NO_MEM;
         }
     }
-    if (xTaskCreate(bstp_task, "bstp", 6144, NULL, 6, NULL) != pdPASS) {
+    for (size_t i = 0; i < CAN_CHANNEL_COUNT; i++) {
+        rx_queue_t *queues[] = {&s_rx_queues[i], &s_tx_echo_queues[i]};
+        const size_t queue_bytes[] = {RX_QUEUE_BYTES, TX_ECHO_QUEUE_BYTES};
+        for (size_t q = 0; q < 2; q++) {
+            rx_queue_t *queue = queues[q];
+            queue->capacity = queue_bytes[q] / sizeof(rx_queue_entry_t);
+            queue->entries = heap_caps_malloc(queue_bytes[q],
+                                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (queue->entries == NULL) {
+                ESP_LOGE(TAG, "PSRAM %s queue allocation failed: %u bytes",
+                         q == 0 ? "RX" : "TX echo", (unsigned)queue_bytes[q]);
+                return ESP_ERR_NO_MEM;
+            }
+            ESP_LOGI(TAG, "CAN ep%u host %s queue: %u frames in PSRAM",
+                     s_channels[i].channel, q == 0 ? "RX" : "TX echo",
+                     (unsigned)queue->capacity);
+        }
+    }
+    if (xTaskCreate(bstp_task, "bstp", 6144, NULL, 9, NULL) != pdPASS ||
+        xTaskCreate(rx_drain_task, "rx-drain", 6144, NULL, 6, NULL) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
     for (size_t i = 0; i < CAN_CHANNEL_COUNT; i++) {
         channel_ctx_t *ctx = &s_channels[i];
-        if (xTaskCreate(cyc_task, i == 0 ? "cyc-can1" : "cyc-can2",
-                        4096, ctx, 5, NULL) != pdPASS ||
+        if (xTaskCreatePinnedToCore(cyc_task, i == 0 ? "cyc-can1" : "cyc-can2",
+                                    4096, ctx, 8, NULL, i == 0 ? 0 : 1) != pdPASS ||
+            xTaskCreatePinnedToCore(can_rx_task, i == 0 ? "rx-can1" : "rx-can2",
+                                    4096, ctx, 7, NULL, i == 0 ? 0 : 1) != pdPASS ||
             xTaskCreate(bus_health_task, i == 0 ? "health-can1" : "health-can2",
                         3072, ctx, 2, NULL) != pdPASS) {
             return ESP_ERR_NO_MEM;

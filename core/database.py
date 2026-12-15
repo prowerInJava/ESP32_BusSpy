@@ -107,15 +107,20 @@ class CanDatabase:
     只用 frame_id 做键会在混用的总线上互相覆盖。
     """
 
-    def __init__(self, path: str, chn: int = 0):
+    def __init__(self, path: str, chn: int = 0,
+                 dbc_dir: Optional[str] = None,
+                 extra_buses: Iterable[str] = ()):
         self.path = path
         self.name = os.path.basename(path)
         self.chn = chn
+        self.dbc_dir = dbc_dir
+        self.extra_buses = list(extra_buses or ())
         self._db = None
         # ARXML keys include the cluster name; DBC keys use None for it.
         self._messages: Dict[Tuple[Optional[str], int, bool], MessageInfo] = {}
         self._by_name: Dict[str, MessageInfo] = {}
         self.network: Optional[ArxmlNetwork] = None
+        self._dbc_buses: Dict[str, object] = {}
         self.active_channel: Optional[str] = None
         self.simulated_nodes: set[str] = set()
         self.monitored_nodes: set[str] = set()
@@ -171,6 +176,10 @@ class CanDatabase:
                 progress=progress, backend=backend)
             if self.network and not self.network.e2e:
                 self.network.e2e = parse_arxml_e2e(self.path, progress)
+            if self.network and self.dbc_dir:
+                from BusSpyTool.core.dbc_align import align_network
+                self._dbc_buses = align_network(
+                    self.network, self.dbc_dir, self.extra_buses, progress)
             self.active_channel = (self.network.channels[0]
                                    if self.network.channels else None)
             self.simulated_nodes = ({self.network.ecu}
@@ -353,8 +362,12 @@ class CanDatabase:
         self._messages.clear()
         self._by_name.clear()
         by_name = {msg.name: msg for msg in getattr(self._db, "messages", [])}
+        dbc_by_channel = {channel: bus.by_name
+                          for channel, bus in (self._dbc_buses or {}).items()}
         for frame in self.network.frames:
             message = by_name.get(frame.name)
+            if message is None:
+                message = dbc_by_channel.get(frame.channel, {}).get(frame.name)
             length = frame.length or (message.length if message else 0)
             is_fd = frame.is_fd or bool(getattr(message, "is_fd", False))
             info = MessageInfo(
@@ -364,7 +377,9 @@ class CanDatabase:
                 chn=self.chn,
                 is_extended=frame.is_extended,
                 is_fd=is_fd,
-                cycle_ms=getattr(message, "cycle_time", None),
+                cycle_ms=(frame.cycle_ms
+                          if frame.cycle_ms is not None
+                          else getattr(message, "cycle_time", None)),
                 senders=[frame.sender],
                 comment=getattr(message, "comment", "") or "",
                 signals=([self._signal_info(s)

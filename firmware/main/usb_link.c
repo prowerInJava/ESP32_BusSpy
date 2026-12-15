@@ -11,6 +11,7 @@
 #include "tinyusb.h"
 #include "tinyusb_cdc_acm.h"
 #include "tinyusb_default_config.h"
+#include "tusb.h"
 
 static const char *TAG = "usb_link";
 static volatile bool s_dtr;
@@ -52,7 +53,9 @@ static void cdc_line_state_cb(int itf, cdcacm_event_t *event)
 
 esp_err_t usb_link_start(void)
 {
-    const tinyusb_config_t tusb_config = TINYUSB_DEFAULT_CONFIG();
+    tinyusb_config_t tusb_config = TINYUSB_DEFAULT_CONFIG();
+    tusb_config.task = TINYUSB_TASK_CUSTOM(
+        TINYUSB_DEFAULT_TASK_SIZE, 10, TINYUSB_DEFAULT_TASK_AFFINITY);
     ESP_RETURN_ON_ERROR(tinyusb_driver_install(&tusb_config), TAG,
                         "TinyUSB install failed");
 
@@ -93,8 +96,18 @@ esp_err_t usb_link_write(const uint8_t *data, size_t length)
     if (!s_dtr || data == NULL || length == 0) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (tinyusb_cdcacm_write_queue(TINYUSB_CDC_ACM_0, data, length) != length) {
+    if (length > CONFIG_TINYUSB_CDC_TX_BUFSIZE) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    /* CDC0 has one serialized writer; never enqueue a partial BSTP packet. */
+    if (tud_cdc_n_write_available(TINYUSB_CDC_ACM_0) < length) {
+        (void)tinyusb_cdcacm_write_flush(TINYUSB_CDC_ACM_0, 0);
         return ESP_ERR_NO_MEM;
     }
-    return tinyusb_cdcacm_write_flush(TINYUSB_CDC_ACM_0, 0);
+    if (tinyusb_cdcacm_write_queue(TINYUSB_CDC_ACM_0, data, length) != length) {
+        return ESP_FAIL;
+    }
+    /* Acceptance into the FIFO succeeds even while USB is still transmitting. */
+    (void)tinyusb_cdcacm_write_flush(TINYUSB_CDC_ACM_0, 0);
+    return ESP_OK;
 }

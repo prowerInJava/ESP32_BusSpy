@@ -33,7 +33,11 @@ class StatPage(tb.Frame):
         ("err_state", "错误状态"),
         ("tec_rec", "TEC / REC"),
         ("rx_tx", "设备收 / 发"),
-        ("drop_fail", "丢弃 / 发送失败"),
+        ("drop_fail", "RX丢弃下界 / TX失败"),
+        ("rx_overflow", "硬件RX溢出次数"),
+        ("rx_queue_drop", "主机队列RX丢帧"),
+        ("echo", "TX回显入队 / 丢弃"),
+        ("backlog", "RX / 回显积压帧"),
         ("cyc", "周期槽 / miss"),
         ("jitter", "周期抖动 p99"),
         ("link", "链路"),
@@ -198,6 +202,15 @@ class StatPage(tb.Frame):
         set_text("tec_rec", f"{stat.tec} / {stat.rec}")
         set_text("rx_tx", f"{stat.rx_frames:,} / {stat.tx_frames:,}")
         set_text("drop_fail", f"{stat.rx_drop:,} / {stat.tx_fail:,}")
+        if stat.tx_echo_drop is None:
+            for key in ("rx_overflow", "rx_queue_drop", "backlog"):
+                set_text(key, "固件未上报")
+            set_text("echo", f"{stat.tx_echo:,} / 未上报")
+        else:
+            set_text("rx_overflow", f"{stat.rx_overflow:,}")
+            set_text("rx_queue_drop", f"{stat.rx_queue_drop:,}")
+            set_text("echo", f"{stat.tx_echo:,} / {stat.tx_echo_drop:,}")
+            set_text("backlog", f"{stat.rx_queue_depth:,} / {stat.tx_echo_queue_depth:,}")
 
         miss_style = "success" if stat.cyc_miss == 0 else "danger"
         self._device_values["cyc"].configure(

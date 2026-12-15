@@ -18,4 +18,12 @@ config BUSSPY_DEEP_SLEEP
 		prolonged NO ACK on every configured channel. Disable this for
 		benches that must remain awake without a host keepalive.
 
+config BUSSPY_HOST_CACHE_KB
+	int "Host frame cache per CAN endpoint (KB)"
+	range 64 3072
+	default 1024
+	help
+		PSRAM used by each CAN endpoint for frames waiting to be read by
+		the host. A dual-controller build allocates this value twice.
+
 endmenu
