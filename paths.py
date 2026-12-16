@@ -93,6 +93,11 @@ def trace_dir():
     return os.path.join(writable_dir(), "trace")
 
 
+def db_cache_dir():
+    """数据库解析结果缓存。同一个大 ARXML 第二次加载不用再解析一遍。"""
+    return os.path.join(writable_dir(), "dbcache")
+
+
 def version_info_file():
     return os.path.join(resource_root(), "version_info.txt")
 

@@ -115,9 +115,11 @@ class TosunPeer:
                  arb_kbps: float = 500.0, data_kbps: float = 2000.0,
                  fd: bool = True, iso: bool = True,
                  mode: str = "normal", a120: bool = True,
-                 sdk_root: Optional[str] = None):
+                 sdk_root: Optional[str] = None,
+                 channels: Optional[List[int]] = None):
         self.serial = serial
         self.channel = channel
+        self.channels = list(channels) if channels else [channel]
         self.arb_kbps = arb_kbps
         self.data_kbps = data_kbps
         self.fd = fd
@@ -158,17 +160,22 @@ class TosunPeer:
             }[self.mode]
             term = (ts_enum.A120.ENABLEA120 if self.a120
                     else ts_enum.A120.DEABLEA120)
-            rc = ts_common.tsapp_configure_baudrate_canfd(
-                handle, self.channel, float(self.arb_kbps),
-                float(self.data_kbps), ctrl_type, ctrl_mode, term)
+            for channel in self.channels:
+                rc = ts_common.tsapp_configure_baudrate_canfd(
+                    handle, channel, float(self.arb_kbps),
+                    float(self.data_kbps), ctrl_type, ctrl_mode, term)
+                if rc != 0:
+                    raise RuntimeError("configure channel %d failed rc=%s" %
+                                       (channel, rc))
         else:
             term = (ts_enum.A120.ENABLEA120 if self.a120
                     else ts_enum.A120.DEABLEA120)
-            rc = ts_common.tsapp_configure_baudrate_can(
-                handle, self.channel, float(self.arb_kbps), term)
-        if rc != 0:
-            raise RuntimeError("configure channel %d failed rc=%s" %
-                               (self.channel, rc))
+            for channel in self.channels:
+                rc = ts_common.tsapp_configure_baudrate_can(
+                    handle, channel, float(self.arb_kbps), term)
+                if rc != 0:
+                    raise RuntimeError("configure channel %d failed rc=%s" %
+                                       (channel, rc))
 
     def close(self) -> None:
         if self.handle is not None:
@@ -300,6 +307,9 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sdk", default=None, help="TOSUN SDK root")
     parser.add_argument("--serial", default=None, help="device serial")
     parser.add_argument("--channel", type=int, default=0)
+    parser.add_argument("--channels", default=None,
+                        help="逗号分隔的多通道，如 0,1；一台设备只能被一个进程连接，"
+                             "多通道必须放在同一进程里")
     parser.add_argument("--arb-kbps", type=float, default=500.0)
     parser.add_argument("--data-kbps", type=float, default=2000.0)
     parser.add_argument("--no-iso", action="store_true")
@@ -340,10 +350,12 @@ def main(argv=None) -> int:
         args.serial = serials[0]
     print("device:", args.serial, "channel", args.channel, file=sys.stderr)
 
-    peer = TosunPeer(serial=args.serial, channel=args.channel,
+    channels = ([int(part) for part in args.channels.split(",") if part.strip()]
+                if args.channels else [args.channel])
+    peer = TosunPeer(serial=args.serial, channel=channels[0],
                      arb_kbps=args.arb_kbps, data_kbps=args.data_kbps,
                      fd=True, iso=not args.no_iso, a120=not args.no_120,
-                     sdk_root=sdk_root)
+                     sdk_root=sdk_root, channels=channels)
     try:
         peer.open()
     except Exception as error:
@@ -355,7 +367,9 @@ def main(argv=None) -> int:
             deadline = time.time() + args.seconds if args.seconds > 0 else None
             received = 0
             while deadline is None or time.time() < deadline:
-                frames = peer.poll()
+                frames = []
+                for channel in channels:
+                    frames += peer.poll(channel)
                 received += len(frames)
                 if args.print_frames:
                     for frame in frames:
@@ -364,20 +378,24 @@ def main(argv=None) -> int:
                     time.sleep(0.002)
             print("received", received)
         else:
-            data = bytes((index & 0xFF) for index in range(args.dlc))
-            frame = peer.build_frame(
-                args.channel, args.id, data, fd=args.fd, brs=args.brs,
-                extended=args.extended)
+            # 每个通道一条独立的 ID（id、id+1…），方便上位机按通道区分流量。
+            frames = []
+            for index, channel in enumerate(channels):
+                data = bytes(((index + byte) & 0xFF) for byte in range(args.dlc))
+                frames.append(peer.build_frame(
+                    channel, args.id + index, data, fd=args.fd, brs=args.brs,
+                    extended=args.extended))
             sent = 0
             deadline = time.time() + args.seconds if args.seconds > 0 else None
             for _ in range(args.count):
                 if deadline is not None and time.time() > deadline:
                     break
-                rc = peer.send(frame)
-                if rc != 0:
-                    print("tx failed rc=%s" % rc, file=sys.stderr)
-                    return 1
-                sent += 1
+                for frame in frames:
+                    rc = peer.send(frame)
+                    if rc != 0:
+                        print("tx failed rc=%s" % rc, file=sys.stderr)
+                        return 1
+                    sent += 1
                 time.sleep(args.interval_ms / 1000.0)
             print("sent", sent)
             if args.print_frames:

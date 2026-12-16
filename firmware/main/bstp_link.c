@@ -275,6 +275,8 @@ static portMUX_TYPE s_state_mux = portMUX_INITIALIZER_UNLOCKED;
 static portMUX_TYPE s_rx_queue_mux = portMUX_INITIALIZER_UNLOCKED;
 #define BUS_PROBE_ID 0x7F0u
 #define BUS_PROBE_PERIOD_MS 2000
+#define BUS_PROBE_QUEUE_WAIT_US 500
+#define BUS_PROBE_DRAIN_WAIT_US 3000
 #define BUS_PROBE_FAIL_LIMIT 3
 #define BUS_PROBE_RECOVER_LIMIT 8
 #define CAN_SEND_WAIT pdMS_TO_TICKS(3)
@@ -291,6 +293,18 @@ static TickType_t s_last_host_tick;    /* protected by s_state_mux */
 #define RX_DRAIN_BATCH 12
 #define RX_POLL_BATCH 4
 #define CYC_RUN_BUDGET_US 1000
+/* Longest the cyclic path waits for a busy TXQ before deferring the frame to
+ * the next pass. Covers a 64-byte FD frame at 500k/2M; the wait returns as
+ * soon as the queue drains, so a longer cap only matters when TX is stuck. */
+#define CYC_TXQ_WAIT_US 500
+/* An over-budget pass must let the lower-priority RX tasks run, but a whole
+ * vTaskDelay tick (1 ms at 1 kHz tick rate) costs more than the pass itself
+ * and caps throughput at one pass per millisecond. */
+#define CYC_YIELD_US 100
+/* The RX task keeps off the SPI bus around a cyclic deadline: a frame read
+ * holds the device mutex for the whole 3-transaction burst, and the cyclic
+ * task would spend that wait twice, once to reserve and once to queue. */
+#define CYC_RX_GUARD_US 250
 typedef struct {
     mcp2518fd_frame_t frame;
     bool tx;
@@ -323,6 +337,22 @@ typedef struct {
     uint32_t tx_frames;
     uint32_t tx_fail;
     uint32_t cyc_miss;
+    uint32_t cyc_drop;      /* cyclic frames lost at the TXQ */
+    uint32_t cyc_defer;     /* cyclic frames postponed to a later pass */
+    uint32_t cyc_pass_count; /* passes that had at least one due slot */
+    uint32_t cyc_sleep_count; /* passes that ended with the budget sleep */
+    uint32_t cyc_work_us;   /* time spent scanning and sending inside passes */
+    uint32_t cyc_wait_us;   /* time spent waiting for a free TXQ slot */
+    uint32_t cyc_send_us;   /* time spent queueing frames on the controller */
+    uint32_t cyc_scan_us;   /* time spent collecting the due slots */
+    uint32_t cyc_lock_us;   /* time spent waiting for the channel CAN mutex */
+    uint32_t cyc_echo_us;   /* time spent echoing cyclic frames to the host */
+    uint32_t cyc_late_max_us; /* worst deadline-to-pass-start lateness */
+    uint32_t cyc_lock_max_us; /* worst single wait for the channel CAN mutex */
+    uint32_t cyc_wait_max_us; /* worst single wait for a free TXQ slot */
+    uint32_t cyc_send_max_us; /* worst single frame queueing time */
+    uint32_t cyc_echo_max_us; /* worst single TX echo enqueue */
+    uint32_t cyc_isr_late_max_us; /* worst timer interrupt lateness */
     uint32_t tx_echo_count;
     uint32_t tx_echo_drop;
     uint32_t rx_queue_drop;
@@ -342,6 +372,10 @@ typedef struct {
     const unsigned physical_index;
     SemaphoreHandle_t can_lock;
     SemaphoreHandle_t cyc_lock;
+    volatile bool cyc_waiting;        /* cyclic task blocked on can_lock */
+    volatile int64_t cyc_due_esp;     /* next cyclic deadline, 0 when idle */
+    TaskHandle_t cyc_task;            /* set by cyc_task, read by the timer */
+    volatile int64_t cyc_armed_esp;   /* deadline handed to the wake timer */
     uint8_t opt_flags;                  /* s_state_mux */
     channel_stats_t stats;              /* s_state_mux */
     e2e_group_t e2e[MAX_E2E_GROUPS];      /* cyc_lock */
@@ -564,14 +598,14 @@ static esp_err_t can_send(channel_ctx_t *ctx, mcp2518fd_frame_t *frame)
 }
 
 static esp_err_t can_send_cyclic(channel_ctx_t *ctx, mcp2518fd_frame_t *frame,
-                                 int64_t due_mcp_us)
+                                 int64_t due_mcp_us, uint32_t txq_address)
 {
     if (!channel_can_transmit(ctx)) {
         return ESP_ERR_INVALID_STATE;
     }
     frame->timestamp_us = due_mcp_us;
     frame->timestamp_generation = clock_sync_master_generation();
-    return mcp2518fd_send_queued(channel_device(ctx), frame, 0);
+    return mcp2518fd_send_queued_at(channel_device(ctx), frame, txq_address);
 }
 
 static esp_err_t can_send_locked(channel_ctx_t *ctx,
@@ -1544,6 +1578,8 @@ static void bus_health_task(void *arg)
 {
     channel_ctx_t *ctx = (channel_ctx_t *)arg;
     while (true) {
+        bool probed = false;
+        esp_err_t err = ESP_OK;
         if (xSemaphoreTake(ctx->can_lock, CAN_SEND_WAIT) == pdTRUE) {
             if (!channel_can_transmit(ctx)) {
                 portENTER_CRITICAL(&s_state_mux);
@@ -1555,24 +1591,43 @@ static void bus_health_task(void *arg)
                 mcp2518fd_frame_t probe = {
                     .id = BUS_PROBE_ID, .dlc = 0, .extended = false, .fd = false,
                 };
-                const esp_err_t err = can_send(ctx, &probe);
-                portENTER_CRITICAL(&s_state_mux);
-                ctx->stats.bus_probe_seen = true;
+                uint32_t address = 0;
+                err = mcp2518fd_txq_reserve(channel_device(ctx),
+                                            BUS_PROBE_QUEUE_WAIT_US, &address);
                 if (err == ESP_OK) {
-                    ctx->stats.bus_probe_fail = 0;
-                    ctx->stats.bus_fault = false;
-                } else {
-                    ctx->stats.bus_probe_fail++;
-                    if (ctx->stats.bus_probe_fail >= BUS_PROBE_FAIL_LIMIT) {
-                        ctx->stats.bus_fault = true;
-                    }
+                    err = mcp2518fd_send_queued_at(channel_device(ctx),
+                                                   &probe, address);
+                    probed = true;
                 }
-                const bool recover =
-                    ctx->stats.bus_probe_fail >= BUS_PROBE_RECOVER_LIMIT;
-                portEXIT_CRITICAL(&s_state_mux);
-                if (recover) {
-                    ESP_LOGW(TAG, "CAN ep%u probes failing; resetting controller",
-                             ctx->channel);
+            }
+            /* Waiting for the frame to leave the controller used to happen
+             * under can_lock, and a probe that lost arbitration to cyclic
+             * traffic held the cyclic task past its deadline. */
+            xSemaphoreGive(ctx->can_lock);
+        }
+        if (probed && err == ESP_OK) {
+            err = mcp2518fd_txq_drain_result(channel_device(ctx),
+                                             BUS_PROBE_DRAIN_WAIT_US);
+        }
+        if (probed) {
+            portENTER_CRITICAL(&s_state_mux);
+            ctx->stats.bus_probe_seen = true;
+            if (err == ESP_OK) {
+                ctx->stats.bus_probe_fail = 0;
+                ctx->stats.bus_fault = false;
+            } else {
+                ctx->stats.bus_probe_fail++;
+                if (ctx->stats.bus_probe_fail >= BUS_PROBE_FAIL_LIMIT) {
+                    ctx->stats.bus_fault = true;
+                }
+            }
+            const bool recover =
+                ctx->stats.bus_probe_fail >= BUS_PROBE_RECOVER_LIMIT;
+            portEXIT_CRITICAL(&s_state_mux);
+            if (recover) {
+                ESP_LOGW(TAG, "CAN ep%u probes failing; resetting controller",
+                         ctx->channel);
+                if (xSemaphoreTake(ctx->can_lock, CAN_CONTROL_WAIT) == pdTRUE) {
                     invalidate_channel_time(ctx);
                     const esp_err_t reset = mcp2518fd_reset(channel_device(ctx));
                     invalidate_channel_time(ctx);
@@ -1581,18 +1636,34 @@ static void bus_health_task(void *arg)
                         ctx->stats.bus_probe_fail = 0;
                         portEXIT_CRITICAL(&s_state_mux);
                     }
+                    xSemaphoreGive(ctx->can_lock);
                 }
             }
-            xSemaphoreGive(ctx->can_lock);
         }
         vTaskDelay(pdMS_TO_TICKS(BUS_PROBE_PERIOD_MS));
     }
 }
 
-static void cyc_wake_timer(void *arg)
+static void IRAM_ATTR cyc_wake_timer(void *arg)
 {
-    TaskHandle_t task = (TaskHandle_t)arg;
-    xTaskNotifyGive(task);
+    channel_ctx_t *ctx = (channel_ctx_t *)arg;
+    BaseType_t higher_priority_woken = pdFALSE;
+    /* Dispatched from the timer ISR: going through the esp_timer task put a
+     * whole task hop between the deadline and the cyclic task, and that hop
+     * alone cost hundreds of microseconds under USB and CAN load. */
+    const int64_t late_us = esp_timer_get_time() - ctx->cyc_armed_esp;
+    if (late_us > 0) {
+        portENTER_CRITICAL(&s_state_mux);
+        if ((uint64_t)late_us > ctx->stats.cyc_isr_late_max_us) {
+            ctx->stats.cyc_isr_late_max_us =
+                late_us > UINT32_MAX ? UINT32_MAX : (uint32_t)late_us;
+        }
+        portEXIT_CRITICAL(&s_state_mux);
+    }
+    vTaskNotifyGiveFromISR(ctx->cyc_task, &higher_priority_woken);
+    if (higher_priority_woken == pdTRUE) {
+        portYIELD_FROM_ISR();
+    }
 }
 
 static bool cyc_wait_until(esp_timer_handle_t timer, int64_t deadline_us)
@@ -1617,14 +1688,63 @@ static bool cyc_wait_until(esp_timer_handle_t timer, int64_t deadline_us)
     }
 }
 
-static size_t poll_channel_rx(channel_ctx_t *ctx)
+static void cyc_note_max(channel_ctx_t *ctx, uint32_t *field, int64_t value)
 {
-    if (xSemaphoreTake(ctx->can_lock, 0) != pdTRUE) {
+    if (value <= 0) {
+        return;
+    }
+    const uint32_t sample = value > UINT32_MAX ? UINT32_MAX : (uint32_t)value;
+    portENTER_CRITICAL(&s_state_mux);
+    if (sample > *field) {
+        *field = sample;
+    }
+    portEXIT_CRITICAL(&s_state_mux);
+}
+
+static size_t poll_channel_rx(channel_ctx_t *ctx, bool *handed_off)
+{
+    mcp2518fd_frame_t rx_frames[RX_POLL_BATCH];
+    size_t rx_count = 0;
+    *handed_off = false;
+    /* An unconfigured channel would otherwise spin on a controller that cannot
+     * be locked, and the log flood starves the USB task that carries BSTP. */
+    if (!channel_ready(ctx)) {
         return 0;
     }
-    mcp2518fd_frame_t rx_frames[RX_POLL_BATCH];
-    const size_t rx_count = mcp2518fd_receive_batch(
-        channel_device(ctx), rx_frames, RX_POLL_BATCH);
+    const int64_t until_due = ctx->cyc_due_esp - esp_timer_get_time();
+    if (ctx->cyc_due_esp != 0 && until_due > 0 && until_due < CYC_RX_GUARD_US) {
+        /* Wait the deadline out instead of starting a frame read that would
+         * overlap it: the cyclic task preempts this task the moment its timer
+         * fires, so the read resumes with the bus already free. A tick is a
+         * whole millisecond, far too coarse to use here. */
+        esp_rom_delay_us((uint32_t)until_due);
+    }
+    while (rx_count < RX_POLL_BATCH) {
+        if (xSemaphoreTake(ctx->can_lock, 0) != pdTRUE) {
+            break;
+        }
+        /* The cyclic task blocks on this lock, so a multi-frame batch would
+         * hold it past a 1 ms deadline. Once the cyclic task is waiting, give
+         * the bus back after the frame in flight instead of after the batch. */
+        if (rx_count > 0 && ctx->cyc_waiting) {
+            xSemaphoreGive(ctx->can_lock);
+            *handed_off = true;
+            break;
+        }
+        const esp_err_t err = mcp2518fd_receive(channel_device(ctx),
+                                                &rx_frames[rx_count]);
+        xSemaphoreGive(ctx->can_lock);
+        if (err != ESP_OK) {
+            if (err != ESP_ERR_NOT_FOUND && err != ESP_ERR_INVALID_STATE) {
+                ESP_LOGW(TAG, "CAN-FD RX error: %s", esp_err_to_name(err));
+            }
+            break;
+        }
+        rx_count++;
+    }
+    /* The timestamp conversion and the PSRAM queue write stay outside can_lock:
+     * the cyclic task blocks on that lock, so every microsecond held here is
+     * taken from its deadline. */
     for (size_t i = 0; i < rx_count; i++) {
         rx_frames[i].timestamp_us = clock_sync_local_to_master(
             ctx->physical_index, rx_frames[i].timestamp_us,
@@ -1634,7 +1754,6 @@ static size_t poll_channel_rx(channel_ctx_t *ctx)
         rgb_status_note_rx();
         bstp_link_send_rx_batch(rx_frames, rx_count, ctx->channel);
     }
-    xSemaphoreGive(ctx->can_lock);
     return rx_count;
 }
 
@@ -1642,22 +1761,29 @@ static void can_rx_task(void *arg)
 {
     channel_ctx_t *ctx = (channel_ctx_t *)arg;
     while (true) {
+        bool handed_off = false;
         for (size_t batch = 0; batch < 4; batch++) {
-            if (poll_channel_rx(ctx) < RX_POLL_BATCH) {
+            if (poll_channel_rx(ctx, &handed_off) < RX_POLL_BATCH) {
                 break;
             }
         }
-        vTaskDelay(1);
+        /* A handoff means the FIFO may still hold frames, so do not spend a
+         * whole tick asleep: the cyclic task only needs the bus for one send. */
+        if (!handed_off) {
+            vTaskDelay(1);
+        }
     }
 }
 
 static void cyc_task(void *arg)
 {
     channel_ctx_t *ctx = (channel_ctx_t *)arg;
+    ctx->cyc_task = xTaskGetCurrentTaskHandle();
     const esp_timer_create_args_t timer_args = {
         .callback = cyc_wake_timer,
-        .arg = xTaskGetCurrentTaskHandle(),
+        .arg = ctx,
         .name = "cyc-wake",
+        .dispatch_method = ESP_TIMER_ISR,
     };
     esp_timer_handle_t wake_timer = NULL;
     if (esp_timer_create(&timer_args, &wake_timer) != ESP_OK) {
@@ -1665,13 +1791,12 @@ static void cyc_task(void *arg)
         return;
     }
     /* Lock order: can_lock -> cyc_lock -> short stats spinlock. */
-    int64_t run_started_us = 0;
     while (true) {
         if (!bstp_link_host_connected()) {
+            ctx->cyc_due_esp = 0;
             xSemaphoreTake(ctx->cyc_lock, portMAX_DELAY);
             memset(ctx->cyc, 0, sizeof(ctx->cyc));
             xSemaphoreGive(ctx->cyc_lock);
-            run_started_us = 0;
             vTaskDelay(1);
             continue;
         }
@@ -1680,13 +1805,10 @@ static void cyc_task(void *arg)
             !clock_sync_channel_valid(ctx->physical_index)) {
             /* Do not compare ESP time with MCP deadlines or catch up stale
              * slots in a burst when synchronization/bus service returns. */
+            ctx->cyc_due_esp = 0;
             disarm_cyclic_deadlines(ctx);
-            run_started_us = 0;
             vTaskDelay(1);
             continue;
-        }
-        if (run_started_us == 0) {
-            run_started_us = esp_timer_get_time();
         }
 
         int64_t earliest = INT64_MAX;
@@ -1704,24 +1826,28 @@ static void cyc_task(void *arg)
             }
         }
         xSemaphoreGive(ctx->cyc_lock);
-        if (earliest == INT64_MAX) {
-            run_started_us = 0;
-            vTaskDelay(1);
-            continue;
-        }
-        const int64_t earliest_esp = timebase_mcp_to_esp(earliest);
+        const int64_t earliest_esp =
+            earliest == INT64_MAX ? 0 : timebase_mcp_to_esp(earliest);
+        ctx->cyc_due_esp = earliest_esp;
         if (earliest_esp == 0) {
-            run_started_us = 0;
             vTaskDelay(1);
             continue;
         }
         const int64_t recheck_esp = esp_timer_get_time() + 1000;
-        if (cyc_wait_until(wake_timer, earliest_esp < recheck_esp
-                                         ? earliest_esp : recheck_esp)) {
-            run_started_us = esp_timer_get_time();
-        }
+        ctx->cyc_armed_esp = earliest_esp < recheck_esp ? earliest_esp
+                                                        : recheck_esp;
+        const bool waited = cyc_wait_until(
+            wake_timer, earliest_esp < recheck_esp ? earliest_esp : recheck_esp);
         uint8_t due_slots[MAX_CYC_SLOTS];
         uint8_t due_count = 0;
+        /* The budget covers this pass only. A late pass that skipped the wait
+         * above must not inherit the previous pass's timestamp, or it looks
+         * over budget before it has done any work and is put to sleep. */
+        const int64_t run_started_us = esp_timer_get_time();
+        if (waited) {
+            cyc_note_max(ctx, &ctx->stats.cyc_late_max_us,
+                         run_started_us - earliest_esp);
+        }
         const int64_t due_now_mcp = timebase_now_mcp();
         xSemaphoreTake(ctx->cyc_lock, portMAX_DELAY);
         for (int i = 0; i < MAX_CYC_SLOTS; i++) {
@@ -1733,26 +1859,68 @@ static void cyc_task(void *arg)
             }
         }
         xSemaphoreGive(ctx->cyc_lock);
+        portENTER_CRITICAL(&s_state_mux);
+        ctx->stats.cyc_scan_us +=
+            (uint32_t)(esp_timer_get_time() - run_started_us);
+        portEXIT_CRITICAL(&s_state_mux);
 
         for (uint8_t due_index = 0; due_index < due_count; due_index++) {
             if (esp_timer_get_time() - run_started_us >= CYC_RUN_BUDGET_US) {
                 break;
             }
             const int i = due_slots[due_index];
-            if (xSemaphoreTake(ctx->can_lock, CAN_SEND_WAIT) != pdTRUE) {
+            const int64_t lock_start_us = esp_timer_get_time();
+            ctx->cyc_waiting = true;
+            const bool locked =
+                xSemaphoreTake(ctx->can_lock, CAN_SEND_WAIT) == pdTRUE;
+            ctx->cyc_waiting = false;
+            if (!locked) {
                 break;
             }
-            const int64_t now_mcp = timebase_now_mcp();
-            if (!channel_can_transmit(ctx) || now_mcp == 0 ||
+            portENTER_CRITICAL(&s_state_mux);
+            ctx->stats.cyc_lock_us +=
+                (uint32_t)(esp_timer_get_time() - lock_start_us);
+            portEXIT_CRITICAL(&s_state_mux);
+            cyc_note_max(ctx, &ctx->stats.cyc_lock_max_us,
+                         esp_timer_get_time() - lock_start_us);
+            if (!channel_can_transmit(ctx) || timebase_now_mcp() == 0 ||
                 !clock_sync_channel_valid(ctx->physical_index) ||
                 !bstp_link_host_connected()) {
                 xSemaphoreGive(ctx->can_lock);
                 break;
             }
+            /* Claim the TXQ slot before committing anything: a frame that
+             * cannot be queued must keep its deadline and its E2E counter, so
+             * it is retried on a later pass instead of being dropped. */
+            const int64_t budget_left_us =
+                CYC_RUN_BUDGET_US - (esp_timer_get_time() - run_started_us);
+            const int64_t wait_us = budget_left_us < CYC_TXQ_WAIT_US
+                                        ? budget_left_us : CYC_TXQ_WAIT_US;
+            uint32_t txq_address = 0;
+            const int64_t wait_start_us = esp_timer_get_time();
+            const bool slot_free =
+                wait_us > 0 &&
+                mcp2518fd_txq_reserve(channel_device(ctx), wait_us,
+                                      &txq_address) == ESP_OK;
+            portENTER_CRITICAL(&s_state_mux);
+            ctx->stats.cyc_wait_us +=
+                (uint32_t)(esp_timer_get_time() - wait_start_us);
+            portEXIT_CRITICAL(&s_state_mux);
+            cyc_note_max(ctx, &ctx->stats.cyc_wait_max_us,
+                         esp_timer_get_time() - wait_start_us);
+            if (!slot_free) {
+                portENTER_CRITICAL(&s_state_mux);
+                ctx->stats.cyc_defer++;
+                portEXIT_CRITICAL(&s_state_mux);
+                xSemaphoreGive(ctx->can_lock);
+                break;
+            }
+            const int64_t now_mcp = timebase_now_mcp();
             xSemaphoreTake(ctx->cyc_lock, portMAX_DELAY);
             cyc_slot_t *slot = &ctx->cyc[i];
-            if (!slot->used || slot->paused || slot->period_us == 0 ||
-                slot->next_due_mcp_us == 0 || now_mcp < slot->next_due_mcp_us) {
+            if (now_mcp == 0 || !slot->used || slot->paused ||
+                slot->period_us == 0 || slot->next_due_mcp_us == 0 ||
+                now_mcp < slot->next_due_mcp_us) {
                 xSemaphoreGive(ctx->cyc_lock);
                 xSemaphoreGive(ctx->can_lock);
                 continue;
@@ -1763,14 +1931,18 @@ static void cyc_task(void *arg)
             if (slot->no_comp) {
                 slot->next_due_mcp_us = now_mcp + slot->period_us;
             } else {
-                slot->next_due_mcp_us += slot->period_us;
-                if (slot->next_due_mcp_us <= now_mcp) {
-                    slot->miss++;
+                int64_t next = due + slot->period_us;
+                if (next <= now_mcp) {
+                    /* Count every skipped period and stay on the phase grid. */
+                    const uint32_t skipped =
+                        (uint32_t)((now_mcp - next) / slot->period_us) + 1u;
+                    slot->miss += skipped;
                     portENTER_CRITICAL(&s_state_mux);
-                    ctx->stats.cyc_miss++;
+                    ctx->stats.cyc_miss += skipped;
                     portEXIT_CRITICAL(&s_state_mux);
-                    slot->next_due_mcp_us = now_mcp + slot->period_us;
+                    next += (int64_t)skipped * slot->period_us;
                 }
+                slot->next_due_mcp_us = next;
             }
             xSemaphoreGive(ctx->cyc_lock);
             const int64_t due_esp = timebase_mcp_to_esp(due);
@@ -1779,20 +1951,54 @@ static void cyc_task(void *arg)
                 xSemaphoreGive(ctx->can_lock);
                 break;
             }
-            const esp_err_t err = can_send_cyclic(ctx, &frame, due);
+            const int64_t send_start_us = esp_timer_get_time();
+            const esp_err_t err =
+                can_send_cyclic(ctx, &frame, due, txq_address);
+            portENTER_CRITICAL(&s_state_mux);
+            ctx->stats.cyc_send_us +=
+                (uint32_t)(esp_timer_get_time() - send_start_us);
+            portEXIT_CRITICAL(&s_state_mux);
+            cyc_note_max(ctx, &ctx->stats.cyc_send_max_us,
+                         esp_timer_get_time() - send_start_us);
             bstp_link_note_tx(ctx->channel, err == ESP_OK, &frame);
             if (err == ESP_OK) {
                 note_jitter(ctx, start_us - due_esp);
+            } else {
+                portENTER_CRITICAL(&s_state_mux);
+                ctx->stats.cyc_drop++;
+                portEXIT_CRITICAL(&s_state_mux);
             }
             xSemaphoreGive(ctx->can_lock);
             if (err == ESP_OK) {
+                const int64_t echo_start_us = esp_timer_get_time();
                 bstp_link_send_tx(&frame, ctx->channel);
+                portENTER_CRITICAL(&s_state_mux);
+                ctx->stats.cyc_echo_us +=
+                    (uint32_t)(esp_timer_get_time() - echo_start_us);
+                portEXIT_CRITICAL(&s_state_mux);
+                cyc_note_max(ctx, &ctx->stats.cyc_echo_max_us,
+                             esp_timer_get_time() - echo_start_us);
             }
         }
-        /* taskYIELD cannot schedule lower-priority RX during sustained overload. */
-        if (esp_timer_get_time() - run_started_us >= CYC_RUN_BUDGET_US) {
-            vTaskDelay(1);
-            run_started_us = 0;
+        /* taskYIELD cannot schedule lower-priority RX during sustained overload,
+         * and neither can spinning: a pass that arrives late never blocks in the
+         * deadline wait above, so it has to give the RX tasks a slice itself. */
+        const bool over_budget =
+            esp_timer_get_time() - run_started_us >= CYC_RUN_BUDGET_US;
+        const bool yield_now = over_budget || !waited;
+        portENTER_CRITICAL(&s_state_mux);
+        if (due_count > 0) {
+            ctx->stats.cyc_pass_count++;
+            ctx->stats.cyc_work_us +=
+                (uint32_t)(esp_timer_get_time() - run_started_us);
+        }
+        if (yield_now) {
+            ctx->stats.cyc_sleep_count++;
+        }
+        portEXIT_CRITICAL(&s_state_mux);
+        if (yield_now) {
+            ctx->cyc_armed_esp = esp_timer_get_time() + CYC_YIELD_US;
+            (void)cyc_wait_until(wake_timer, ctx->cyc_armed_esp);
         }
     }
 }
@@ -2183,7 +2389,7 @@ static void text_command(const char *line)
         portENTER_CRITICAL(&s_state_mux);
         stats = ctx->stats;
         portEXIT_CRITICAL(&s_state_mux);
-        uint32_t slots = 0, miss = 0, trec = 0;
+        uint32_t slots = 0, miss = 0, trec = 0, txq_flush = 0;
         bool ready = false, offline = false;
         if (xSemaphoreTake(ctx->can_lock, CAN_CONTROL_WAIT) == pdTRUE) {
             ready = channel_ready(ctx);
@@ -2191,6 +2397,7 @@ static void text_command(const char *line)
                 mcp2518fd_t *dev = channel_device(ctx);
                 trec = mcp2518fd_debug_trec(dev);
                 offline = mcp2518fd_is_offline(dev);
+                txq_flush = mcp2518fd_txq_flush_count(dev);
             }
             xSemaphoreGive(ctx->can_lock);
         }
@@ -2214,7 +2421,10 @@ static void text_command(const char *line)
             "channel=%u state=%s host=%s\r\n"
             "uptime=%lld us\r\n"
             "rx=%lu tx=%lu fail=%lu\r\n"
-            "cyc_slots=%lu cyc_miss=%lu p99=%lu us\r\n"
+            "cyc_slots=%lu cyc_miss=%lu cyc_drop=%lu cyc_defer=%lu p99=%lu us\r\n"
+            "cyc_prof pass=%lu sleep=%lu work=%lu us wait=%lu us send=%lu us\r\n"
+            "cyc_prof2 scan=%lu us lock=%lu us echo=%lu us txq_flush=%lu\r\n"
+            "cyc_max late=%lu us lock=%lu us wait=%lu us send=%lu us echo=%lu us isr=%lu us\r\n"
             "TEC=%lu REC=%lu\r\n"
             "clock_valid=%d master_offset=%lld us drift=%ld ppm clko=%lu Hz\r\n",
             esp_app_get_description()->version, channel, state,
@@ -2222,7 +2432,23 @@ static void text_command(const char *line)
             (long long)esp_timer_get_time(),
             (unsigned long)stats.rx_frames, (unsigned long)stats.tx_frames,
             (unsigned long)stats.tx_fail, (unsigned long)slots,
-            (unsigned long)miss, (unsigned long)jitter_p99(&stats),
+            (unsigned long)miss, (unsigned long)stats.cyc_drop,
+            (unsigned long)stats.cyc_defer, (unsigned long)jitter_p99(&stats),
+            (unsigned long)stats.cyc_pass_count,
+            (unsigned long)stats.cyc_sleep_count,
+            (unsigned long)stats.cyc_work_us,
+            (unsigned long)stats.cyc_wait_us,
+            (unsigned long)stats.cyc_send_us,
+            (unsigned long)stats.cyc_scan_us,
+            (unsigned long)stats.cyc_lock_us,
+            (unsigned long)stats.cyc_echo_us,
+            (unsigned long)txq_flush,
+            (unsigned long)stats.cyc_late_max_us,
+            (unsigned long)stats.cyc_lock_max_us,
+            (unsigned long)stats.cyc_wait_max_us,
+            (unsigned long)stats.cyc_send_max_us,
+            (unsigned long)stats.cyc_echo_max_us,
+            (unsigned long)stats.cyc_isr_late_max_us,
             (unsigned long)((trec >> 8) & 0xFF),
             (unsigned long)(trec & 0xFF),
             (int)(ready && clock_sync_channel_valid(ctx->physical_index)),
@@ -2393,7 +2619,10 @@ esp_err_t bstp_link_start(void)
                      (unsigned)queue->capacity);
         }
     }
-    if (xTaskCreate(bstp_task, "bstp", 6144, NULL, 9, NULL) != pdPASS ||
+    /* bstp sits at the RX priority, below the cyclic tasks: at priority 9 it
+     * preempted whichever cyclic task shared its core and pushed that channel's
+     * slots past their deadlines. */
+    if (xTaskCreate(bstp_task, "bstp", 6144, NULL, 7, NULL) != pdPASS ||
         xTaskCreate(rx_drain_task, "rx-drain", 6144, NULL, 6, NULL) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }

@@ -17,11 +17,15 @@
 """
 from __future__ import annotations
 
+import hashlib
 import os
+import pickle
 import re
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Tuple
 
+from BusSpyTool import paths
+from BusSpyTool.config import app_meta
 from BusSpyTool.core.arxml_network import (
     ArxmlFrame, ArxmlNetwork, frame_is_tx_for, parse_arxml_e2e,
     parse_arxml_network,
@@ -49,6 +53,8 @@ except ImportError:      # 允许缺依赖时退化成纯 raw 模式
 
 
 SUPPORTED_SUFFIXES = (".dbc", ".arxml", ".kcd", ".sym")
+
+_TRAILING_INDEX = re.compile(r"_\d+$")
 
 
 @dataclass
@@ -122,6 +128,8 @@ class CanDatabase:
         self.network: Optional[ArxmlNetwork] = None
         self._dbc_buses: Dict[str, object] = {}
         self.active_channel: Optional[str] = None
+        # ARXML 通道名 -> 硬件端点 ID；未映射的通道不解码，仍可手动发送。
+        self.channel_map: Dict[str, int] = {}
         self.simulated_nodes: set[str] = set()
         self.monitored_nodes: set[str] = set()
         self.load_error: Optional[str] = None
@@ -138,9 +146,112 @@ class CanDatabase:
     def ecu(self) -> Optional[str]:
         return self.network.ecu if self.network else None
 
+    # ---------- 通道 → 端点映射 ----------
+
+    @property
+    def mapped_channels(self) -> List[str]:
+        return [channel for channel in self.channels
+                if channel in self.channel_map]
+
+    def endpoint_for_channel(self, channel: Optional[str]) -> Optional[int]:
+        return self.channel_map.get(channel) if self.network else None
+
+    def channel_for_endpoint(self, chn: Optional[int]) -> Optional[str]:
+        if not self.network or chn is None:
+            return None
+        for channel, endpoint in self.channel_map.items():
+            if endpoint == chn:
+                return channel
+        return None
+
+    def serves_endpoint(self, chn: Optional[int]) -> bool:
+        if not self.network:
+            return chn is None or self.chn == chn
+        return self.channel_for_endpoint(chn) is not None
+
+    def set_channel_map(self, mapping: Optional[Dict[str, int]]):
+        """Bind ARXML clusters to hardware endpoints, one endpoint per cluster.
+
+        Unmapped clusters stay unbound: frames on them are never decoded, but
+        their messages can still be picked and sent manually. A duplicated
+        endpoint (only possible from a hand-edited project file) keeps the
+        first binding and drops the rest.
+        """
+        wanted: Dict[str, int] = {}
+        for channel, endpoint in (mapping or {}).items():
+            if channel not in self.channels or endpoint is None:
+                continue
+            endpoint = int(endpoint)
+            if endpoint in wanted.values():
+                logger.warning("端点 %s 已映射到 %s，忽略重复映射 %s",
+                               endpoint,
+                               next(name for name, value in wanted.items()
+                                    if value == endpoint), channel)
+                continue
+            wanted[channel] = endpoint
+        self.channel_map = wanted
+        for (channel, _frame_id, _extended), info in self._messages.items():
+            info.chn = wanted.get(channel, self.chn)
+
     # ---------- 加载 ----------
 
     def load(self, progress=None) -> bool:
+        """解析数据库；同一文件（大小/修改时间未变）第二次起直接读缓存。"""
+        if self._load_cache(progress):
+            return True
+        loaded = self._load_uncached(progress)
+        if loaded:
+            self._save_cache()
+        return loaded
+
+    def _cache_file(self) -> Optional[str]:
+        """缓存路径。文件大小、修改时间、对齐参数任一变化就换 key。"""
+        try:
+            stat = os.stat(self.path)
+        except OSError:
+            return None
+        key = "|".join((
+            os.path.abspath(self.path), str(stat.st_size),
+            str(int(stat.st_mtime)), str(self.chn), self.dbc_dir or "",
+            ",".join(self.extra_buses), app_meta.HOST_VERSION))
+        digest = hashlib.sha1(key.encode("utf-8")).hexdigest()
+        return os.path.join(paths.db_cache_dir(), f"{digest}.pkl")
+
+    def _load_cache(self, progress=None) -> bool:
+        path = self._cache_file()
+        if not path or not os.path.isfile(path):
+            return False
+        try:
+            with open(path, "rb") as handle:
+                cached = pickle.load(handle)
+        except Exception as error:
+            logger.warning("数据库缓存读取失败，重新解析: %s", error)
+            return False
+        if not isinstance(cached, CanDatabase) or cached.path != self.path:
+            return False
+        if progress:
+            progress("读取解析缓存…")
+        self.__dict__.update(cached.__dict__)
+        logger.info("已从缓存加载 %s：%d 条报文", self.name, len(self._messages))
+        return True
+
+    def _save_cache(self):
+        # native 后端持有 ctypes 句柄，pickle 不了；解析失败的结果也不缓存。
+        if self._native is not None or self.load_error:
+            return
+        path = self._cache_file()
+        if not path:
+            return
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            temporary = path + ".tmp"
+            with open(temporary, "wb") as handle:
+                pickle.dump(self, handle, protocol=pickle.HIGHEST_PROTOCOL)
+            os.replace(temporary, path)
+        except Exception as error:
+            logger.debug("写数据库缓存失败（不影响使用）: %s", error)
+
+    def _load_uncached(self, progress=None) -> bool:
         backend = os.environ.get("BUSSPY_DB_BACKEND", "auto").lower()
         is_dbc = self.path.lower().endswith(".dbc")
         if (is_dbc and backend != "cantools" and NativeDatabase is not None
@@ -301,24 +412,36 @@ class CanDatabase:
         if not self.network:
             return
         messages = self.messages
+        normalised: Dict[str, str] = {}
+
         def norm(name: str) -> str:
-            if name.startswith("is") and len(name) > 2 and name[2].isupper():
-                name = name[2:]
-            return re.sub(r"_\d+$", "", name)
+            value = normalised.get(name)
+            if value is not None:
+                return value
+            value = name
+            if value.startswith("is") and len(value) > 2 and value[2].isupper():
+                value = value[2:]
+            value = _TRAILING_INDEX.sub("", value)
+            normalised[name] = value
+            return value
+
+        # 每个报文的信号名只归一化一次：按保护项重扫全部信号在 ARXML 上是
+        # 保护项数 × 信号总数次正则，实测 4000 万次，占了整次加载的八成。
+        names_per_message = [{norm(signal.name) for signal in info.signals}
+                             for info in messages]
 
         for protection in getattr(self.network, "e2e", []) or []:
             candidates = []
             group_names = {norm(name) for name in
                            (protection.signal_names or protection.targets)}
-            for info in messages:
-                names = {norm(signal.name) for signal in info.signals}
-                overlap = len(group_names & names)
+            for index, info in enumerate(messages):
+                overlap = len(group_names & names_per_message[index])
                 if overlap:
-                    candidates.append((overlap, info))
+                    candidates.append((overlap, index, info))
             if not candidates:
                 continue
             candidates.sort(key=lambda item: item[0], reverse=True)
-            info = candidates[0][1]
+            info = candidates[0][2]
             # Keep the DBC/ARXML signal order: the legacy G CRC feeds signal
             # values in message order, not in the arbitrary protection order.
             wanted = {norm(name) for name in protection.signal_names}
@@ -422,15 +545,6 @@ class CanDatabase:
 
     @property
     def messages(self) -> List[MessageInfo]:
-        if self.network and self.active_channel:
-            return [info for (channel, _id, _ext), info in self._messages.items()
-                    if channel == self.active_channel]
-        return list(self._messages.values())
-
-    @property
-    def all_channel_messages(self) -> List[MessageInfo]:
-        if not self.network:
-            return list(self._messages.values())
         return list(self._messages.values())
 
     @property
@@ -447,7 +561,8 @@ class CanDatabase:
     def message_by_id(self, frame_id: int, is_extended: bool = False,
                       chn: Optional[int] = None) -> Optional[MessageInfo]:
         if self.network:
-            channel = self.active_channel
+            channel = (self.channel_for_endpoint(chn) if chn is not None
+                       else self.active_channel)
             if channel is None:
                 return None
             return self._messages.get((channel, frame_id, is_extended))
@@ -463,7 +578,8 @@ class CanDatabase:
 
         DBC 没有 cluster 概念，channel 参数会被忽略；simulated_nodes 仍然可用来
         决定一条报文相对被模拟节点是 TX 还是 RX。monitored_nodes 只用于界面
-        标识，不参与发送方向判断。
+        标识，不参与发送方向判断。通道→端点映射由 set_channel_map 单独维护，
+        这里只改视图通道。
         """
         if self.network:
             if channel in self.network.channels:
@@ -589,6 +705,7 @@ class DatabaseManager:
         db.load(progress=progress)
         if db.network and channel is not None:
             db.set_selection(channel, nodes)
+            db.set_channel_map({channel: chn})
         elif nodes is not None:
             db.set_selection(None, nodes)
         self._dbs.append(db)
@@ -614,12 +731,13 @@ class DatabaseManager:
 
     def lookup(self, frame_id: int, is_extended: bool = False,
                chn: Optional[int] = None) -> Optional[MessageInfo]:
-        """按 (channel, frame_id, extended) 查找；chn=None 时兼容旧调用。
+        """按 (通道, frame_id, extended) 查找；chn=None 时兼容旧调用。
 
         同一 ID 在不同通道可以是完全不同的报文，不能跨通道借用定义。
+        端点没映射任何通道时返回 None：帧照常显示，只是不解码。
         """
         for db in self._dbs:
-            if chn is not None and db.chn != chn:
+            if chn is not None and not db.serves_endpoint(chn):
                 continue
             info = db.message_by_id(frame_id, is_extended, chn)
             if info is not None:
@@ -630,7 +748,7 @@ class DatabaseManager:
                chn: Optional[int] = None):
         """返回 (MessageInfo, {信号名: 值})，认不出返回 (None, None)。"""
         for db in self._dbs:
-            if chn is not None and db.chn != chn:
+            if chn is not None and not db.serves_endpoint(chn):
                 continue
             info = db.message_by_id(frame_id, is_extended, chn)
             if info is None:
@@ -665,17 +783,21 @@ class DatabaseManager:
                        if database_path else None)
         matches = []
         for database in self._dbs:
-            if database.chn != chn:
-                continue
             if (wanted_path is not None
                     and os.path.normcase(os.path.abspath(database.path))
                     != wanted_path):
                 continue
             for info in database._messages.values():
-                if (info.name == name and info.frame_id == frame_id
-                        and info.is_extended == is_extended
-                        and (channel is None or info.channel == channel)):
-                    matches.append(info)
+                if (info.name != name or info.frame_id != frame_id
+                        or info.is_extended != is_extended):
+                    continue
+                if channel is not None:
+                    # ARXML：通道名已经唯一确定定义，端点可能因改映射而变。
+                    if info.channel != channel:
+                        continue
+                elif chn is not None and info.chn != chn:
+                    continue
+                matches.append(info)
         return matches
 
     def encode_message(self, info: MessageInfo,

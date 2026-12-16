@@ -34,6 +34,8 @@ myenv
 BusSpyTool/settings.json
 BusSpyTool/log/
 BusSpyTool/trace/
+BusSpyTool/dbcache/
+dbcache/
 dist/
 build/
 !firmware/build/

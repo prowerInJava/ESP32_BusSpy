@@ -118,6 +118,39 @@ def detect_ui_scale(x: int = None, y: int = None) -> float:
     return 1.0
 
 
+_MONITORINFO = None
+
+
+def _monitor_info(handle):
+    """Work area (x, y, width, height) of a monitor handle, or None."""
+    global _MONITORINFO
+    import ctypes
+    from ctypes import wintypes
+
+    if _MONITORINFO is None:
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = (
+                ("cbSize", wintypes.DWORD),
+                ("rcMonitor", wintypes.RECT),
+                ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD),
+            )
+        _MONITORINFO = MONITORINFO
+
+    # argtypes 挂在共享的 windll.user32 上，谁先声明谁定型；这里每次都按同一
+    # 个结构体重设，免得别处用别的结构体声明过后 byref 传不进去。
+    user32 = ctypes.windll.user32
+    user32.GetMonitorInfoW.argtypes = (
+        ctypes.c_void_p, ctypes.POINTER(_MONITORINFO))
+    info = _MONITORINFO()
+    info.cbSize = ctypes.sizeof(_MONITORINFO)
+    if not user32.GetMonitorInfoW(handle, ctypes.byref(info)):
+        return None
+    rect = info.rcWork
+    return (rect.left, rect.top,
+            rect.right - rect.left, rect.bottom - rect.top)
+
+
 def monitor_work_area(x: int, y: int):
     """Windows work area (x, y, width, height) of the monitor at a point."""
     if sys.platform != "win32":
@@ -126,14 +159,6 @@ def monitor_work_area(x: int, y: int):
         import ctypes
         from ctypes import wintypes
 
-        class MONITORINFO(ctypes.Structure):
-            _fields_ = (
-                ("cbSize", wintypes.DWORD),
-                ("rcMonitor", wintypes.RECT),
-                ("rcWork", wintypes.RECT),
-                ("dwFlags", wintypes.DWORD),
-            )
-
         user32 = ctypes.windll.user32
         user32.MonitorFromPoint.argtypes = (wintypes.POINT, wintypes.DWORD)
         user32.MonitorFromPoint.restype = ctypes.c_void_p
@@ -141,18 +166,35 @@ def monitor_work_area(x: int, y: int):
             wintypes.POINT(int(x), int(y)), 2)
         if not monitor:
             return None
-        info = MONITORINFO()
-        info.cbSize = ctypes.sizeof(MONITORINFO)
-        user32.GetMonitorInfoW.argtypes = (
-            ctypes.c_void_p, ctypes.POINTER(MONITORINFO))
-        if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
-            return None
-        rect = info.rcWork
-        return (rect.left, rect.top,
-                rect.right - rect.left, rect.bottom - rect.top)
+        return _monitor_info(monitor)
     except Exception as error:
         logger.debug("读取显示器工作区失败: %s", error)
     return None
+
+
+def monitor_work_areas():
+    """所有显示器的工作区 [(x, y, width, height), ...]，非 Windows 返回空表。"""
+    if sys.platform != "win32":
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        areas = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, ctypes.c_void_p, ctypes.c_void_p,
+                            ctypes.POINTER(wintypes.RECT), ctypes.c_void_p)
+        def _collect(handle, _hdc, _rect, _data):
+            area = _monitor_info(handle)
+            if area:
+                areas.append(area)
+            return True
+
+        ctypes.windll.user32.EnumDisplayMonitors(None, None, _collect, 0)
+        return areas
+    except Exception as error:
+        logger.debug("枚举显示器失败: %s", error)
+    return []
 
 
 def tk_scaling_for(scale: float) -> float:
@@ -227,6 +269,29 @@ def _scale_tree_columns(widget, ratio: float):
         _scale_tree_columns(child, ratio)
 
 
+def fit_tree_rowheight(window, extra_fonts=()):
+    """Keep tree rows at least as tall as the fonts they actually render with.
+
+    缩放切换后行高按比例缩小，但命名字体不一定跟着 tk scaling 重新渲染；
+    行高小于字体高度时文字会被裁掉一半。
+    """
+    import tkinter.font as tkfont
+    try:
+        style = window.style
+        fonts = [tkfont.nametofont("TkDefaultFont", root=window)]
+        name = style.lookup("Treeview", "font")
+        if name:
+            fonts.append(tkfont.Font(root=window, font=name))
+        fonts.extend(tkfont.Font(root=window, font=spec) for spec in extra_fonts)
+        linespace = max(font.metrics("linespace") for font in fonts)
+        wanted = linespace + 4
+        current = style.lookup("Treeview", "rowheight")
+        if not current or int(current) < wanted:
+            style.configure("Treeview", rowheight=wanted)
+    except Exception as error:
+        logger.debug("调整树行高失败: %s", error)
+
+
 def apply_ui_scale(window, scale: float):
     """Apply a new Tk scale at runtime.
 
@@ -267,6 +332,7 @@ def apply_ui_scale(window, scale: float):
     except Exception:
         pass
     _scale_tree_columns(window, ratio)
+    fit_tree_rowheight(window)
     window.update_idletasks()
 
 
@@ -380,6 +446,40 @@ def style_menus(menu, colors):
             selectcolor=colors.fg, borderwidth=0, relief="flat")
     except Exception as error:
         logger.debug("菜单配色失败（不影响使用）: %s", error)
+
+
+def center_on_parent(window, parent=None, width=None, height=None):
+    """把对话框放到父窗口所在的那块屏上，并保证整窗可见。
+
+    Tk 的 winfo_screenwidth() 只报主屏，按它居中会让副屏上的弹窗跑到主屏去。
+    这里按父窗口中心点找所在显示器的工作区，再把窗口夹进工作区内。
+    """
+    try:
+        window.update_idletasks()
+        if parent is None:
+            parent = tkinter._default_root
+        width = max(1, width or window.winfo_reqwidth())
+        height = max(1, height or window.winfo_reqheight())
+        fallback = (0, 0, window.winfo_screenwidth(),
+                    window.winfo_screenheight())
+        if parent is None:
+            area = fallback
+            center_x = area[0] + area[2] // 2
+            center_y = area[1] + area[3] // 2
+        else:
+            center_x = parent.winfo_rootx() + parent.winfo_width() // 2
+            center_y = parent.winfo_rooty() + parent.winfo_height() // 2
+            area = monitor_work_area(center_x, center_y) or fallback
+        ax, ay, aw, ah = area
+        width = min(width, aw)
+        height = min(height, ah)
+        x = center_x - width // 2
+        y = center_y - height // 2
+        x = min(max(x, ax), max(ax, ax + aw - width))
+        y = min(max(y, ay), max(ay, ay + ah - height))
+        window.geometry(f"{width}x{height}+{x}+{y}")
+    except Exception as error:
+        logger.debug("对话框定位失败（不影响使用）: %s", error)
 
 
 def show_centered(window, width=None, height=None):

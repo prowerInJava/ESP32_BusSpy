@@ -7,27 +7,18 @@ import queue
 import threading
 import tkinter as tk
 from tkinter import END, LEFT, RIGHT, BOTH, X, Y, filedialog
-from typing import Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 import ttkbootstrap as tb
 
 from BusSpyTool.core.database import CanDatabase
+from BusSpyTool.ui import center_on_parent
 from BusSpyTool.ui.dialogs import messagebox
 
 
 def _center_on_parent(window, parent) -> None:
     """Place a modal on the parent's monitor, not blindly on screen 1."""
-    try:
-        window.update_idletasks()
-        width = max(1, window.winfo_reqwidth())
-        height = max(1, window.winfo_reqheight())
-        px = parent.winfo_rootx() + parent.winfo_width() // 2
-        py = parent.winfo_rooty() + parent.winfo_height() // 2
-        x = px - width // 2
-        y = py - height // 2
-        window.geometry(f"{width}x{height}+{x}+{y}")
-    except Exception:
-        pass
+    center_on_parent(window, parent)
 
 
 class _LoadProgressDialog(tb.Toplevel):
@@ -138,34 +129,58 @@ class DatabaseModeDialog(tb.Toplevel):
         self.destroy()
 
 
-class NetworkDialog(tb.Toplevel):
-    """Pick one ARXML CAN cluster and the ECU(s) this tool simulates."""
+class ChannelMapDialog(tb.Toplevel):
+    """Map ARXML clusters to hardware endpoints and pick the simulated ECUs."""
 
-    def __init__(self, parent, database: CanDatabase):
+    UNMAPPED = "不映射"
+
+    def __init__(self, parent, database: CanDatabase,
+                 endpoints: Optional[List[Tuple[int, str]]] = None,
+                 taken: Optional[dict] = None):
         super().__init__(parent)
         self.database = database
-        self.result: Optional[Tuple[str, list]] = None
-        self.title("选择 CAN 通道 / 模拟节点")
+        self.result: Optional[Tuple[Dict[str, int], list]] = None
+        self.title("通道映射 / 模拟节点")
         self.resizable(False, False)
         self.transient(parent)
         self.grab_set()
         self._nodes = list(database.nodes)
+        self._endpoints = list(endpoints or [])
+        self._taken = dict(taken or {})
+        self._label_to_endpoint = {label: chn for chn, label in self._endpoints}
+        self._rows: Dict[str, tk.StringVar] = {}
 
         body = tb.Frame(self, padding=16)
         body.pack(fill=BOTH, expand=True)
-        tb.Label(body, text="CAN 通道", font=("", 10, "bold")).pack(anchor="w")
-        self.channel_var = tk.StringVar(
-            value=database.active_channel or
-            (database.channels[0] if database.channels else ""))
-        self.channel_box = tb.Combobox(
-            body, textvariable=self.channel_var, state="readonly",
-            values=database.channels, width=34)
-        self.channel_box.pack(fill=X, pady=(4, 12))
-        self.channel_box.bind("<<ComboboxSelected>>", lambda _e: self._render_nodes())
+        tb.Label(body, text="通道 → 硬件端点", font=("", 10, "bold")).pack(anchor="w")
+        tb.Label(
+            body, bootstyle="secondary", wraplength=460, justify=LEFT,
+            text=("一个端点只能映射一个通道；未映射的通道不解码，"
+                  "报文仍可在发送页手动发送。")
+        ).pack(anchor="w", pady=(2, 6))
+
+        table = tb.Frame(body)
+        table.pack(fill=X, pady=(0, 12))
+        for channel in database.channels:
+            row = tb.Frame(table)
+            row.pack(fill=X, pady=2)
+            count = sum(1 for info in database.messages
+                        if info.channel == channel)
+            tb.Label(row, text=channel, width=26, anchor="w").pack(side=LEFT)
+            tb.Label(row, text=f"{count} 条报文", width=10, anchor="w",
+                     bootstyle="secondary").pack(side=LEFT)
+            var = tk.StringVar(
+                value=self._label_for(database.channel_map.get(channel)))
+            self._rows[channel] = var
+            box = tb.Combobox(row, textvariable=var, state="readonly",
+                              width=18, values=self._values())
+            box.pack(side=LEFT)
+            box.bind("<<ComboboxSelected>>",
+                     lambda _e, name=channel: self._on_endpoint_changed(name))
 
         tb.Label(body, text="模拟节点（可多选）", font=("", 10, "bold")).pack(anchor="w")
         tb.Label(
-            body, bootstyle="secondary", wraplength=400, justify=LEFT,
+            body, bootstyle="secondary", wraplength=460, justify=LEFT,
             text=("勾选 ECU 后，工具按该 ECU 的方向收发：勾选 ADCU 表示发送 "
                   "ADCU 的报文；勾选 BCM/PSCM/FLR 等表示向 ADCU 发送这些节点的报文。"
                   "全部取消勾选表示仅监听，不发送任何节点报文。")
@@ -194,24 +209,36 @@ class NetworkDialog(tb.Toplevel):
         self._render_nodes()
         _center_on_parent(self, parent)
 
+    def _label_for(self, endpoint: Optional[int]) -> str:
+        for chn, label in self._endpoints:
+            if chn == endpoint:
+                return label
+        return self.UNMAPPED
+
+    def _values(self) -> List[str]:
+        return [self.UNMAPPED] + [label for chn, label in self._endpoints
+                                  if chn not in self._taken]
+
+    def _on_endpoint_changed(self, channel: str):
+        chosen = self._rows[channel].get()
+        if chosen == self.UNMAPPED:
+            return
+        for other, var in self._rows.items():
+            if other != channel and var.get() == chosen:
+                var.set(self.UNMAPPED)
+
     def _selected_nodes(self) -> list:
         return [self._nodes[i] for i in self.listbox.curselection()]
 
     def _render_nodes(self):
-        channel = self.channel_var.get()
-        current = set(self._selected_nodes())
-        selected = current or set(self.database.simulated_nodes)
+        infos = self.database.messages
         self.listbox.delete(0, END)
         for node in self._nodes:
-            channel_infos = [info for info in
-                             self.database.all_channel_messages
-                             if info.channel == channel]
-            tx = sum(1 for info in channel_infos
+            tx = sum(1 for info in infos
                      if self.database.message_is_tx(info, [node]))
-            rx = sum(1 for info in channel_infos
-                     if not self.database.message_is_tx(info, [node]))
+            rx = len(infos) - tx
             self.listbox.insert(END, f"{node:<12}  TX {tx:3d} / RX {rx:3d}")
-            if node in selected:
+            if node in self.database.simulated_nodes:
                 self.listbox.selection_set(END)
 
     def _select_all(self):
@@ -221,7 +248,12 @@ class NetworkDialog(tb.Toplevel):
         self.listbox.selection_clear(0, END)
 
     def _accept(self):
-        self.result = (self.channel_var.get(), self._selected_nodes())
+        mapping = {}
+        for channel, var in self._rows.items():
+            label = var.get()
+            if label != self.UNMAPPED:
+                mapping[channel] = self._label_to_endpoint[label]
+        self.result = (mapping, self._selected_nodes())
         self.destroy()
 
 
@@ -268,7 +300,7 @@ class DbcAlignDialog(tb.Toplevel):
 
     def _browse(self):
         chosen = filedialog.askdirectory(
-            title="选择 DBC 目录",
+            title="选择 DBC 目录", parent=self,
             initialdir=self.dir_var.get() or None)
         if chosen:
             self.dir_var.set(chosen)
@@ -290,8 +322,11 @@ def load_database_with_progress(parent, path: str, chn: int = 0,
                                 monitored_nodes: Optional[Iterable[str]] = None,
                                 ask_selection: bool = True,
                                 dbc_dir: Optional[str] = None,
-                                extra_buses: Iterable[str] = ()) -> Optional[CanDatabase]:
-    """Load a database with a modal progress bar; optionally choose channel/nodes."""
+                                extra_buses: Iterable[str] = (),
+                                channel_map: Optional[Dict[str, int]] = None,
+                                endpoints: Optional[List[Tuple[int, str]]] = None,
+                                taken: Optional[dict] = None) -> Optional[CanDatabase]:
+    """Load a database with a modal progress bar; optionally map channels."""
     dialog = _LoadProgressDialog(parent, path, chn=chn, dbc_dir=dbc_dir,
                                  extra_buses=extra_buses)
     parent.wait_window(dialog)
@@ -299,14 +334,22 @@ def load_database_with_progress(parent, path: str, chn: int = 0,
     if db is None or db.load_error:
         return db
     if db.network:
-        if channel is not None:
+        if channel_map is not None:
+            db.set_channel_map(channel_map)
+            db.set_selection(None, nodes, monitored_nodes)
+        elif channel is not None:
+            # 旧工程只存了一个通道：把它绑到加载时的端点上。
             db.set_selection(channel, nodes, monitored_nodes)
+            db.set_channel_map({channel: db.chn})
         elif ask_selection:
-            picker = NetworkDialog(parent, db)
+            picker = ChannelMapDialog(parent, db, endpoints=endpoints,
+                                      taken=taken)
             parent.wait_window(picker)
             if picker.result is None:
                 return None
-            db.set_selection(*picker.result)
+            mapping, selected_nodes = picker.result
+            db.set_channel_map(mapping)
+            db.set_selection(None, selected_nodes, None)
     elif nodes is not None or monitored_nodes is not None:
         # DBC 没有通道概念，恢复工程时只还原模拟/监视节点。
         db.set_selection(None, nodes, monitored_nodes)

@@ -254,7 +254,7 @@ class TracePage(tb.Frame):
         if not self._visible:
             return
         if self.mode.get() == MODE_FIXED:
-            for agg in self.buffer.aggregates():
+            for agg in self.buffer.drain_dirty():
                 self._upsert_fixed(agg)
         else:
             frames = self.buffer.drain_pending()

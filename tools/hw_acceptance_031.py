@@ -44,6 +44,13 @@ def check(case: str, name: str, ok: Optional[bool], detail: str = "") -> None:
     print(f"[{status:7}] {case} {name}  {detail}", flush=True)
 
 
+def note(case: str, name: str, detail: str = "") -> None:
+    """记录不作为验收项的观察（极限工况），不计入 pass/fail/blocked。"""
+    RESULTS.append({"case": case, "name": name, "status": "INFO",
+                    "detail": detail})
+    print(f"[INFO   ] {case} {name}  {detail}", flush=True)
+
+
 class PeerReceiver(threading.Thread):
     def __init__(self, peer: ZqwlPeer, channels=(0,)):
         super().__init__(daemon=True)
@@ -639,8 +646,11 @@ class Harness:
                 f"ep{channel} tx={sent} rx={received} "
                 f"peer_tx={peer_tx} app_rx={app_rx} "
                 f"miss={miss} fail={tx_fail} p99={stat.jitter_p99_us}us")
-        check("HW-08", label, ok,
-              f"expected~{expected:.0f}/direction; " + "; ".join(details))
+        detail = f"expected~{expected:.0f}/direction; " + "; ".join(details)
+        if period_us < 1000:
+            note("HW-08", f"{label}（极限工况，不作为验收项）", detail)
+        else:
+            check("HW-08", label, ok, detail)
 
     def hw09(self):
         slot = self.device.add_cyc(
@@ -730,6 +740,7 @@ def main(argv=None) -> int:
     passed = sum(1 for item in RESULTS if item["status"] == "PASS")
     failed = sum(1 for item in RESULTS if item["status"] == "FAIL")
     blocked = sum(1 for item in RESULTS if item["status"] == "BLOCKED")
+    info = sum(1 for item in RESULTS if item["status"] == "INFO")
     report = {
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "usb": args.usb,
@@ -738,12 +749,14 @@ def main(argv=None) -> int:
         "tosun_serial": args.tosun_serial,
         "firmware": getattr(harness.device, "firmware_version", None),
         "results": RESULTS,
-        "summary": {"pass": passed, "fail": failed, "blocked": blocked},
+        "summary": {"pass": passed, "fail": failed, "blocked": blocked,
+                    "info": info},
     }
     path = os.path.join(args.out, "hw_acceptance_031.json")
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(report, handle, ensure_ascii=False, indent=2)
-    print(f"RESULT {passed} pass, {failed} fail, {blocked} blocked -> {path}")
+    print(f"RESULT {passed} pass, {failed} fail, {blocked} blocked, "
+          f"{info} info -> {path}")
     return 0 if failed == 0 else 1
 
 

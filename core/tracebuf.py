@@ -18,7 +18,7 @@
 import threading
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from BusSpyTool.core.bstp import Frame
 
@@ -123,6 +123,7 @@ class TraceBuffer:
         self._lock = threading.Lock()
         self._frames: deque = deque(maxlen=capacity)
         self._aggregates: "OrderedDict[Key, Aggregate]" = OrderedDict()
+        self._dirty: Set[Key] = set()
         self._pending: List[Frame] = []
         self._pending_enabled = True
         self.total_received = 0
@@ -164,6 +165,7 @@ class TraceBuffer:
                     agg = Aggregate(frame.chn, frame.can_id, frame.ide)
                     self._aggregates[key] = agg
                 agg.update(frame)
+                self._dirty.add(key)
 
     # ---------- 读取（UI 线程） ----------
 
@@ -207,6 +209,20 @@ class TraceBuffer:
         with self._lock:
             return list(self._aggregates.values())
 
+    def drain_dirty(self) -> List[Aggregate]:
+        """只取自上次以来有新帧的聚合，按聚合表的稳定顺序返回。
+
+        固定模式每个 tick 都重绘全表的话，行数一多（几千个 ID）单次刷新就要
+        几十毫秒，界面会被拖住；只重绘变过的行，刷新成本才与总线负载无关。
+        """
+        with self._lock:
+            if not self._dirty:
+                return []
+            dirty = self._dirty
+            self._dirty = set()
+            return [agg for key, agg in self._aggregates.items()
+                    if key in dirty]
+
     def recent(self, count: int) -> List[Frame]:
         with self._lock:
             if count >= len(self._frames):
@@ -231,6 +247,7 @@ class TraceBuffer:
         with self._lock:
             self._frames.clear()
             self._aggregates.clear()
+            self._dirty.clear()
             self._pending.clear()
             self.total_received = 0
             self.dropped = 0

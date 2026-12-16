@@ -2,5 +2,8 @@
   "theme": "litera",
   "conn_mode": "USB (CDC)",
   "target": "",
-  "window_geometry": "3072x1796+-12+-12"
+  "window_geometry": "3072x1796+-12+-12",
+  "auto_open_project": false,
+  "window_geometry_scale": 1.0,
+  "ui_scale": 1.0
 }

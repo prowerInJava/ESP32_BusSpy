@@ -222,7 +222,7 @@ class SignalPage(tb.Frame):
                       f"监视: {', '.join(monitored) or '-'}"))
         else:
             self.node_label.configure(text="模拟节点: raw / 无 ARXML")
-        channels = ["ALL"] + self.owner.arxml_channels()
+        channels = ["ALL"] + self.owner.mapped_arxml_channels()
         if list(self.channel_box["values"]) != channels:
             self.channel_box.configure(values=channels)
         if self.channel_var.get() not in channels:
@@ -257,27 +257,28 @@ class SignalPage(tb.Frame):
 
     def _current_rx_messages(self) -> List[MessageInfo]:
         channel = self._selected_channel()
-        if channel is None and not self.owner.arxml_channels():
+        if channel is None and not self.owner.mapped_arxml_channels():
             return []
         messages = []
         for database in self.owner.databases.databases:
             if not database.network:
                 continue
-            if channel is not None and database.active_channel != channel:
-                continue
             for info in database.messages:
-                if (self._channel_matches(info) and
-                        database.message_is_rx(info) and info.signals and
+                if not self._channel_matches(info):
+                    continue
+                if database.endpoint_for_channel(info.channel) is None:
+                    continue
+                if (database.message_is_rx(info) and info.signals and
                         self._endpoint_present(info.chn)):
                     messages.append(info)
         return messages
 
     def _pick_channel_rx(self):
         channel = self._selected_channel()
-        if channel is None and not self.owner.arxml_channels():
+        if channel is None and not self.owner.mapped_arxml_channels():
             messagebox.showinfo(
-                "没有 ARXML 通道",
-                "请先加载 ARXML 并选择逻辑通道；DBC 信号请用“添加信号”选择。")
+                "没有已映射的 ARXML 通道",
+                "请先加载 ARXML 并在「数据库 -> 通道映射…」里把通道映射到端点。")
             return
         messages = self._current_rx_messages()
         if not messages:
@@ -285,14 +286,20 @@ class SignalPage(tb.Frame):
                 "没有 RX 信号",
                 (f"ARXML 通道 {channel} 没有当前模拟节点接收的信号。"
                  if channel is not None else
-                 "所有 ARXML 通道都没有当前模拟节点接收的信号。"))
+                 "所有已映射的 ARXML 通道都没有当前模拟节点接收的信号。"))
             return
         SignalPickDialog(self, messages, self._add_items)
 
     def _add_dialog(self):
-        messages = [info for info in self.owner.databases.all_messages()
-                    if self._endpoint_present(info.chn) and
-                    self._channel_matches(info)]
+        messages = []
+        for database in self.owner.databases.databases:
+            for info in database.messages:
+                if (database.network
+                        and database.endpoint_for_channel(info.channel) is None):
+                    continue
+                if (self._endpoint_present(info.chn)
+                        and self._channel_matches(info)):
+                    messages.append(info)
         if not messages:
             messagebox.showinfo("没有数据库",
                                 "请先通过「数据库 -> 加载 DBC/ARXML」载入数据库")
@@ -410,7 +417,8 @@ class SignalPage(tb.Frame):
                          entry.get("database"))))
                 and (entry.get("channel") is None
                      or message.channel == entry.get("channel"))
-                and (entry.get("chn") is None
+                and (entry.get("channel") is not None
+                     or entry.get("chn") is None
                      or message.chn == entry.get("chn"))
                 and (entry.get("frame_id") is None
                      or message.frame_id == entry.get("frame_id"))

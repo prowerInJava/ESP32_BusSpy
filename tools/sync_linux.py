@@ -81,6 +81,7 @@ SKIP_DIRS = {
     "dist-win",
     "build-win",
     "node_modules",
+    "dbcache",  # 解析缓存按本机绝对路径做键，换台机器就是废数据
 }
 
 # Large/irrelevant files.
