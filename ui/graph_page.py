@@ -118,12 +118,15 @@ class GraphPage(tb.Frame):
                                width=ui_px(320, self))
         legend.pack(side=LEFT, fill=Y, padx=(0, 6))
         legend.pack_propagate(False)
-        self.legend = tb.Treeview(legend, columns=("value",), show="tree headings",
+        self.legend = tb.Treeview(legend, columns=("value", "node"),
+                                  show="tree headings",
                                   bootstyle="info", height=12)
         self.legend.heading("#0", text="信号")
         self.legend.heading("value", text="当前值")
-        self.legend.column("#0", width=ui_px(190, self))
-        self.legend.column("value", width=ui_px(108, self), anchor="e")
+        self.legend.heading("node", text="节点")
+        self.legend.column("#0", width=ui_px(170, self))
+        self.legend.column("value", width=ui_px(96, self), anchor="e")
+        self.legend.column("node", width=ui_px(84, self), anchor="w")
         self.legend.pack(fill=BOTH, expand=True)
 
         self.canvas = tk.Canvas(body, bg="#11161c", highlightthickness=0)
@@ -189,14 +192,23 @@ class GraphPage(tb.Frame):
         from BusSpyTool.ui.signal_page import SignalPickDialog
         SignalPickDialog(self, messages, self._add_series)
 
+    def _series_tags(self, series) -> Tuple[str, ...]:
+        """曲线颜色 tag 设前景，节点角色 tag 只设底色，互不覆盖。"""
+        tags = [series.color]
+        role = self.owner.databases.message_role(series.message)
+        if role:
+            tags.append(role)
+        return tuple(tags)
+
     def _add_series(self, picks):
         for message, signal in picks:
             color = PALETTE[len(self.series) % len(PALETTE)]
             series = Series(message, signal, color)
             if any(existing.key == series.key for existing in self.series.values()):
                 continue
-            iid = self.legend.insert("", END, text=series.label, values=("-",),
-                                     tags=(series.color,))
+            iid = self.legend.insert("", END, text=series.label,
+                                     values=("-", message.sender_name),
+                                     tags=self._series_tags(series))
             self.legend.tag_configure(series.color, foreground=series.color)
             self.series[iid] = series
         self._rebuild_watch()
@@ -278,7 +290,7 @@ class GraphPage(tb.Frame):
             if series and entry.get("color"):
                 series.color = entry["color"]
                 self.legend.tag_configure(series.color, foreground=series.color)
-                self.legend.item(iid, tags=(series.color,))
+                self.legend.item(iid, tags=self._series_tags(series))
 
     def _on_window(self, _event=None):
         text = self.window_combo.get()
@@ -298,6 +310,14 @@ class GraphPage(tb.Frame):
             unit = series.signal.unit
             text = "-" if value is None else f"{value:g} {unit}".strip()
             self.legend.set(iid, "value", text)
+
+    def refresh_roles(self):
+        """节点角色变化后刷新图例的节点列与底色。"""
+        for iid, series in self.series.items():
+            if not self.legend.exists(iid):
+                continue
+            self.legend.set(iid, "node", series.message.sender_name)
+            self.legend.item(iid, tags=self._series_tags(series))
 
     def _draw(self):
         canvas = self.canvas

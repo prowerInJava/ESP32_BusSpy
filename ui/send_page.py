@@ -457,6 +457,9 @@ class SendPage(tb.Frame):
         return caps is None or caps.can_tx(chn)
 
     def _pick_for_signal(self):
+        if self._current_message is not None:
+            self._open_signal_editor(self._current_message)
+            return
         messages = self.owner.databases.all_messages(tx_only=True)
         if not messages:
             messagebox.showinfo("没有数据库",

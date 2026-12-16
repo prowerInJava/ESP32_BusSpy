@@ -53,6 +53,7 @@ class SignalPage(tb.Frame):
         ("range", "范围", 140),
         ("updates", "更新次数", 80),
         ("e2e", "E2E", 90),
+        ("node", "节点", 90),
     )
 
     def __init__(self, master, owner):
@@ -210,6 +211,18 @@ class SignalPage(tb.Frame):
             return "TX" if database.message_is_tx(message) else "RX"
         return "-"
 
+    def _role_tags(self, message):
+        role = self.owner.databases.message_role(message)
+        return (role,) if role else ()
+
+    def refresh_roles(self):
+        """节点角色变化后刷新节点列与行底色。"""
+        for iid, item in self.items.items():
+            if not self.tree.exists(iid):
+                continue
+            self.tree.set(iid, "node", item.message.sender_name)
+            self.tree.item(iid, tags=self._role_tags(item.message))
+
     def _sync_channel(self):
         network_dbs = [db for db in self.owner.databases.databases
                        if db.network]
@@ -362,7 +375,9 @@ class SignalPage(tb.Frame):
             iid = self.tree.insert("", END, values=(
                 CHANNEL_NAMES.get(message.chn, str(message.chn)),
                 message.name, message.id_text(), direction, signal.name,
-                "-", signal.unit, signal.range_text, "0", "-"))
+                "-", signal.unit, signal.range_text, "0", "-",
+                message.sender_name),
+                tags=self._role_tags(message))
             item.direction = direction
             self.items[iid] = item
             added = True
@@ -451,6 +466,7 @@ class SignalPage(tb.Frame):
 
     def refresh(self):
         self._sync_channel()
+        self.refresh_roles()
         if not self.items:
             return
         # 模拟节点变化后，方向列要跟着更新（DBC 也支持按节点判断 TX/RX）
@@ -546,6 +562,12 @@ class SignalPickDialog(tb.Toplevel):
         entry = tb.Entry(top, textvariable=self.filter_var)
         entry.pack(side=LEFT, fill=X, expand=True, padx=6)
         entry.bind("<KeyRelease>", lambda _e: self._reload_messages())
+        self._last_list = None
+        for sequence in ("<Control-a>", "<Control-A>",
+                         "<Control-Key-a>", "<Control-Key-A>"):
+            # 控件级绑定先于 Entry 的类绑定执行，返回 "break" 就能让搜索框里的
+            # Ctrl+A 全选列表而不是选中文本。
+            entry.bind(sequence, self._select_all)
 
         panes = tb.Frame(self, padding=(8, 0))
         panes.pack(fill=BOTH, expand=True)
@@ -556,19 +578,13 @@ class SignalPickDialog(tb.Toplevel):
                                    selectmode="extended")
         self.msg_list.pack(fill=BOTH, expand=True)
         self.msg_list.bind("<<ListboxSelect>>", lambda _e: self._reload_signals())
-        self.msg_list.bind("<Control-a>", self._select_all)
-        self.msg_list.bind("<Control-A>", self._select_all)
-        self.msg_list.bind("<Control-Key-a>", self._select_all)
-        self.msg_list.bind("<Control-Key-A>", self._select_all)
+        self._bind_select_all(self.msg_list)
 
         right = tb.Labelframe(panes, text="信号（可多选）", padding=4)
         right.pack(side=LEFT, fill=BOTH, expand=True, padx=(4, 0))
         self.sig_list = tk.Listbox(right, selectmode="extended", exportselection=False)
         self.sig_list.pack(fill=BOTH, expand=True)
-        self.sig_list.bind("<Control-a>", self._select_all)
-        self.sig_list.bind("<Control-A>", self._select_all)
-        self.sig_list.bind("<Control-Key-a>", self._select_all)
-        self.sig_list.bind("<Control-Key-A>", self._select_all)
+        self._bind_select_all(self.sig_list)
         self._sig_pairs = []
 
         tb.Button(self, text="添加", bootstyle="primary",
@@ -578,10 +594,24 @@ class SignalPickDialog(tb.Toplevel):
         self.transient(master)
         self.grab_set()
 
-    @staticmethod
-    def _select_all(event):
-        widget = event.widget
-        widget.selection_set(0, END)
+    def _bind_select_all(self, widget):
+        widget.bind("<FocusIn>", self._remember_list, add="+")
+        for sequence in ("<Control-a>", "<Control-A>",
+                         "<Control-Key-a>", "<Control-Key-A>"):
+            widget.bind(sequence, self._select_all)
+
+    def _remember_list(self, event):
+        self._last_list = event.widget
+
+    def _select_all(self, event):
+        """全选最近一次用过的列表；焦点在搜索框时也走列表。"""
+        target = event.widget
+        if target is not self.msg_list and target is not self.sig_list:
+            target = self._last_list or self.msg_list
+        target.selection_set(0, END)
+        if target is self.msg_list:
+            # 程序化选中不会触发 <<ListboxSelect>>，信号列表要自己刷新。
+            self._reload_signals()
         return "break"
 
     def _reload_messages(self):

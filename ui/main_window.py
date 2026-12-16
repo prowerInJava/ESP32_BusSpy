@@ -464,6 +464,39 @@ class MainWindow(tb.Window):
             font=node_font)
         self.db_tree.tag_configure(
             "unmapped", foreground="#7a828e" if dark else "#8a8a8a")
+        self._apply_role_tags()
+
+    def _apply_role_tags(self):
+        """Trace / 信号 / 波形页的节点角色底色，与数据库树同一套配色。
+
+        只设 background：Trace 的方向 / 错误前景色和波形曲线颜色不能被盖掉。
+        """
+        dark = is_dark_theme(self.style.theme.name)
+        backgrounds = {
+            "simulated": "#1e4d2b" if dark else "#c8e6c9",
+            "monitored": "#5a4a12" if dark else "#fff3bf",
+        }
+        pages = getattr(self, "_pages", {})
+        trees = []
+        for key, attr in (("trace", "tree"), ("signal", "tree"),
+                          ("graph", "legend")):
+            page = pages.get(key)
+            tree = getattr(page, attr, None)
+            if tree is not None:
+                trees.append(tree)
+        for tree in trees:
+            for role, color in backgrounds.items():
+                try:
+                    tree.tag_configure(role, background=color)
+                except tk.TclError:
+                    pass
+
+    def _refresh_node_role_views(self):
+        for key in ("signal", "graph"):
+            page = getattr(self, "_pages", {}).get(key)
+            refresh = getattr(page, "refresh_roles", None)
+            if refresh is not None:
+                refresh()
 
     def _build_statusbar(self):
         bar = tb.Frame(self, padding=(10, 4))
@@ -1011,6 +1044,7 @@ class MainWindow(tb.Window):
         database.set_channel_map(mapping)
         database.set_selection(None, nodes, database.monitored_nodes)
         self._reload_db_tree()
+        self._refresh_node_role_views()
         self.mark_project_dirty()
 
     def _enter_raw_mode(self):
@@ -1246,6 +1280,7 @@ class MainWindow(tb.Window):
                     ", ".join(sorted(selected)) or "-",
                     ", ".join(sorted(monitored)) or "-")
         self._reload_db_tree()
+        self._refresh_node_role_views()
         self.mark_project_dirty()
 
     def _monitor_all_nodes(self, database):
@@ -1255,6 +1290,7 @@ class MainWindow(tb.Window):
         database.set_selection(None,
                                database.simulated_nodes, monitored)
         self._reload_db_tree()
+        self._refresh_node_role_views()
         self.mark_project_dirty()
 
     def _clear_monitored_nodes(self, database):
@@ -1263,6 +1299,7 @@ class MainWindow(tb.Window):
         for node in list(database.nodes):
             self._clear_signal_overrides_for_node(database, node)
         self._reload_db_tree()
+        self._refresh_node_role_views()
         self.mark_project_dirty()
 
     def _on_db_tree_open(self, _event=None):
