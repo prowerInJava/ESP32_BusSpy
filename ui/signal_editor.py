@@ -25,6 +25,12 @@ class SignalEditorDialog(tb.Toplevel):
         self.e2e = e2e
         self.on_apply = on_apply
         self.values: Dict[str, float] = {}
+        self._auto_signals = set()
+        if e2e:
+            for group in e2e.groups:
+                for guard in (group.crc_signal, group.counter_signal):
+                    if guard is not None:
+                        self._auto_signals.add(guard.name)
         self.title(f"编辑信号 - {message.name}")
         self.geometry("760x520")
         self.transient(master)
@@ -71,7 +77,8 @@ class SignalEditorDialog(tb.Toplevel):
         for signal in self.message.signals:
             value = decoded.get(signal.name) if decoded else None
             if value is None:
-                value = 0
+                # 没有当前值就按数据库声明的初值预填，避免全 0 周期帧。
+                value = signal.initial if signal.initial is not None else 0
             try:
                 self.values[signal.name] = float(value)
             except (TypeError, ValueError):
@@ -82,10 +89,13 @@ class SignalEditorDialog(tb.Toplevel):
         for signal in self.message.signals:
             value = self.values.get(signal.name, 0)
             shown = f"{value:g}" if isinstance(value, float) else str(value)
-            choice = signal.choices.get(int(value)) if signal.choices else None
+            if signal.name in self._auto_signals:
+                note = "E2E 自动生成"
+            else:
+                note = signal.choices.get(int(value)) if signal.choices else None
             self.tree.insert("", END, iid=signal.name, values=(
                 signal.name, shown, signal.unit, signal.range_text,
-                choice or ""))
+                note or ""))
 
     def _edit_selected(self):
         selection = self.tree.selection()
@@ -94,6 +104,12 @@ class SignalEditorDialog(tb.Toplevel):
         signal = next((s for s in self.message.signals
                        if s.name == selection[0]), None)
         if signal is None:
+            return
+        if signal.name in self._auto_signals:
+            messagebox.showinfo(
+                "E2E 自动生成",
+                f"{signal.name} 是 E2E 的 CRC / counter，发送时自动计算，不能手改。",
+                parent=self)
             return
         current = self.values.get(signal.name, 0)
         text = simpledialog.askstring(

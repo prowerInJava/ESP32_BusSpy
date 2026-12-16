@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import os
 import pickle
@@ -56,6 +57,9 @@ SUPPORTED_SUFFIXES = (".dbc", ".arxml", ".kcd", ".sym")
 
 _TRAILING_INDEX = re.compile(r"_\d+$")
 
+# 解析结果结构变化时必须换 key，否则旧缓存会把没有信号定义的报文继续发下来。
+_CACHE_SCHEMA = 3
+
 
 @dataclass
 class SignalInfo:
@@ -75,6 +79,7 @@ class SignalInfo:
     is_multiplexer: bool = False
     is_multiplexed: bool = False
     mux_value: int = 0
+    initial: Optional[float] = None   # GenSigStartValue / INITIAL-VALUE
 
     @property
     def range_text(self) -> str:
@@ -104,6 +109,11 @@ class MessageInfo:
 
     def id_text(self) -> str:
         return f"{self.frame_id:08X}x" if self.is_extended else f"{self.frame_id:03X}"
+
+    @property
+    def sender_name(self) -> str:
+        """DBC 只有 senders 列表，ARXML 才有权威 sender。"""
+        return self.sender or (self.senders[0] if self.senders else "")
 
 
 class CanDatabase:
@@ -137,6 +147,8 @@ class CanDatabase:
         self._native = None
         self._backend = "cantools"
         self.e2e_configs: Dict[str, E2EConfig] = {}
+        # (通道, ID, 扩展位) -> 真正提供信号定义的 cantools 报文。
+        self._signal_messages: Dict[Tuple[Optional[str], int, bool], object] = {}
 
     @property
     def channels(self) -> List[str]:
@@ -213,7 +225,8 @@ class CanDatabase:
         key = "|".join((
             os.path.abspath(self.path), str(stat.st_size),
             str(int(stat.st_mtime)), str(self.chn), self.dbc_dir or "",
-            ",".join(self.extra_buses), app_meta.HOST_VERSION))
+            ",".join(self.extra_buses), app_meta.HOST_VERSION,
+            str(_CACHE_SCHEMA)))
         digest = hashlib.sha1(key.encode("utf-8")).hexdigest()
         return os.path.join(paths.db_cache_dir(), f"{digest}.pkl")
 
@@ -329,6 +342,7 @@ class CanDatabase:
                     is_multiplexer=bool(signal.get("is_multiplexer")),
                     is_multiplexed=bool(signal.get("is_multiplexed")),
                     mux_value=int(signal.get("mux_value", 0)),
+                    initial=self._initial_of(signal),
                 ))
             info = MessageInfo(
                 name=message["name"],
@@ -484,13 +498,18 @@ class CanDatabase:
     def _index_arxml(self):
         self._messages.clear()
         self._by_name.clear()
+        self._signal_messages = {}
         by_name = {msg.name: msg for msg in getattr(self._db, "messages", [])}
         dbc_by_channel = {channel: bus.by_name
                           for channel, bus in (self._dbc_buses or {}).items()}
         for frame in self.network.frames:
             message = by_name.get(frame.name)
-            if message is None:
-                message = dbc_by_channel.get(frame.channel, {}).get(frame.name)
+            if message is None or not getattr(message, "signals", None):
+                # ADCU 的 extract 只带本 ECU 的端口，对端帧在文件里只有帧端口、
+                # 没有信号定义；这种帧的信号只能来自对齐用的 DBC。
+                dbc_message = dbc_by_channel.get(frame.channel, {}).get(frame.name)
+                if dbc_message is not None:
+                    message = dbc_message
             length = frame.length or (message.length if message else 0)
             is_fd = frame.is_fd or bool(getattr(message, "is_fd", False))
             info = MessageInfo(
@@ -513,9 +532,22 @@ class CanDatabase:
                 sender=frame.sender,
                 receivers=list(frame.receivers),
             )
-            self._messages[(frame.channel, frame.frame_id,
-                            frame.is_extended)] = info
+            key = (frame.channel, frame.frame_id, frame.is_extended)
+            self._messages[key] = info
             self._by_name[frame.name] = info
+            self._signal_messages[key] = message
+
+    @staticmethod
+    def _initial_of(source) -> Optional[float]:
+        """信号初值（GenSigStartValue / INITIAL-VALUE）；取不到就是 None。"""
+        value = (source.get("initial") if isinstance(source, dict)
+                 else getattr(source, "initial", None))
+        if value is None:
+            return None
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
 
     @staticmethod
     def _signal_info(sig) -> SignalInfo:
@@ -539,6 +571,7 @@ class CanDatabase:
             maximum=getattr(sig, "maximum", None),
             comment=getattr(sig, "comment", "") or "",
             choices=choices,
+            initial=CanDatabase._initial_of(sig),
         )
 
     # ---------- 查询 ----------
@@ -603,6 +636,14 @@ class CanDatabase:
                                     if node in known}
         self.monitored_nodes.difference_update(self.simulated_nodes)
 
+    def node_role(self, node: str) -> str:
+        """simulated / monitored / ''（未标记）。"""
+        if node in self.simulated_nodes:
+            return "simulated"
+        if node in self.monitored_nodes:
+            return "monitored"
+        return ""
+
     def message_is_tx(self, info: MessageInfo,
                       nodes: Optional[Iterable[str]] = None) -> bool:
         """Whether the selected simulated node(s) transmit this frame."""
@@ -632,14 +673,29 @@ class CanDatabase:
 
     # ---------- 编解码 ----------
 
+    def _signal_message(self, info: Optional[MessageInfo] = None,
+                        name: Optional[str] = None):
+        """这条报文的信号定义由哪个 cantools 报文提供。"""
+        if info is None and name is not None:
+            info = self._by_name.get(name)
+        if info is not None:
+            message = self._signal_messages.get(
+                (info.channel, info.frame_id, info.is_extended))
+            if message is not None:
+                return message
+        lookup = info.name if info is not None else name
+        if self._db is None or not lookup:
+            return None
+        return self._db.get_message_by_name(lookup)
+
     def decode(self, info: MessageInfo, data: bytes) -> Optional[dict]:
-        """按报文名解码，避免同 ID 跨通道时取错定义。"""
+        """按报文定义解码，避免同 ID 跨通道时取错定义。"""
         if self._native is not None:
             return self._native.decode(info.name, data)
-        if self._db is None:
-            return None
         try:
-            message = self._db.get_message_by_name(info.name)
+            message = self._signal_message(info)
+            if message is None:
+                return None
             return message.decode(
                 data, decode_choices=False, allow_truncated=True)
         except Exception as error:
@@ -653,14 +709,36 @@ class CanDatabase:
                     self.name, info.frame_id, type(error).__name__, error)
             return None
 
+    def _arxml_unused_bit_pattern(self, name: str) -> Optional[int]:
+        """ARXML 声明的未使用位填充值。
+
+        信号来自对齐 DBC 时，编码用的是 DBC 报文（cantools 给 DBC 写死 0xff），
+        但填充值必须以 ARXML 帧的声明为准。
+        """
+        if self._db is None or not self.network:
+            return None
+        try:
+            message = self._db.get_message_by_name(name)
+        except Exception:
+            return None
+        pattern = getattr(message, "unused_bit_pattern", None)
+        return None if pattern is None else int(pattern)
+
     def encode(self, name: str, values: dict) -> Optional[bytes]:
         """按信号值编码一帧。"""
         if self._native is not None:
             return self._native.encode(name, values)
-        if self._db is None:
-            return None
         try:
-            return self._db.encode_message(name, values, strict=False, padding=True)
+            message = self._signal_message(None, name)
+            if message is None:
+                return None
+            pattern = self._arxml_unused_bit_pattern(name)
+            if (pattern is not None
+                    and getattr(message, "unused_bit_pattern", None) != pattern):
+                # 不能直接改共享的 cantools 报文，copy 一份再设。
+                message = copy.copy(message)
+                message.unused_bit_pattern = pattern
+            return message.encode(values, strict=False, padding=True)
         except Exception as error:
             logger.warning("编码 %s 失败: %s", name, error)
             return None
@@ -767,6 +845,19 @@ class DatabaseManager:
                    for candidate in database._messages.values()):
                 return database
         return None
+
+    def node_role(self, node: str) -> str:
+        """节点在任一数据库里的角色：simulated / monitored / ''。"""
+        for database in self._dbs:
+            role = database.node_role(node)
+            if role:
+                return role
+        return ""
+
+    def message_role(self, info: Optional[MessageInfo]) -> str:
+        """报文发送方节点的角色，界面据此区分模拟帧与监视帧。"""
+        sender = info.sender_name if info is not None else ""
+        return self.node_role(sender) if sender else ""
 
     def e2e_config_for_message(
             self, info: MessageInfo) -> Optional[E2EConfig]:

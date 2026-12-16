@@ -42,6 +42,7 @@ class TracePage(tb.Frame):
         ("dir", "方向", 60),
         ("id", "ID", 86),
         ("name", "报文名", 180),
+        ("node", "节点", 90),
         ("dlc", "长度", 60),
         ("type", "类型", 100),
         ("period", "周期ms Rx/Tx", 96),
@@ -342,6 +343,7 @@ class TracePage(tb.Frame):
             agg.direction,
             frame.id_text(),
             info.name if info else "",
+            info.sender_name if info else "",
             str(len(frame.data)),
             self._frame_type(frame),
             agg.period_text,
@@ -351,14 +353,16 @@ class TracePage(tb.Frame):
         iid = self._rows.get(key)
         if iid is None:
             iid = self.tree.insert("", END, values=values,
-                                   tags=self._tags(frame))
+                                   tags=self._tags(frame, info))
             self._rows[key] = iid
             if info and info.signals:
                 # 占位子节点，让展开箭头出现；真正内容在展开时才填
-                self.tree.insert(iid, END, values=("", "", "", "", "…", "", "", "", "", ""))
+                self.tree.insert(iid, END,
+                                 values=("", "", "", "", "…", "", "", "", "",
+                                         "", ""))
         else:
             # 固定模式的关键：只改值，不删不插 —— 这是不卡的原因
-            self.tree.item(iid, values=values, tags=self._tags(frame))
+            self.tree.item(iid, values=values, tags=self._tags(frame, info))
 
     # ---------- 滚动模式 ----------
 
@@ -372,12 +376,13 @@ class TracePage(tb.Frame):
             frame.direction,
             frame.id_text(),
             info.name if info else "",
+            info.sender_name if info else "",
             str(len(frame.data)),
             self._frame_type(frame),
             "", "",
             frame.data_text(),
         )
-        self.tree.insert("", END, values=values, tags=self._tags(frame))
+        self.tree.insert("", END, values=values, tags=self._tags(frame, info))
         self._scroll_rows += 1
 
     def _trim_scroll(self):
@@ -412,7 +417,7 @@ class TracePage(tb.Frame):
     def _on_signal_double(self, event):
         if self.tree.identify_region(event.x, event.y) != "cell":
             return
-        if self.tree.identify_column(event.x) != "#10":
+        if self.tree.identify_column(event.x) != "#11":
             return
         iid = self.tree.identify_row(event.y)
         if "signal" not in (self.tree.item(iid, "tags") or ()):
@@ -435,7 +440,7 @@ class TracePage(tb.Frame):
                       None)
         if signal is None:
             return
-        bbox = self.tree.bbox(iid, "#10")
+        bbox = self.tree.bbox(iid, "#11")
         if not bbox:
             return
         editor = tb.Entry(self.tree)
@@ -489,7 +494,7 @@ class TracePage(tb.Frame):
         if not info or not decoded:
             self.tree.insert(iid, END,
                              values=("", "", "", "", "（无数据库匹配）",
-                                     "", "", "", "", ""),
+                                     "", "", "", "", "", ""),
                              tags=("signal",))
             return
         units = {s.name: s.unit for s in info.signals}
@@ -501,14 +506,18 @@ class TracePage(tb.Frame):
             unit = units.get(name, "")
             self.tree.insert(
                 iid, END,
-                values=("", "", "", "", name, "", "", "", "",
+                values=("", "", "", "", name, "", "", "", "", "",
                         f"{shown} {unit}".strip()),
                 tags=("signal",))
 
-    @staticmethod
-    def _tags(frame):
+    def _tags(self, frame, info=None):
+        """节点角色 tag 只设底色，放在方向 / 错误 tag 之后，不覆盖前景色。"""
+        tags = []
         if frame.err:
-            return ("err",)
-        if frame.tx:
-            return ("tx",)
-        return ()
+            tags.append("err")
+        elif frame.tx:
+            tags.append("tx")
+        role = self.owner.databases.message_role(info)
+        if role:
+            tags.append(role)
+        return tuple(tags)
