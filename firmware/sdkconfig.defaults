@@ -30,3 +30,8 @@ CONFIG_TINYUSB_DESC_CDC_STRING="BusSpy CDC"
 # Keep the binary small enough for responsive OTA on 3 MiB slots while
 # retaining symbols useful for field diagnostics.
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
+
+# The cyclic deadline timer is dispatched from the timer interrupt: going
+# through the esp_timer task puts a whole task hop between the deadline and
+# the cyclic task.
+CONFIG_ESP_TIMER_SUPPORTS_ISR_DISPATCH_METHOD=y

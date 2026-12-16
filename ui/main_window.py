@@ -37,12 +37,13 @@ from BusSpyTool.core.project import PROJECT_SUFFIX, Project
 from BusSpyTool.core.tracebuf import TraceBuffer
 from BusSpyTool.core.transport import SerialTransport
 from BusSpyTool.ui import (apply_titlebar_mode, apply_ui_scale,
-                           apply_window_icon, detect_ui_scale,
-                           set_physical_geometry, show_centered,
-                           style_menus, tk_scaling_for, virtual_screen,
+                           apply_window_icon, center_on_parent,
+                           detect_ui_scale, fit_tree_rowheight,
+                           set_physical_geometry, show_centered, style_menus,
+                           tk_scaling_for, ui_px, virtual_screen,
                            monitor_work_area)
 from BusSpyTool.ui.database_dialogs import (
-    DatabaseModeDialog, DbcAlignDialog, NetworkDialog,
+    ChannelMapDialog, DatabaseModeDialog, DbcAlignDialog,
     load_database_with_progress,
 )
 from BusSpyTool.ui.dialogs import messagebox
@@ -289,6 +290,7 @@ class MainWindow(tb.Window):
 
         db_menu = self._add_menu(bar, "数据库")
         db_menu.add_command(label="加载数据库…", command=self._load_database)
+        db_menu.add_command(label="通道映射…", command=self._edit_channel_map)
         db_menu.add_command(label="移除选中", command=self._remove_database)
         db_menu.add_command(label="全部卸载", command=self._clear_databases)
 
@@ -423,6 +425,7 @@ class MainWindow(tb.Window):
                                    font=node_font)
         self.db_tree.bind("<Double-1>", self._on_db_tree_double)
         self.db_tree.bind("<Button-3>", self._on_db_tree_right)
+        self.db_tree.bind("<<TreeviewOpen>>", self._on_db_tree_open)
         self.db_tree.bind("<Motion>", self._show_db_tooltip)
         self.db_tree.bind("<Leave>", lambda _e: self._hide_db_tooltip())
         self._db_tooltips = {}
@@ -432,6 +435,7 @@ class MainWindow(tb.Window):
     def _apply_db_tree_theme(self):
         dark = is_dark_theme(self.style.theme.name)
         colors = self.style.colors
+        fit_tree_rowheight(self, [("Consolas", 10)])
         try:
             self.style.configure("BusSpy.Treeview",
                                  background=colors.bg,
@@ -458,6 +462,8 @@ class MainWindow(tb.Window):
             background="#5a4a12" if dark else "#fff3bf",
             foreground="#ffe08a" if dark else "#7a5b00",
             font=node_font)
+        self.db_tree.tag_configure(
+            "unmapped", foreground="#7a828e" if dark else "#8a8a8a")
 
     def _build_statusbar(self):
         bar = tb.Frame(self, padding=(10, 4))
@@ -797,6 +803,7 @@ class MainWindow(tb.Window):
                   command=top.destroy).pack(side=RIGHT, padx=(6, 0))
         tb.Button(buttons, text="应用", bootstyle="success",
                   command=apply).pack(side=RIGHT)
+        center_on_parent(top, self)
 
     def _sync_wifi_from_device(self):
         if self.device is None:
@@ -898,10 +905,15 @@ class MainWindow(tb.Window):
             self._enter_raw_mode()
             return
         wanted = (".dbc", ".kcd", ".sym") if mode == "dbc" else (".arxml",)
+        # 文件对话框默认选中第一个过滤器，所以要按加载方式把它排在最前面。
+        if mode == "dbc":
+            filetypes = [("DBC / KCD / SYM", "*.dbc *.kcd *.sym"),
+                         ("ARXML", "*.arxml"), ("所有文件", "*.*")]
+        else:
+            filetypes = [("ARXML", "*.arxml"), ("DBC", "*.dbc"),
+                         ("所有文件", "*.*")]
         filenames = filedialog.askopenfilenames(
-            title="加载 CAN 数据库",
-            filetypes=[("DBC", "*.dbc"), ("ARXML", "*.arxml"),
-                       ("所有文件", "*.*")])
+            title="加载 CAN 数据库", filetypes=filetypes, parent=self)
         loaded = 0
         for path in filenames:
             if not path.lower().endswith(wanted):
@@ -923,7 +935,9 @@ class MainWindow(tb.Window):
                     continue
             database = load_database_with_progress(
                 self, path, chn=channel, dbc_dir=dbc_dir,
-                extra_buses=extra_buses)
+                extra_buses=extra_buses,
+                endpoints=self._mappable_endpoints(),
+                taken=self._endpoint_taken())
             if database is None:
                 continue                    # cancelled channel/node dialog
             if database.load_error:
@@ -936,6 +950,68 @@ class MainWindow(tb.Window):
         self._reload_db_tree()
         if loaded:
             self.mark_project_dirty()
+
+    def _endpoint_label(self, chn: int) -> str:
+        if self.capabilities is not None:
+            return self.capabilities.label(chn)
+        return CHANNEL_NAMES.get(chn, str(chn))
+
+    def _mappable_endpoints(self):
+        """Endpoints offered in the channel mapping dialog, as (id, label)."""
+        capabilities = self.capabilities
+        channels = []
+        if capabilities is not None:
+            channels = [chn for chn in capabilities.available_channels
+                        if capabilities.is_can(chn)]
+        if not channels:
+            # 没连设备或能力未知时也允许先配映射，否则界面会变成死路。
+            channels = sorted(CHANNEL_NAMES)
+        return [(chn, self._endpoint_label(chn)) for chn in channels]
+
+    def _endpoint_taken(self, database=None):
+        """Endpoints already mapped by other databases: {endpoint: 说明}."""
+        taken = {}
+        for other in self.databases.databases:
+            if other is database or not other.network:
+                continue
+            for channel, endpoint in other.channel_map.items():
+                taken[endpoint] = f"{other.name} / {channel}"
+        return taken
+
+    def _edit_channel_map(self, database=None):
+        if database is None:
+            selection = [iid for iid in self.db_tree.selection()
+                         if iid.startswith("db::")]
+            if selection:
+                path = selection[0][4:]
+                database = next((db for db in self.databases.databases
+                                 if db.path == path), None)
+        if database is None:
+            network_dbs = [db for db in self.databases.databases
+                           if db.network and not db.load_error]
+            if not network_dbs:
+                messagebox.showinfo("通道映射", "当前没有已加载的 ARXML 数据库。")
+                return
+            if len(network_dbs) > 1:
+                messagebox.showinfo(
+                    "通道映射",
+                    "已加载多个 ARXML，请先在数据库树里选中要改映射的那一个。")
+                return
+            database = network_dbs[0]
+        if not database.network:
+            messagebox.showinfo("通道映射", "DBC 没有通道概念，不需要映射。")
+            return
+        picker = ChannelMapDialog(self, database,
+                                  endpoints=self._mappable_endpoints(),
+                                  taken=self._endpoint_taken(database))
+        self.wait_window(picker)
+        if picker.result is None:
+            return
+        mapping, nodes = picker.result
+        database.set_channel_map(mapping)
+        database.set_selection(None, nodes, database.monitored_nodes)
+        self._reload_db_tree()
+        self.mark_project_dirty()
 
     def _enter_raw_mode(self):
         """原始报文模式：卸载全部数据库，只收发原始帧。"""
@@ -997,28 +1073,44 @@ class MainWindow(tb.Window):
                 role_text += f" | 监视 {monitored}"
             if database.load_error:
                 label = f"[加载失败] {short_name}"
-            elif database.network:
-                label = (f"{database.active_channel} | {role_text} | "
-                         f"{short_name} ({len(database.messages)})")
             elif database.simulated_nodes or database.monitored_nodes:
                 label = (f"{role_text} | "
                          f"{short_name} ({len(database.messages)})")
             else:
                 label = f"{short_name} ({len(database.messages)})"
             full_label = database.name
-            if database.network:
-                full_label = (f"{database.active_channel} | {role_text}" +
-                              chr(10) + database.name)
-            elif database.simulated_nodes or database.monitored_nodes:
+            if database.simulated_nodes or database.monitored_nodes:
                 full_label = role_text + chr(10) + database.name
-            endpoint = (self.capabilities.label(database.chn)
-                        if self.capabilities is not None else
-                        CHANNEL_NAMES.get(database.chn, str(database.chn)))
+            if database.network:
+                mapped = [channel for channel in database.channels
+                          if channel in database.channel_map]
+                root_text = label
+                tooltip = full_label
+            else:
+                mapped = []
+                endpoint = self._endpoint_label(database.chn)
+                root_text = f"{endpoint} | {label}"
+                tooltip = f"{endpoint} [{database.chn}]\n{full_label}"
             root = self.db_tree.insert("", END, iid=f"db::{database.path}",
-                                       text=f"{endpoint} | {label}", open=True)
-            self._db_tooltips[root] = f"{endpoint} [{database.chn}]\n{full_label}"
+                                       text=root_text, open=True)
+            self._db_tooltips[root] = tooltip
             if database.load_error:
                 continue
+            if database.network:
+                # 映射逐条列在子节点里：根节点文字过长会被树列宽截断。
+                map_root = self.db_tree.insert(
+                    root, END, open=True,
+                    text=f"通道映射 ({len(mapped)}/{len(database.channels)})")
+                for channel in mapped:
+                    self.db_tree.insert(
+                        map_root, END,
+                        text=f"{channel} → "
+                             f"{self._endpoint_label(database.channel_map[channel])}")
+                unmapped = len(database.channels) - len(mapped)
+                if unmapped:
+                    self.db_tree.insert(
+                        map_root, END, tags=("node",),
+                        text=f"未映射 {unmapped} 条（不解码）")
             node_names = (list(database.network.nodes)
                           if database.network else database.nodes)
             if node_names:
@@ -1027,13 +1119,10 @@ class MainWindow(tb.Window):
                 for node in node_names:
                     state = self._db_node_state(database, node)
                     if database.network:
-                        channel_infos = [info for info in
-                                         database.all_channel_messages
-                                         if info.channel ==
-                                         database.active_channel]
-                        tx = sum(1 for info in channel_infos
+                        infos = database.messages
+                        tx = sum(1 for info in infos
                                  if database.message_is_tx(info, [node]))
-                        rx = len(channel_infos) - tx
+                        rx = len(infos) - tx
                     else:
                         tx = sum(1 for info in database.messages
                                  if node in info.senders)
@@ -1063,17 +1152,24 @@ class MainWindow(tb.Window):
                     profiles = sorted({group.profile
                                        for group in config.groups})
                     e2e_tag = f"  [E2E {'/'.join(profiles)}]"
+                channel_tag = ""
+                tags = ()
+                if database.network and len(database.channels) > 1:
+                    channel_tag = f"  [{info.channel}]"
+                    if database.endpoint_for_channel(info.channel) is None:
+                        tags = ("unmapped",)
                 msg_iid = f"msg::{database.path}::{msg_index}"
                 node = self.db_tree.insert(
-                    messages, END, iid=msg_iid,
-                    text=f"{direction}{info.id_text()}  {info.name}{e2e_tag}")
+                    messages, END, iid=msg_iid, tags=tags,
+                    text=f"{direction}{info.id_text()}  {info.name}"
+                         f"{channel_tag}{e2e_tag}")
                 self._db_node_map[msg_iid] = (info, None)
-                for sig_index, signal in enumerate(info.signals[:200]):
-                    unit = f"  [{signal.unit}]" if signal.unit else ""
-                    sig_iid = f"{msg_iid}::sig::{sig_index}"
-                    self.db_tree.insert(node, END, iid=sig_iid,
-                                        text=f"{signal.name}{unit}")
-                    self._db_node_map[sig_iid] = (info, signal)
+                if info.signals:
+                    # 占位子节点让展开箭头出现；信号在展开时才填。
+                    # 一次把 500 条报文的信号全插进去是几万行，每次重载都要重来。
+                    self.db_tree.insert(node, END,
+                                        iid=f"{msg_iid}::placeholder",
+                                        text="…")
             if len(database.messages) > 500:
                 self.db_tree.insert(messages, END,
                                     text=f"…另有 {len(database.messages) - 500} 条")
@@ -1143,7 +1239,7 @@ class MainWindow(tb.Window):
         else:
             selected.discard(node)
             monitored.discard(node)
-        database.set_selection(database.active_channel, selected, monitored)
+        database.set_selection(None, selected, monitored)
         if state != "monitored":
             self._clear_signal_overrides_for_node(database, node)
         logger.info("节点 %s -> %s；模拟 %s；监视 %s", node, state,
@@ -1156,18 +1252,37 @@ class MainWindow(tb.Window):
         node_names = (list(database.network.nodes)
                       if database.network else database.nodes)
         monitored = set(node_names) - set(database.simulated_nodes)
-        database.set_selection(database.active_channel,
+        database.set_selection(None,
                                database.simulated_nodes, monitored)
         self._reload_db_tree()
         self.mark_project_dirty()
 
     def _clear_monitored_nodes(self, database):
-        database.set_selection(database.active_channel,
+        database.set_selection(None,
                                database.simulated_nodes, set())
         for node in list(database.nodes):
             self._clear_signal_overrides_for_node(database, node)
         self._reload_db_tree()
         self.mark_project_dirty()
+
+    def _on_db_tree_open(self, _event=None):
+        """报文行展开时才把信号插进树里。"""
+        iid = self.db_tree.focus()
+        entry = self._db_node_map.get(iid)
+        if entry is None or entry[1] is not None:
+            return
+        info = entry[0]
+        children = self.db_tree.get_children(iid)
+        if children and not children[0].endswith("::placeholder"):
+            return
+        if children:
+            self.db_tree.delete(*children)
+        for sig_index, signal in enumerate(info.signals[:200]):
+            unit = f"  [{signal.unit}]" if signal.unit else ""
+            sig_iid = f"{iid}::sig::{sig_index}"
+            self.db_tree.insert(iid, END, iid=sig_iid,
+                                text=f"{signal.name}{unit}")
+            self._db_node_map[sig_iid] = (info, signal)
 
     def _on_db_tree_right(self, event):
         iid = self.db_tree.identify_row(event.y)
@@ -1259,19 +1374,22 @@ class MainWindow(tb.Window):
                          if db.path == path), None)
         if database is None or not database.network:
             return
-        picker = NetworkDialog(self, database)
-        self.wait_window(picker)
-        if picker.result is None:
-            return
-        database.set_selection(*picker.result)
-        self._reload_db_tree()
-        self.mark_project_dirty()
+        self._edit_channel_map(database)
 
     # 给各页面用的查询接口
     def arxml_channels(self):
         channels = []
         for database in self.databases.databases:
             for channel in getattr(database, "channels", []) or []:
+                if channel not in channels:
+                    channels.append(channel)
+        return channels
+
+    def mapped_arxml_channels(self):
+        """Only channels bound to a hardware endpoint can decode frames."""
+        channels = []
+        for database in self.databases.databases:
+            for channel in database.mapped_channels:
                 if channel not in channels:
                     channels.append(channel)
         return channels
@@ -1463,7 +1581,7 @@ class MainWindow(tb.Window):
         for db in self.databases.databases:
             item = {"path": db.path, "channel": db.chn}
             if db.network:
-                item["arxml_channel"] = db.active_channel
+                item["channel_map"] = dict(db.channel_map)
             if getattr(db, "dbc_dir", None):
                 item["dbc_dir"] = db.dbc_dir
             if getattr(db, "extra_buses", None):
@@ -1502,6 +1620,7 @@ class MainWindow(tb.Window):
                 database = load_database_with_progress(
                     self, path, int(item.get("channel", 0)),
                     channel=item.get("arxml_channel"),
+                    channel_map=item.get("channel_map"),
                     nodes=item.get("nodes"),
                     monitored_nodes=item.get("monitored_nodes"),
                     ask_selection=False,
@@ -1582,7 +1701,7 @@ class MainWindow(tb.Window):
             if not self._confirm_discard():
                 return
             path = filedialog.askopenfilename(
-                title="打开工程",
+                title="打开工程", parent=self,
                 filetypes=[("BusSpy 工程", f"*{PROJECT_SUFFIX}"), ("所有文件", "*.*")])
         if not path:
             return
@@ -1618,7 +1737,7 @@ class MainWindow(tb.Window):
 
     def _save_project_as(self) -> bool:
         path = filedialog.asksaveasfilename(
-            title="工程另存为", defaultextension=PROJECT_SUFFIX,
+            title="工程另存为", defaultextension=PROJECT_SUFFIX, parent=self,
             filetypes=[("BusSpy 工程", f"*{PROJECT_SUFFIX}")])
         if not path:
             return False
@@ -1648,7 +1767,7 @@ class MainWindow(tb.Window):
             return
         path = filedialog.asksaveasfilename(
             title="导出 Trace", defaultextension=".csv",
-            initialdir=paths.trace_dir(),
+            initialdir=paths.trace_dir(), parent=self,
             filetypes=[("CSV", "*.csv")])
         if not path:
             return
@@ -2022,6 +2141,8 @@ class MainWindow(tb.Window):
         self._render_markdown(text, content)
         self._changelog_text = text
         self._apply_changelog_theme()
+        center_on_parent(top, self, width=ui_px(820, top),
+                         height=ui_px(560, top))
 
     def _apply_changelog_theme(self):
         text = getattr(self, "_changelog_text", None)
@@ -2067,9 +2188,7 @@ class MainWindow(tb.Window):
             tb.Label(frame, text=value).grid(
                 row=index, column=1, sticky="w", pady=2)
         top.update_idletasks()
-        x = self.winfo_rootx() + (self.winfo_width() - top.winfo_width()) // 2
-        y = self.winfo_rooty() + (self.winfo_height() - top.winfo_height()) // 3
-        top.geometry(f"+{max(0, x)}+{max(0, y)}")
+        center_on_parent(top, self)
 
     def _load_settings(self) -> dict:
         try:

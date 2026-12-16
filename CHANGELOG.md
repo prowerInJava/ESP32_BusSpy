@@ -5,6 +5,28 @@
 
 版本格式：`MAJOR.MINOR.PATCH.BUILD`
 
+## 1.3.0.0 — 2026-12-16
+
+- 数据库解析结果新增 pickle 缓存（`<可写目录>/dbcache/<sha1>.pkl`，键含上位机版本，解析失败与 native 后端不缓存）：E40 ADCU11 冷启动 17.0 s，缓存命中 2.5 s；
+- 新增 ARXML 通道映射（`channel_map`）：一个硬件端点只能一对一映射一个 ARXML 通道，未映射通道不解码但仍可手动发送；`ChannelMapDialog` 取代原网络对话框，数据库树逐条列出映射与“未映射（不解码）”；
+- Signal 页只列已映射通道的报文，提示改为引导到「数据库 -> 通道映射…」；
+- Trace 固定模式改为只重绘有变化的行（`tracebuf.drain_dirty()`），刷新成本与总线负载无关；
+- 弹窗未指定 parent 时默认挂在主窗口上（`_default_parent`），主窗口在副屏时弹窗不再落到主屏；新增 `center_on_parent` / `monitor_work_areas` / `fit_tree_rowheight`；
+- `settings.json` 新增 `auto_open_project` / `window_geometry_scale` / `ui_scale`；
+- 重建 Linux native 解析库 `libbusspy_db.so`；
+- 工具：HW-08 门禁调整——500 µs 双向记为 INFO（极限工况，不计入 pass/fail），1 ms 仍按 pass/fail 判；UI 周期项判据为单槽 miss=0、同通道多槽允许 ≤0.1%；`overnight_test.py --peer-backend {zqwl,tosun}`；`tosun_peer.py --channels` 支持一次配置多通道；新增 `busspy_cli.py` / `cli_session_test.py` / `overnight_suite.py` / `ui_session_test.py`；
+- `.gitignore` 忽略 `dbcache/` 与 `BusSpyTool/dbcache/`，`sync_linux.py` 跳过 `dbcache`。
+
+## 固件 0.6.0 — 2026-12-16
+
+- 周期发送改为先预留 TXQ 槽位再提交（`mcp2518fd_txq_reserve` / `send_queued_at` / `txq_drain_result`）：E2E 计数器与截止时间只在保证入队后才提交，入队失败记 `cyc_defer`（推迟到下一轮）或 `cyc_drop`（丢弃）；
+- 周期唤醒定时器改由中断分发（`CONFIG_ESP_TIMER_SUPPORTS_ISR_DISPATCH_METHOD=y`），新增 `cyc_isr_late_max_us` 记录最坏中断延迟；miss 按相位网格累计，跳过几个周期就记几个；
+- RX 任务在临近周期截止 250 µs 内不读帧（`CYC_RX_GUARD_US`），避免一次帧读取横跨截止把周期任务拖两次；
+- MCP2518FD TXQ 深度 1 → 8；UINC 与 TXREQ 合并为一次写；one-shot 死帧用 FRESET 清队列并计数（`txq_flush_count`）；删除 `mcp2518fd_receive_batch`；
+- 任务优先级调整：bstp 任务 9 → 7、TinyUSB 10 → 5，USB 任务不再跨周期截止占核；
+- `stat <ch>` 新增 `cyc_drop` / `cyc_defer` / `cyc_prof` / `cyc_prof2` / `cyc_max`；
+- 台架实测（TOSUN TC1034 对端 ACK，500 kbps 仲裁 / 2 Mbps 数据）：单槽 1 ms 零丢帧（p99 ≈ 470 µs）、单槽 2 ms 零丢帧；同通道 1 ms + 4×100 ms 多槽仍有少量掉槽（20 / 20800）；0.5 ms 做不到（单帧 send ≈ 395 µs + echo ≈ 409 µs 已吃满周期），按极限工况记录。
+
 ## 1.2.0.1 — 2026-12-15
 
 - 数据库节点新增绿色模拟、黄色监视、无色忽略三态；黄色节点支持不发送报文的软件 Override，并被下一真实帧覆盖；

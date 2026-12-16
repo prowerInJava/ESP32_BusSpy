@@ -119,14 +119,25 @@ esp_err_t mcp2518fd_reset(mcp2518fd_t *dev);
 
 esp_err_t mcp2518fd_send(mcp2518fd_t *dev, const mcp2518fd_frame_t *frame,
                         TickType_t timeout);
-/* Queue a frame and return once the TXQ accepted it, without waiting for the
- * frame to leave the queue. Waits for a free slot before writing. */
-esp_err_t mcp2518fd_send_queued(mcp2518fd_t *dev, const mcp2518fd_frame_t *frame,
-                                TickType_t timeout);
+/* Wait until the TXQ can accept one more frame and return the object address
+ * to fill. Callers that must not commit state (E2E counters, deadlines) before
+ * the frame is guaranteed to be queued reserve first, then queue at the
+ * address. The object is not held: the caller must serialize every TXQ writer
+ * until it queues. */
+esp_err_t mcp2518fd_txq_reserve(mcp2518fd_t *dev, int64_t timeout_us,
+                                uint32_t *address_out);
+/* Queue a frame into the object address returned by mcp2518fd_txq_reserve(). */
+esp_err_t mcp2518fd_send_queued_at(mcp2518fd_t *dev,
+                                   const mcp2518fd_frame_t *frame,
+                                   uint32_t user_address);
+/* Wait for a queued frame to leave the controller and report whether it went
+ * out cleanly. Releases the device mutex between samples. */
+esp_err_t mcp2518fd_txq_drain_result(mcp2518fd_t *dev, int64_t timeout_us);
+/* Number of times the TXQ had to be dropped to get past a one-shot message
+ * whose transmission already failed. */
+uint32_t mcp2518fd_txq_flush_count(mcp2518fd_t *dev);
 /* Poll the RX FIFO. Returns ESP_ERR_NOT_FOUND when no frame is pending. */
 esp_err_t mcp2518fd_receive(mcp2518fd_t *dev, mcp2518fd_frame_t *frame);
-size_t mcp2518fd_receive_batch(mcp2518fd_t *dev, mcp2518fd_frame_t *frames,
-                               size_t capacity);
 
 esp_err_t mcp2518fd_read_reg(mcp2518fd_t *dev, uint16_t address, uint32_t *value);
 esp_err_t mcp2518fd_write_reg(mcp2518fd_t *dev, uint16_t address, uint32_t value);

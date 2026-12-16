@@ -61,21 +61,36 @@ def parse_deadline(args) -> datetime:
 
 
 def start_peer(args, peer_log: Path) -> subprocess.Popen:
-    cmd = [
-        sys.executable, str(ROOT / "tools" / "zqwl_peer.py"),
-        "--port", args.peer, "--channel", "0", "--mode", "send", "--start",
-        "--id", args.peer_id, "--count", "2000000",
-        "--period-ms", str(args.peer_period_ms),
-    ]
-    if args.peer_fd:
-        cmd.append("--fd")
-    if args.peer_brs:
-        cmd.append("--brs")
-    if args.peer_extended:
-        cmd.append("--extended")
-    cmd += ["--dlc", str(args.peer_dlc)]
-    if args.peer_data:
-        cmd += ["--data", args.peer_data]
+    if args.peer_backend == "tosun":
+        # TOSUN 走 SDK 直连 USB，不是串口协议；它也不支持自定义载荷（固定递增）。
+        cmd = [
+            sys.executable, str(ROOT / "tools" / "tosun_peer.py"),
+            "--mode", "send", "--channel", "0", "--id", args.peer_id,
+            "--count", "2000000", "--interval-ms", str(args.peer_period_ms),
+        ]
+        if args.peer_fd:
+            cmd.append("--fd")
+        if args.peer_brs:
+            cmd.append("--brs")
+        if args.peer_extended:
+            cmd.append("--extended")
+        cmd += ["--dlc", str(args.peer_dlc)]
+    else:
+        cmd = [
+            sys.executable, str(ROOT / "tools" / "zqwl_peer.py"),
+            "--port", args.peer, "--channel", "0", "--mode", "send", "--start",
+            "--id", args.peer_id, "--count", "2000000",
+            "--period-ms", str(args.peer_period_ms),
+        ]
+        if args.peer_fd:
+            cmd.append("--fd")
+        if args.peer_brs:
+            cmd.append("--brs")
+        if args.peer_extended:
+            cmd.append("--extended")
+        cmd += ["--dlc", str(args.peer_dlc)]
+        if args.peer_data:
+            cmd += ["--data", args.peer_data]
     log.info("peer: %s", " ".join(cmd))
     handle = peer_log.open("w", encoding="utf-8")
     return subprocess.Popen(cmd, stdout=handle, stderr=subprocess.STDOUT,
@@ -195,6 +210,9 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--esp", default="/dev/ttyACM1")
     parser.add_argument("--peer", default="/dev/ttyACM0")
+    parser.add_argument("--peer-backend", default="zqwl",
+                        choices=("zqwl", "tosun"),
+                        help="对端适配器类型；tosun 走 SDK，不占用串口")
     parser.add_argument("--until", default="09:30",
                         help="local HH:MM; rolls to tomorrow if passed")
     parser.add_argument("--hours", type=float, default=0)

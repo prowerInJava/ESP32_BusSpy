@@ -54,8 +54,12 @@ static void cdc_line_state_cb(int itf, cdcacm_event_t *event)
 esp_err_t usb_link_start(void)
 {
     tinyusb_config_t tusb_config = TINYUSB_DEFAULT_CONFIG();
+    /* Below the cyclic tasks: at priority 10 the USB task held the core across
+     * a cyclic deadline and pushed the wake-up hundreds of microseconds late.
+     * The cyclic task only needs the bus for one send per period, so the USB
+     * task still gets the core for most of every millisecond. */
     tusb_config.task = TINYUSB_TASK_CUSTOM(
-        TINYUSB_DEFAULT_TASK_SIZE, 10, TINYUSB_DEFAULT_TASK_AFFINITY);
+        TINYUSB_DEFAULT_TASK_SIZE, 5, TINYUSB_DEFAULT_TASK_AFFINITY);
     ESP_RETURN_ON_ERROR(tinyusb_driver_install(&tusb_config), TAG,
                         "TinyUSB install failed");
 
