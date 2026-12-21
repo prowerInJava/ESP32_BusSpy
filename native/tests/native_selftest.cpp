@@ -138,7 +138,7 @@ int main(int argc, char **argv) {
                         &arxml_need, &error) == BS_OK,
           "ARXML metadata dump");
     const std::string arxml_text(arxml_json.data());
-    check(arxml_text.find("\"ecu\":\"ADCU11\"") != std::string::npos,
+    check(arxml_text.find("\"ecu\":\"ADCU\"") != std::string::npos,
           "ARXML ECU");
     check(arxml_text.find("\"name\":\"AdcuZCUCANFD1Fr34\"") !=
               std::string::npos, "ARXML TX frame");

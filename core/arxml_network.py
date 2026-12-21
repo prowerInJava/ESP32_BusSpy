@@ -9,7 +9,7 @@ enough to recover:
     channel name, frame id, FD flag, length, TX/RX direction vs. this ECU,
     sender ECU and peer ECUs
 
-The ECU extract (for example ADCU11) only contains its own frame ports, so the
+The ECU extract (for example ADCU) only contains its own frame ports, so the
 peer end of an incoming frame is taken from the frame name prefix
 (Bcm..., Pscm..., Flr...). That is the same naming convention used by the SDB.
 When a frame port path does carry an ECU instance, that name is authoritative

@@ -51,4 +51,8 @@ settings.json
 *.bsp
 !data/native/**/*.so
 
+# 测试报告与 evidence 含真实信号名与信号定义截图，仅本地保留
+docs/TEST_REPORT*
+docs/evidence/
+
 release/host/*/

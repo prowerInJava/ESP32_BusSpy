@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""Load E2E groups from the generated E40 can_lin_fr_cls ``*.py`` files.
+"""Load E2E groups from the generated legacy ``can_lin_fr_cls`` ``*.py`` files.
 
 The generated class file is data, not executable logic.  We parse it with AST
 so importing the project's generated classes (and their dependencies) is not

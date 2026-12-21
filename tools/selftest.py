@@ -460,7 +460,7 @@ def test_arxml_network():
     xml = """<?xml version="1.0" encoding="UTF-8"?>
 <AUTOSAR xmlns="http://autosar.org/schema/r4.0"><AR-PACKAGES>
 <AR-PACKAGE><SHORT-NAME>EcuInstances</SHORT-NAME><ELEMENTS>
-<ECU-INSTANCE><SHORT-NAME>ADCU11</SHORT-NAME></ECU-INSTANCE>
+<ECU-INSTANCE><SHORT-NAME>ADCU</SHORT-NAME></ECU-INSTANCE>
 </ELEMENTS></AR-PACKAGE>
 <AR-PACKAGE><SHORT-NAME>Communication</SHORT-NAME><ELEMENTS>
 <CAN-FRAME><SHORT-NAME>BcmC1Fr01</SHORT-NAME><FRAME-LENGTH>8</FRAME-LENGTH></CAN-FRAME>
@@ -471,12 +471,12 @@ def test_arxml_network():
 <CAN-CLUSTER-CONDITIONAL><PHYSICAL-CHANNELS><CAN-PHYSICAL-CHANNEL>
 <SHORT-NAME>C1</SHORT-NAME><FRAME-TRIGGERINGS>
 <CAN-FRAME-TRIGGERING><SHORT-NAME>FrTrBcmC1Fr01</SHORT-NAME>
-<FRAME-PORT-REFS><FRAME-PORT-REF>/EcuInstances/ADCU11/C1_ADCU/FramePort_In</FRAME-PORT-REF></FRAME-PORT-REFS>
+<FRAME-PORT-REFS><FRAME-PORT-REF>/EcuInstances/ADCU/C1_ADCU/FramePort_In</FRAME-PORT-REF></FRAME-PORT-REFS>
 <FRAME-REF>/Communication/Frame/BcmC1Fr01</FRAME-REF>
 <CAN-ADDRESSING-MODE>STANDARD</CAN-ADDRESSING-MODE><CAN-FD-FRAME-SUPPORT>false</CAN-FD-FRAME-SUPPORT>
 <IDENTIFIER>291</IDENTIFIER></CAN-FRAME-TRIGGERING>
 <CAN-FRAME-TRIGGERING><SHORT-NAME>FrTrAdcuC1Fr02</SHORT-NAME>
-<FRAME-PORT-REFS><FRAME-PORT-REF>/EcuInstances/ADCU11/C1_ADCU/FramePort_Out</FRAME-PORT-REF></FRAME-PORT-REFS>
+<FRAME-PORT-REFS><FRAME-PORT-REF>/EcuInstances/ADCU/C1_ADCU/FramePort_Out</FRAME-PORT-REF></FRAME-PORT-REFS>
 <FRAME-REF>/Communication/Frame/AdcuC1Fr02</FRAME-REF>
 <CAN-ADDRESSING-MODE>STANDARD</CAN-ADDRESSING-MODE><CAN-FD-FRAME-SUPPORT>true</CAN-FD-FRAME-SUPPORT>
 <IDENTIFIER>292</IDENTIFIER></CAN-FRAME-TRIGGERING>
@@ -489,7 +489,7 @@ def test_arxml_network():
             handle.write(xml)
         network = parse_arxml_network(path)
     check("channel parsed", network.channels == ["C1"], str(network.channels))
-    check("ECU parsed", network.ecu == "ADCU11", network.ecu)
+    check("ECU parsed", network.ecu == "ADCU", network.ecu)
     check("peer node parsed", "BCM" in network.nodes, str(network.nodes))
     by_name = {frame.name: frame for frame in network.frames}
     check("peer frame is RX for ADCU",
@@ -502,7 +502,7 @@ def test_arxml_network():
     system_xml = """<?xml version="1.0" encoding="UTF-8"?>
 <AUTOSAR xmlns="http://autosar.org/schema/r4.0"><AR-PACKAGES>
 <AR-PACKAGE><SHORT-NAME>EcuInstances</SHORT-NAME><ELEMENTS>
-<ECU-INSTANCE><SHORT-NAME>ADCU11</SHORT-NAME></ECU-INSTANCE>
+<ECU-INSTANCE><SHORT-NAME>ADCU</SHORT-NAME></ECU-INSTANCE>
 <ECU-INSTANCE><SHORT-NAME>ESC</SHORT-NAME></ECU-INSTANCE>
 </ELEMENTS></AR-PACKAGE>
 <AR-PACKAGE><SHORT-NAME>Communication</SHORT-NAME><ELEMENTS>
@@ -515,7 +515,7 @@ def test_arxml_network():
 <CAN-FRAME-TRIGGERING><SHORT-NAME>FrTrEscWakeUpFr01</SHORT-NAME>
 <FRAME-PORT-REFS>
 <FRAME-PORT-REF>/EcuInstances/ESC/WakeupCANFD_ESC/FramePort_Out</FRAME-PORT-REF>
-<FRAME-PORT-REF>/EcuInstances/ADCU11/WakeupCANFD_ADCU11/FramePort_In</FRAME-PORT-REF>
+<FRAME-PORT-REF>/EcuInstances/ADCU/WakeupCANFD_ADCU/FramePort_In</FRAME-PORT-REF>
 </FRAME-PORT-REFS>
 <FRAME-REF>/Communication/Frame/EscWakeUpFr01</FRAME-REF>
 <CAN-ADDRESSING-MODE>STANDARD</CAN-ADDRESSING-MODE><CAN-FD-FRAME-SUPPORT>true</CAN-FD-FRAME-SUPPORT>
@@ -539,13 +539,13 @@ def test_arxml_network():
     check("port ECU is authoritative sender", wakeup.sender == "ESC",
           wakeup.sender)
     check("ESC node discovered", "ESC" in system.nodes, str(system.nodes))
-    check("wakeup frame is RX for ADCU11", wakeup.direction == "rx",
+    check("wakeup frame is RX for ADCU", wakeup.direction == "rx",
           wakeup.direction)
     check("wakeup receivers come from in-ports",
-          wakeup.receivers == ["ADCU11"], str(wakeup.receivers))
+          wakeup.receivers == ["ADCU"], str(wakeup.receivers))
     check("ESC transmits the wakeup frame",
           frame_is_tx_for(wakeup, "ESC", system.ecu) and
-          not frame_is_tx_for(wakeup, "ADCU11", system.ecu))
+          not frame_is_tx_for(wakeup, "ADCU", system.ecu))
     if native is not None:
         native_frame = {frame["name"]: frame
                         for frame in native.get("frames", [])}["EscWakeUpFr01"]
@@ -575,7 +575,7 @@ def test_dbc_alignment():
     arxml = """<?xml version="1.0" encoding="UTF-8"?>
 <AUTOSAR xmlns="http://autosar.org/schema/r4.0"><AR-PACKAGES>
 <AR-PACKAGE><SHORT-NAME>EcuInstances</SHORT-NAME><ELEMENTS>
-<ECU-INSTANCE><SHORT-NAME>ADCU11</SHORT-NAME></ECU-INSTANCE>
+<ECU-INSTANCE><SHORT-NAME>ADCU</SHORT-NAME></ECU-INSTANCE>
 </ELEMENTS></AR-PACKAGE>
 <AR-PACKAGE><SHORT-NAME>Communication</SHORT-NAME><ELEMENTS>
 <CAN-FRAME><SHORT-NAME>BcmZCUDCANFD1NMFr</SHORT-NAME><FRAME-LENGTH>8</FRAME-LENGTH></CAN-FRAME>
@@ -585,7 +585,7 @@ def test_dbc_alignment():
 <CAN-CLUSTER-CONDITIONAL><PHYSICAL-CHANNELS><CAN-PHYSICAL-CHANNEL>
 <SHORT-NAME>ZCU_CANFD1</SHORT-NAME><FRAME-TRIGGERINGS>
 <CAN-FRAME-TRIGGERING><SHORT-NAME>FrTrBcmZCUDCANFD1NMFr</SHORT-NAME>
-<FRAME-PORT-REFS><FRAME-PORT-REF>/EcuInstances/ADCU11/ZCU_CANFD1_ADCU11/FramePort_In</FRAME-PORT-REF></FRAME-PORT-REFS>
+<FRAME-PORT-REFS><FRAME-PORT-REF>/EcuInstances/ADCU/ZCU_CANFD1_ADCU/FramePort_In</FRAME-PORT-REF></FRAME-PORT-REFS>
 <FRAME-REF>/Communication/Frame/BcmZCUDCANFD1NMFr</FRAME-REF>
 <CAN-ADDRESSING-MODE>STANDARD</CAN-ADDRESSING-MODE><CAN-FD-FRAME-SUPPORT>false</CAN-FD-FRAME-SUPPORT>
 <IDENTIFIER>1321</IDENTIFIER></CAN-FRAME-TRIGGERING>
@@ -599,13 +599,13 @@ NS_ :
 
 BS_:
 
-BU_: ESC ADCU11 ASDM
+BU_: ESC ADCU ASDM
 
 BO_ 1321 BcmZCUDCANFD1NMFr: 8 ESC
- SG_ NM_AW_ESC : 0|1@1+ (1,0) [0|1] "" ADCU11,ASDM
+ SG_ NM_AW_ESC : 0|1@1+ (1,0) [0|1] "" ADCU,ASDM
 
 BO_ 100 DbcOnlyFr01: 8 ESC
- SG_ Sig1 : 0|8@1+ (1,0) [0|255] "" ADCU11
+ SG_ Sig1 : 0|8@1+ (1,0) [0|255] "" ADCU
 
 BA_DEF_ BO_ "GenMsgCycleTime" INT 0 65535;
 BA_DEF_DEF_ "GenMsgCycleTime" 0;
@@ -618,10 +618,10 @@ NS_ :
 
 BS_:
 
-BU_: ESC ADCU11
+BU_: ESC ADCU
 
 BO_ 200 PropFr01: 8 ESC
- SG_ SigA : 0|8@1+ (1,0) [0|255] "" ADCU11
+ SG_ SigA : 0|8@1+ (1,0) [0|255] "" ADCU
 """
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -658,15 +658,15 @@ BO_ 200 PropFr01: 8 ESC
     nm = frames["BcmZCUDCANFD1NMFr"]
     check("DBC sender overrides the prefix guess", nm.sender == "ESC",
           nm.sender)
-    check("aligned frame stays RX for ADCU11", nm.direction == "rx",
+    check("aligned frame stays RX for ADCU", nm.direction == "rx",
           nm.direction)
     check("receivers merge ARXML ports with DBC",
-          nm.receivers == ["ADCU11"], str(nm.receivers))
+          nm.receivers == ["ADCU"], str(nm.receivers))
     check("cycle comes from the DBC", nm.cycle_ms == 20.0, str(nm.cycle_ms))
     check("ESC node appears", "ESC" in network.nodes, str(network.nodes))
     check("ESC transmits the wakeup frame",
           frame_is_tx_for(nm, "ESC", network.ecu) and
-          not frame_is_tx_for(nm, "ADCU11", network.ecu))
+          not frame_is_tx_for(nm, "ADCU", network.ecu))
     check("DBC-only frame added to the ARXML channel",
           "DbcOnlyFr01" in frames and
           frames["DbcOnlyFr01"].channel == "ZCU_CANFD1",
@@ -732,7 +732,7 @@ def test_native_arxml():
     path = os.path.join(os.path.dirname(os.path.dirname(
         os.path.abspath(__file__))), "native", "fixtures", "mini.arxml")
     data = scan_arxml(path)
-    check("native ARXML ecu", data.get("ecu") == "ADCU11", data.get("ecu"))
+    check("native ARXML ecu", data.get("ecu") == "ADCU", data.get("ecu"))
     check("native ARXML channels", data.get("channels") == ["ZCU_CANFD1"],
           data.get("channels"))
     check("native ARXML nodes contain BCM", "BCM" in data.get("nodes", []),

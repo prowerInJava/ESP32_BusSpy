@@ -4,7 +4,7 @@
     <AR-PACKAGE>
       <ELEMENTS>
         <ECU-INSTANCE>
-          <SHORT-NAME>ADCU11</SHORT-NAME>
+          <SHORT-NAME>ADCU</SHORT-NAME>
         </ECU-INSTANCE>
         <CAN-CLUSTER>
           <SHORT-NAME>ZCU_CANFD1</SHORT-NAME>
@@ -17,7 +17,7 @@
                     <CAN-FRAME-TRIGGERING>
                       <SHORT-NAME>FrTrAdcuZCUCANFD1Fr34</SHORT-NAME>
                       <FRAME-PORT-REFS>
-                        <FRAME-PORT-REF DEST="FRAME-PORT">/EcuInstances/ADCU11/ZCU_CANFD1_ADCU11/FramePort_Out</FRAME-PORT-REF>
+                        <FRAME-PORT-REF DEST="FRAME-PORT">/EcuInstances/ADCU/ZCU_CANFD1_ADCU/FramePort_Out</FRAME-PORT-REF>
                       </FRAME-PORT-REFS>
                       <FRAME-REF DEST="CAN-FRAME">/Communication/Frame/AdcuZCUCANFD1Fr34</FRAME-REF>
                       <CAN-ADDRESSING-MODE>STANDARD</CAN-ADDRESSING-MODE>
@@ -27,7 +27,7 @@
                     <CAN-FRAME-TRIGGERING>
                       <SHORT-NAME>FrTrBcmZCUCANFD1Fr29</SHORT-NAME>
                       <FRAME-PORT-REFS>
-                        <FRAME-PORT-REF DEST="FRAME-PORT">/EcuInstances/ADCU11/ZCU_CANFD1_ADCU11/FramePort_In</FRAME-PORT-REF>
+                        <FRAME-PORT-REF DEST="FRAME-PORT">/EcuInstances/ADCU/ZCU_CANFD1_ADCU/FramePort_In</FRAME-PORT-REF>
                       </FRAME-PORT-REFS>
                       <FRAME-REF DEST="CAN-FRAME">/Communication/Frame/BcmZCUCANFD1Fr29</FRAME-REF>
                       <CAN-ADDRESSING-MODE>STANDARD</CAN-ADDRESSING-MODE>

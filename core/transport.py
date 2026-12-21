@@ -176,10 +176,12 @@ class SerialTransport(Transport):
         if match:
             return int(match.group(1))
         location = getattr(info, "location", "") or ""
-        match = re.search(r":1\.(\d+)$", location)
-        if not match:
-            match = re.search(r":1\.(\d+)$", hwid)
-        return int(match.group(1)) if match else None
+        # Windows 的 location 形如 1-7:x.2（接口号在 x. 之后），Linux 形如 1-2:1.0
+        for text in (location, hwid):
+            match = re.search(r":(?:1|x)\.(\d+)$", text, re.IGNORECASE)
+            if match:
+                return int(match.group(1))
+        return None
 
     @staticmethod
     def list_candidates() -> List[Tuple[str, str]]:

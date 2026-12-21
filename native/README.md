@@ -76,6 +76,6 @@ cantools 45.2.0. The sample SDB chassis DBC currently reports 0 mismatches
 across 87 messages / 1082 signals / 1300 decode+encode vectors.
 
 ARXML routing parity is checked by `tools/selftest.py` on the checked-in
-`native/fixtures/mini.arxml`, and on the real 175 MB ADCU11 extract:
+`native/fixtures/mini.arxml`, and on the real 175 MB ADCU extract:
 8 channels / 20 nodes / 581 frames, 0 metadata mismatches; native scan about
 0.7 s versus about 4.0 s for the Python scanner.
