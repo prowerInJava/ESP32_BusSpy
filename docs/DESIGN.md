@@ -1027,7 +1027,7 @@ cantools 全量解码          ~75 us/帧    → 4000 帧/s 约占 30% CPU  ← 
   规则一致，`tools/arxml_meta_diff.py` 可比对。
 - ADCU 的 ARXML extract 只带本 ECU 自己的端口，对端节点要靠 DBC 才能确定。指定 DBC 目录后
   按自动化测试框架的规则对齐：报文先按名字、再按 `(frame_id, 扩展位)` 匹配；DBC 发送方
-  不含 ADCU/ASDM 时覆盖 ARXML 结果，`ASDM`/`ADCU9`/`ADCU20` 归一到本 ECU；接收方取并集；
+  不含 ADCU/ASDM 时覆盖 ARXML 结果，DBC 里的本 ECU 别名（`ECU_ALIASES`）归一到本 ECU；接收方取并集；
   ARXML 里没有的报文从 DBC 补进对应通道（跳过带 `VectFr` 的帧）；附加总线整条从 DBC 生成。
 - DBC 文件的挑选**照搬框架**：目录里第一个文件名含 `<总线>_` 的条目（排除 `.ini`）。
   superset 目录里同一条总线有几十个按 ECU 组合切出来的变体，发送方互相矛盾
@@ -1037,7 +1037,7 @@ cantools 全量解码          ~75 us/帧    → 4000 帧/s 约占 30% CPU  ← 
   （原始报文模式，Trace 只显示原始帧、发送页手填 ID/数据）。
 - 解析结果按数据库内容缓存到本机 `<可写目录>/dbcache/<sha1>.pkl`（`core/database.py`）：
   缓存键含上位机版本与解析结构版本，结构变化后旧缓存自动失效；解析失败的结果和
-  native 后端不缓存。E40 ADCU11 实测冷启动 17.0 s，缓存命中 2.5 s。
+  native 后端不缓存。ADCU 实测冷启动 17.0 s，缓存命中 2.5 s。
 
 #### 实测结果
 

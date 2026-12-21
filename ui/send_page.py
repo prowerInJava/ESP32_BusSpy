@@ -551,7 +551,7 @@ class SendPage(tb.Frame):
 
     def _load_e2e(self):
         paths = filedialog.askopenfilenames(
-            title="选择旧版 E40 E2E 生成类文件（可选，ARXML 已自动解析）",
+            title="选择旧版 E2E 生成类文件（可选，ARXML 已自动解析）",
             parent=self,
             filetypes=[("Python generated class", "*.py"),
                        ("All files", "*.*")])

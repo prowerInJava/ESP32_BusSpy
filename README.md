@@ -93,7 +93,7 @@ ESP-IDF `esp_wifi_set_max_tx_power()` 的硬件下限（单位 0.25 dBm，范围
 3. `发送` 页选择 `ARXML 通道`，再选择物理端点 **CAN-FD 1（0）** 或 **CAN-FD 2（3）**；已有报文和发送项保留各自绑定的物理通道；
 4. 点 `从数据库选…` 选择报文，再点 `信号编辑…` 修改信号物理值；
 5. ARXML 的 `END-TO-END-PROTECTION-SET` 会自动解析为 E2E 组；
-   旧 E40 `*.py` 生成类仅作为兼容数据源保留；
+   旧 `*.py` 生成类仅作为兼容数据源保留；
 6. E2E 帧周期发送时由上位机按帧更新 counter/CRC；非 E2E 帧仍由固件
    `CYC_SET` 调度。
 

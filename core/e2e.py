@@ -4,7 +4,7 @@
 
 Supported layouts:
 
-* legacy ``PROFILE_G`` (E40 generated classes): CRC over DataID + counter +
+* legacy ``PROFILE_G`` (generated legacy classes): CRC over DataID + counter +
   each protected signal value, rolling counter modulo 15;
 * standard AUTOSAR profiles 1, 2, 4, 5, 6, 7, 11 and 22.
 
@@ -13,7 +13,7 @@ The standard layouts and CRC parameters are the ones used by the
 ``tools/e2e_vectors.py`` and in ``docs/E2E_PROFILES.md``.
 
 Profile G keeps the historical "increment before write" semantics used by the
-generated E40 classes.  Standard profiles use the AUTOSAR ordering: write the
+generated legacy classes.  Standard profiles use the AUTOSAR ordering: write the
 current counter, then increment (so the first protected frame carries 0).
 """
 from __future__ import annotations

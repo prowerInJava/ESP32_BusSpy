@@ -12,7 +12,7 @@ ADCU 的 ARXML extract 只带本 ECU 自己的 frame port，对端 ECU 在文件
 
 规则与框架保持一致：
   * 报文先按名字匹配 DBC，名字查不到再按 (frame_id, 扩展位) 兜底
-  * 发送方：DBC sender 不含 ADCU/ASDM 时覆盖；ASDM/ADCU9/ADCU20 归一到本 ECU
+  * 发送方：DBC sender 不含 ADCU/ASDM 时覆盖；`ECU_ALIASES` 里的别名归一到本 ECU
   * 接收方：ARXML 端口里的接收方与 DBC receivers 取并集，别名同样归一
   * ARXML 里没有的报文从 DBC 补进对应通道（跳过带 VectFr 的帧）
 """
