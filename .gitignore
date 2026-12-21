@@ -54,5 +54,7 @@ settings.json
 # 测试报告与 evidence 含真实信号名与信号定义截图，仅本地保留
 docs/TEST_REPORT*
 docs/evidence/
+# UI 验收截图含真实节点名、帧名与信号名，仅本地保留
+docs/images/test-*/
 
 release/host/*/
