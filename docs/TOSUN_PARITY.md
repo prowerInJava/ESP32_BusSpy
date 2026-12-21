@@ -400,8 +400,10 @@ python -m BusSpyTool.tools.hw_acceptance_031 \
   --usb /dev/ttyACM0 --peer tosun \
   --tosun-serial 7035383B263B11BF \
   --arb-kbps 500 --data-kbps 2000 \
-  --out docs/evidence/0.3.1/hw
+  --out docs/evidence/hw
 ```
+
+`--out` 指向的 evidence 目录仅本地保留，不入库（截图可能含真实信号名与信号定义）。
 
 `--peer tosun` 使用 `tools/tosun_peer.py` 的 `TosunPeer`（ctypes 直连 SDK，
 FIFO 接收，过滤错误帧），默认通道 0、500 kbps / 2 Mbps、ISO CAN-FD、

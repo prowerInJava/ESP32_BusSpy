@@ -154,8 +154,8 @@ interface 2 on Linux) in a serial terminal for logs. BusSpyTool hides CDC1
 from its data-port list. Logs before USB initialization are available on
 UART0 only.
 
-See [`docs/TEST_REPORT.md`](../docs/TEST_REPORT.md) for the executed P0
-cases and results.
+Executed P0 cases and results are recorded in local-only test reports; reports and
+evidence screenshots are not tracked in git.
 
 ## Host workflow
 

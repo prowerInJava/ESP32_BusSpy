@@ -5,6 +5,10 @@
 
 版本格式：`MAJOR.MINOR.PATCH.BUILD`
 
+## 1.3.0.2 — 2026-12-21
+
+- 修复 Windows 下识别不出 CDC 接口号的问题：pyserial 的 `location` 形如 `1-7:x.2`，原解析只认 `MI_xx` 与 `:1.N`，固件日志口 CDC1 因此与协议口 CDC0 同名并列，选中日志口后设备不响应 HELLO；`SerialTransport._cdc_interface_number` 增加 `:x.N` 解析，候选列表只保留 `BusSpy USB CDC0`。
+
 ## 1.3.0.1 — 2026-12-16
 
 - ARXML 里只有帧端口、没有信号定义的对端帧，信号改从对齐用的 DBC 取（`_signal_messages` 按 `(通道, ID, 扩展位)` 记录信号来源，`decode` / `encode` 都走解析到的报文），发送页「信号编辑…」不再出现空列表；

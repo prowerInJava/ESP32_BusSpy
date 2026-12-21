@@ -135,6 +135,14 @@ Transport (抽象)
 `UdpTransport` 绑定本地端口 `port+1`，设备回包到该端口。一个 `recvfrom`
 就是一个完整 BSTP 包；解析失败整包丢弃并计数。
 
+### 4.3 候选串口识别
+
+固件一个 OTG 口枚举成两个 CDC：CDC0 是 BSTP 协议口，CDC1 是日志镜像口。
+`SerialTransport.list_candidates()` 只把 USB 接口 0 标成 `BusSpy USB CDC0`，
+其余接口的 `303a:4001/4002` 串口直接过滤；接口号依次从 `hwid` 的 `MI_xx`、
+`location` 的 `:1.N`（Linux）或 `:x.N`（Windows）解析，解析不到时仍会列出但
+不带 `CDC0` 标记。
+
 ## 5. 设备会话（core/device.py）
 
 `Device` 是 UI/CLI 看到的“一台设备”：
@@ -204,7 +212,8 @@ class Aggregate:
 ```
 
 `TraceBuffer.extend()` 在接收线程调用，只做记账；`drain_pending(limit)`
-在 UI 线程调用，`limit` 防止一次刷新插入几万行导致假死。
+在 UI 线程调用，`limit` 防止一次刷新插入几万行导致假死。固定模式另用
+`drain_dirty()` 只重绘有变化的行，刷新成本与总线负载无关。
 
 ## 7. 数据库（core/database.py）
 
@@ -219,13 +228,17 @@ class Aggregate:
   cantools/XML 解析都在后台线程，界面不会假死；
 - ARXML 额外用 `core/arxml_network.py` 轻量扫描 `CAN-CLUSTER` / `CAN-FRAME-TRIGGERING`，
   得到每个报文的通道、ID、FD、长度、相对 ECU 的 TX/RX 和报文名前缀节点；
-- ARXML 加载后弹出“选择 CAN 通道 / 模拟节点”对话框：每次只激活一个物理通道；
+- ARXML 加载后弹出「通道映射 / 模拟节点」对话框（`ui/database_dialogs.py` 的
+  `ChannelMapDialog`）：把 ARXML 通道映射到硬件端点，**一个端点只能映射一个通道**，
+  未映射的通道不解码、报文仍可在发送页手动发送；同一对话框勾选模拟节点，
   勾选 ADCU 表示发送 ADCU 报文，勾选 BCM/PSCM/FLR 等表示向 ADCU 发送这些节点的报文；
-  选择结果随工程保存，双击数据库根节点可重新选择；
+  结果随工程保存，菜单「数据库 → 通道映射…」或双击数据库根节点可重新选择；
+- 解析结果按数据库内容 pickle 缓存到 `<可写目录>/dbcache/<sha1>.pkl`；缓存键含上位机
+  版本与解析结构版本，结构变化后旧缓存自动失效，解析失败与 native 后端不缓存；
 - `CanDatabase` 的 ARXML 键是 `(channel, frame_id, is_extended)`，因此不同通道的
   相同 ID 不会互相覆盖；DBC 仍按 `(frame_id, is_extended)`；
 - `decode()` 按报文名取 cantools 对象，避免同 ID 跨通道解错；
-- 发送面板只列出当前模拟节点的 TX 报文；Trace/信号/波形仍可解码当前通道全部报文；
+- 发送面板只列出当前模拟节点的 TX 报文；Trace/信号/波形仍可解码已映射通道的全部报文；
 - 没有 `cantools` 时退化为纯 raw 模式，Trace 只显示 hex。
 
 ## 8. 模拟设备（core/mock.py）
@@ -266,7 +279,7 @@ class Aggregate:
 - 窗口布局。
 
 路径存相对工程文件的相对路径，跨盘符才退化为绝对路径。`settings.json`
-只存主题/窗口几何/界面缩放/上次串口，跟电脑走，不属于工程。
+只存主题/窗口几何/界面缩放/上次串口/是否自动打开上次工程，跟电脑走，不属于工程。
 
 ## 10.1 多显示器与界面缩放
 
