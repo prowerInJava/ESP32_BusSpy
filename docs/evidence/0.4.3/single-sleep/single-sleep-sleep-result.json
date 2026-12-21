@@ -1,8 +1,0 @@
-{
-  "variant": "single-sleep",
-  "expect_sleep": true,
-  "observed_sleep": true,
-  "monitor_seconds": 140,
-  "usb_present_after_wait": true,
-  "ok": true
-}

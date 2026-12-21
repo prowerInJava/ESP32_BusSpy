@@ -1,6 +1,0 @@
-{
-  "timestamp": "2026-12-14T18:06:22.686167+08:00",
-  "ttyACM_ports": [],
-  "usb_present": false,
-  "note": "Observed after dual-sleep serial monitor reported device disconnect"
-}
