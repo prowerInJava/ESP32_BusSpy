@@ -18,11 +18,11 @@ from tkinter import filedialog
 from typing import Dict, Optional
 
 import ttkbootstrap as tb
-from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, X, Y
+from ttkbootstrap.constants import BOTH, BOTTOM, END, LEFT, RIGHT, X, Y
 
 from BusSpyTool.core.bstp import Chn, Frame
 from BusSpyTool.core.e2e_config import load_e2e_class_file
-from BusSpyTool.ui import ui_px
+from BusSpyTool.ui import center_on_parent, ui_px
 from BusSpyTool.ui.dialogs import messagebox, simpledialog
 from BusSpyTool.ui.signal_editor import SignalEditorDialog
 from BusSpyTool.ui.trace_page import CHN_NAMES
@@ -863,7 +863,6 @@ class PickDialog(tb.Toplevel):
         self.title("选择报文")
         self.on_pick = on_pick
         self.messages = messages
-        self.geometry("560x420")
 
         self.filter_var = tk.StringVar()
         bar = tb.Frame(self, padding=8)
@@ -872,6 +871,10 @@ class PickDialog(tb.Toplevel):
         entry = tb.Entry(bar, textvariable=self.filter_var)
         entry.pack(side=LEFT, fill=X, expand=True, padx=6)
         entry.bind("<KeyRelease>", lambda _e: self._reload())
+
+        # 按钮先于列表 pack：窗口比内容矮时先保住按钮，挤压留给列表。
+        tb.Button(self, text="选择", bootstyle="primary",
+                  command=self._choose).pack(side=BOTTOM, pady=(0, 10))
 
         self.tree = tb.Treeview(self, columns=("id", "name", "dlc", "cycle"),
                                 show="headings", bootstyle="info")
@@ -883,9 +886,9 @@ class PickDialog(tb.Toplevel):
         self.tree.pack(fill=BOTH, expand=True, padx=8, pady=6)
         self.tree.bind("<Double-1>", lambda _e: self._choose())
 
-        tb.Button(self, text="选择", bootstyle="primary",
-                  command=self._choose).pack(pady=(0, 10))
         self._reload()
+        center_on_parent(self, master, width=ui_px(560, self),
+                         height=ui_px(420, self))
         self.transient(master)
         self.grab_set()
 

@@ -20,7 +20,7 @@ from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, X, Y
 
 from BusSpyTool.core.bstp import CHANNEL_NAMES, Chn
 from BusSpyTool.core.tracebuf import Aggregate, TraceBuffer
-from BusSpyTool.ui import ui_px
+from BusSpyTool.ui import style_menus, ui_px
 from BusSpyTool.ui.dialogs import simpledialog
 
 CHN_NAMES = CHANNEL_NAMES
@@ -85,6 +85,17 @@ class TracePage(tb.Frame):
                        bootstyle="round-toggle").pack(side=LEFT, padx=4)
 
         tb.Separator(bar, orient="vertical").pack(side=LEFT, fill=Y, padx=6)
+        self.export_btn = tb.Button(bar, text="导出…",
+                                    bootstyle="secondary-outline",
+                                    command=self._post_export_menu)
+        self.export_btn.pack(side=LEFT, padx=2)
+        self.export_menu = tb.Menu(self, tearoff=0)
+        self.export_menu.add_command(label="导出为 CSV…",
+                                     command=self.owner._export_csv)
+        self.export_menu.add_command(label="导出为 BLF…",
+                                     command=self.owner._export_blf)
+
+        tb.Separator(bar, orient="vertical").pack(side=LEFT, fill=Y, padx=6)
         self.info = tb.Label(bar, text="", bootstyle="secondary")
         self.info.pack(side=RIGHT)
 
@@ -118,6 +129,16 @@ class TracePage(tb.Frame):
         self.tree.tag_configure("tx", foreground="#1f8fff")
         self.tree.tag_configure("err", foreground="#e74c3c")
         self.tree.tag_configure("signal", foreground="#7a8699")
+
+    def _post_export_menu(self):
+        """导出格式在菜单里选；每一项各自打开带对应扩展名的保存对话框。"""
+        style_menus(self.export_menu, self.owner.style.colors)
+        try:
+            self.export_menu.tk_popup(
+                self.export_btn.winfo_rootx(),
+                self.export_btn.winfo_rooty() + self.export_btn.winfo_height())
+        finally:
+            self.export_menu.grab_release()
 
     def _on_header_click(self, event):
         if self.tree.identify_region(event.x, event.y) != "heading":

@@ -14,11 +14,11 @@ import tkinter as tk
 from typing import Dict, List, Optional, Tuple
 
 import ttkbootstrap as tb
-from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, X, Y
+from ttkbootstrap.constants import BOTH, BOTTOM, END, LEFT, RIGHT, X, Y
 
 from BusSpyTool.core.bstp import CHANNEL_NAMES
 from BusSpyTool.core.database import MessageInfo, SignalInfo
-from BusSpyTool.ui import ui_px
+from BusSpyTool.ui import center_on_parent, ui_px
 from BusSpyTool.ui.dialogs import messagebox, simpledialog
 from BusSpyTool.utils.logger import logger
 
@@ -550,7 +550,6 @@ class SignalPickDialog(tb.Toplevel):
     def __init__(self, master, messages: List[MessageInfo], on_pick):
         super().__init__(master)
         self.title("添加监视信号")
-        self.geometry("760x480")
         self.messages = messages
         self.on_pick = on_pick
         self._current: Optional[MessageInfo] = None
@@ -568,6 +567,10 @@ class SignalPickDialog(tb.Toplevel):
             # 控件级绑定先于 Entry 的类绑定执行，返回 "break" 就能让搜索框里的
             # Ctrl+A 全选列表而不是选中文本。
             entry.bind(sequence, self._select_all)
+
+        # 按钮先于列表 pack：窗口比内容矮时先保住按钮，挤压留给列表。
+        tb.Button(self, text="添加", bootstyle="primary",
+                  command=self._confirm).pack(side=BOTTOM, pady=10)
 
         panes = tb.Frame(self, padding=(8, 0))
         panes.pack(fill=BOTH, expand=True)
@@ -587,10 +590,9 @@ class SignalPickDialog(tb.Toplevel):
         self._bind_select_all(self.sig_list)
         self._sig_pairs = []
 
-        tb.Button(self, text="添加", bootstyle="primary",
-                  command=self._confirm).pack(pady=10)
-
         self._reload_messages()
+        center_on_parent(self, master, width=ui_px(760, self),
+                         height=ui_px(480, self))
         self.transient(master)
         self.grab_set()
 
