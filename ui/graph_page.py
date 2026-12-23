@@ -483,9 +483,10 @@ class GraphPage(tb.Frame):
                 coords.extend([x, previous])
             coords.extend([x, y])
             previous = y
-        canvas.create_line(*coords, fill=series.color,
-                           width=max(1, round(1.6 * current_ui_scale(canvas))),
-                           smooth=False)
+        # 线宽必须恒为 1：Tk 画宽线走的是另一条光栅路径，实测同样 4000 个顶点
+        # 线宽 1 只要 0.6 ms、线宽 2 就要 55 ms，175% 缩放下 60 秒窗口重绘一次
+        # 直接从 ~5 ms 涨到 500 ms 以上，UI 线程被占满、接收线程抢不到 GIL 才真丢帧。
+        canvas.create_line(*coords, fill=series.color, width=1, smooth=False)
 
     # ---------- 游标 ----------
 

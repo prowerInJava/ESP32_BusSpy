@@ -50,8 +50,9 @@ def frame_to_message(frame: Frame, channel: Optional[int] = None):
         bitrate_switch=bool(frame.brs),
         error_state_indicator=bool(frame.esi),
         is_rx=not frame.tx,
-        # BLF / ASC 的通道号按 Vector 习惯从 1 开始，端点 0 写成通道 1。
-        channel=frame.chn + 1 if channel is None else channel,
+        # python-can 写文件时自己会 +1（Vector 习惯从 1 开始），
+        # 这里给 0 起的端点号，文件里的通道号就是 端点 + 1。
+        channel=frame.chn if channel is None else channel,
         timestamp=frame.ts_us / 1e6,
     )
 
@@ -69,16 +70,16 @@ def export_blf(frames: List[Frame], path: str) -> int:
 
 # ---------- 导入 ----------
 
-def _file_channel_number(message, is_asc: bool) -> int:
-    """文件里的通道号，统一成从 1 开始。"""
+def _file_channel_number(message) -> int:
+    """文件里的通道号，统一成从 1 开始。
+
+    python-can 的 ASCReader / BLFReader 都已经减过 1（文件里的通道 1 → 0），
+    这里统一加回来；文件里写成 0 的通道是非法值，夹回 1。
+    """
     channel = getattr(message, "channel", None)
     if channel is None:
         return 1
-    channel = int(channel)
-    # ASC 读进来已经减过 1（文件里的 "Channel 1" → 0），BLF 保持文件原值。
-    if is_asc:
-        return channel + 1
-    return channel if channel >= 1 else 1
+    return max(1, int(channel) + 1)
 
 
 def _message_to_frame(message, ts_us: int, chn: int) -> Frame:
@@ -129,9 +130,9 @@ def read_log(path: str) -> LogFile:
     can = _can()
     suffix = os.path.splitext(path)[1].lower()
     if suffix == ".blf":
-        reader, is_asc = can.BLFReader(path), False
+        reader = can.BLFReader(path)
     elif suffix == ".asc":
-        reader, is_asc = can.ASCReader(path), True
+        reader = can.ASCReader(path)
     else:
         raise LogFileError(f"不支持的文件类型：{suffix or path}")
     raw = []
@@ -149,7 +150,7 @@ def read_log(path: str) -> LogFile:
     for timestamp, message in raw:
         # +1 微秒：波形页会跳过 ts_us <= 0 的帧，文件首帧正好落在 0 上。
         ts_us = max(1, int(round((timestamp - t0) * 1e6)) + 1)
-        number = _file_channel_number(message, is_asc)
+        number = _file_channel_number(message)
         items.append((ts_us, number, message))
     items.sort(key=lambda item: item[0])      # 文件里偶有乱序，回放必须按时间走
     frames = [_message_to_frame(message, ts_us, number - 1)
