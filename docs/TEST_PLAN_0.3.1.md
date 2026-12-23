@@ -1,6 +1,6 @@
 # BusSpy 0.3.1 完整测试计划（历史归档）
 
-> **本文是 0.3.1 时代的历史计划，已归档。** 当前源码版本为固件 `0.6.0`、上位机 `1.3.0.2`；
+> **本文是 0.3.1 时代的历史计划，已归档。** 当前源码版本为固件 `0.6.0`、上位机 `1.3.0.4`；
 > 当前验收判据见 [`DESIGN.md`](DESIGN.md) 第 7 节与 [`TOSUN_PARITY.md`](TOSUN_PARITY.md)，
 > 执行脚本见 `tools/hw_acceptance_031.py` / `tools/overnight_test.py`。本文的分层方法、记录
 > 要求和判定规则（PASS / FAIL / BLOCKED / NOT RUN）仍可参考，但其中的版本前提和 0.3.1

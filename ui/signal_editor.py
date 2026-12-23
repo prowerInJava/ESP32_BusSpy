@@ -7,11 +7,11 @@ import tkinter as tk
 from typing import Dict, Optional
 
 import ttkbootstrap as tb
-from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, X, Y
+from ttkbootstrap.constants import BOTH, BOTTOM, END, LEFT, RIGHT, X, Y
 
 from BusSpyTool.core.database import MessageInfo, SignalInfo
 from BusSpyTool.core.e2e import E2EConfig
-from BusSpyTool.ui import ui_px
+from BusSpyTool.ui import center_on_parent, ui_px
 from BusSpyTool.ui.dialogs import messagebox, simpledialog
 
 
@@ -32,7 +32,6 @@ class SignalEditorDialog(tb.Toplevel):
                     if guard is not None:
                         self._auto_signals.add(guard.name)
         self.title(f"编辑信号 - {message.name}")
-        self.geometry("760x520")
         self.transient(master)
         self.grab_set()
 
@@ -44,6 +43,16 @@ class SignalEditorDialog(tb.Toplevel):
         if e2e:
             tb.Label(bar, text=f"E2E: {', '.join(g.name for g in e2e.groups)}",
                      bootstyle="warning").pack(side=RIGHT)
+
+        # 底部按钮先于列表 pack：窗口比内容矮时先保住按钮，挤压留给列表。
+        bottom = tb.Frame(self, padding=8)
+        bottom.pack(side=BOTTOM, fill=X)
+        tb.Button(bottom, text="双击修改选中信号", bootstyle="secondary-outline",
+                  command=self._edit_selected).pack(side=LEFT)
+        tb.Button(bottom, text="取消", bootstyle="danger-outline",
+                  command=self.destroy).pack(side=RIGHT, padx=4)
+        tb.Button(bottom, text="编码并应用", bootstyle="primary",
+                  command=self._apply).pack(side=RIGHT, padx=4)
 
         self.tree = tb.Treeview(self, columns=("signal", "value", "unit",
                                                "range", "choices"),
@@ -58,17 +67,10 @@ class SignalEditorDialog(tb.Toplevel):
         self.tree.pack(fill=BOTH, expand=True, padx=8, pady=6)
         self.tree.bind("<Double-1>", lambda _e: self._edit_selected())
 
-        bottom = tb.Frame(self, padding=8)
-        bottom.pack(fill=X)
-        tb.Button(bottom, text="双击修改选中信号", bootstyle="secondary-outline",
-                  command=self._edit_selected).pack(side=LEFT)
-        tb.Button(bottom, text="取消", bootstyle="danger-outline",
-                  command=self.destroy).pack(side=RIGHT, padx=4)
-        tb.Button(bottom, text="编码并应用", bootstyle="primary",
-                  command=self._apply).pack(side=RIGHT, padx=4)
-
         self._load(initial)
         self._reload()
+        center_on_parent(self, master, width=ui_px(760, self),
+                         height=ui_px(520, self))
 
     def _load(self, initial: bytes):
         decoded = None

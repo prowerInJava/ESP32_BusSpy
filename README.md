@@ -37,7 +37,7 @@ ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / 
 | P0 测试计划（单路 CAN-FD） | 📋 [`docs/P0_TEST_PLAN.md`](docs/P0_TEST_PLAN.md)，内部回环 / ZQWL 对端 / 5–8 Mbps 分级；对端工具 `tools/zqwl_peer.py` |
 
 上位机与固件版本分开管理；固件版本由 `firmware/VERSION` 定义（当前 `0.6.0`），上位机版本由
-根目录 `HOST_VERSION` 定义（当前 `1.3.0.2`，变更见 [`CHANGELOG.md`](CHANGELOG.md)）；
+根目录 `HOST_VERSION` 定义（当前 `1.3.0.4`，变更见 [`CHANGELOG.md`](CHANGELOG.md)）；
 当前开发原型硬件支持 `BSP-HW-0.1.0`（单路，端点 0）和 `BSP-HW-0.2.0`（双路，端点 0/3），由设备在 `DEVICE_INFO` 中上报。
 
 ## Wi-Fi 射频（默认关闭）

@@ -32,6 +32,7 @@ from BusSpyTool.config import app_meta
 from BusSpyTool.core.bstp import CHANNEL_NAMES, Chn
 from BusSpyTool.core.database import DatabaseManager
 from BusSpyTool.core.device import Device
+from BusSpyTool.core.logfile import LogFileError, export_blf
 from BusSpyTool.core.mock import MockDevice
 from BusSpyTool.core.project import PROJECT_SUFFIX, Project
 from BusSpyTool.core.tracebuf import TraceBuffer
@@ -50,6 +51,7 @@ from BusSpyTool.ui.dialogs import messagebox
 from BusSpyTool.ui.eth_page import EthPage
 from BusSpyTool.ui.graph_page import GraphPage
 from BusSpyTool.ui.log_page import LogDock, LogPage
+from BusSpyTool.ui.replay_panel import ReplayPanel
 from BusSpyTool.ui.send_page import SendPage
 from BusSpyTool.ui.signal_page import SignalPage
 from BusSpyTool.ui.stat_page import StatPage
@@ -239,7 +241,9 @@ class MainWindow(tb.Window):
         self._build_toolbar()
 
         body = tb.Panedwindow(self, orient="horizontal")
+        self._body = body
         body.pack(fill=BOTH, expand=True, padx=8, pady=(0, 4))
+        self.replay_panel = ReplayPanel(self, self)
 
         left = tb.Labelframe(body, text="数据库", padding=4)
         self._build_db_tree(left)
@@ -285,6 +289,7 @@ class MainWindow(tb.Window):
         file_menu.add_command(label="工程另存为…", command=self._save_project_as)
         file_menu.add_separator()
         file_menu.add_command(label="导出 Trace 为 CSV…", command=self._export_csv)
+        file_menu.add_command(label="导出 Trace 为 BLF…", command=self._export_blf)
         file_menu.add_separator()
         file_menu.add_command(label="退出", command=self._on_close)
 
@@ -307,6 +312,11 @@ class MainWindow(tb.Window):
         dev_menu.add_command(label="进入下载模式…",
                              command=self._enter_download_mode)
         self._dev_menu = dev_menu
+
+        replay_menu = self._add_menu(bar, "回放")
+        replay_menu.add_command(label="导入 ASC / BLF 文件…",
+                                command=self._open_replay)
+        replay_menu.add_command(label="停止回放", command=self._stop_replay)
 
         theme_menu = self._add_menu(bar, "主题")
         self.theme_var = tk.StringVar(value=self.style.theme.name)
@@ -570,6 +580,10 @@ class MainWindow(tb.Window):
 
     def connect(self):
         if self.device is not None:
+            return
+        if self.replay_panel.active:
+            messagebox.showwarning("回放中",
+                                   "回放期间不收发总线报文，请先停止回放")
             return
         mode = self.conn_mode.get()
         try:
@@ -1797,6 +1811,64 @@ class MainWindow(tb.Window):
         self.buffer.clear()
         self._pages["trace"].rebuild()
 
+    # ---------- 回放 ----------
+
+    def feed_frames(self, frames):
+        """回放入口：和设备监听同一套分发，但不经过任何链路。
+
+        在回放线程里调用，页面回调同样不在 UI 线程，不要碰 Tk 控件。
+        """
+        self.buffer.extend(frames)
+        for callback in self._frame_listeners:
+            callback(frames)
+
+    def _replay_reset(self):
+        """回放跳转前清空历史。只在 UI 线程调用。"""
+        self.buffer.clear()
+        self._pages["trace"].rebuild()
+        self._pages["graph"].clear_data()
+
+    def begin_replay(self):
+        """回放期间不可能收发总线报文：先断开设备，再关掉「连接」入口。"""
+        self.disconnect()
+        self.connect_btn.configure(state="disabled")
+        try:
+            self._dev_menu.entryconfigure("连接", state="disabled")
+        except tk.TclError:
+            pass
+
+    def end_replay(self):
+        self.connect_btn.configure(state="normal")
+        try:
+            self._dev_menu.entryconfigure("连接", state="normal")
+        except tk.TclError:
+            pass
+
+    def _open_replay(self):
+        self.replay_panel.open_file()
+
+    def _stop_replay(self):
+        self.replay_panel.stop()
+
+    def _export_blf(self):
+        frames = self.buffer.all_frames()
+        if not frames:
+            messagebox.showinfo("没有数据", "Trace 缓冲是空的")
+            return
+        path = filedialog.asksaveasfilename(
+            title="导出 Trace 为 BLF", defaultextension=".blf",
+            initialdir=paths.trace_dir(), parent=self,
+            filetypes=[("BLF", "*.blf")])
+        if not path:
+            return
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            count = export_blf(frames, path)
+        except (LogFileError, OSError) as error:
+            messagebox.showerror("导出失败", str(error))
+            return
+        logger.info("已导出 %d 帧到 %s", count, path)
+
     def _export_csv(self):
         frames = self.buffer.all_frames()
         if not frames:
@@ -1845,6 +1917,7 @@ class MainWindow(tb.Window):
             if keys[current] != "log":
                 self._pages["log"].refresh()
             self.log_dock.refresh()
+            self.replay_panel.refresh()
             self._refresh_status()
         except Exception as error:
             logger.debug("UI tick 异常: %s", error)
@@ -2264,6 +2337,7 @@ class MainWindow(tb.Window):
     def _on_close(self):
         if not self._confirm_discard():
             return
+        self.replay_panel.stop()
         self._save_settings()
         self.disconnect()
         self.destroy()

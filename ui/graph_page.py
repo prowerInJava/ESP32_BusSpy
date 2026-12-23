@@ -18,6 +18,7 @@
 import threading
 import tkinter as tk
 from collections import deque
+from tkinter import font as tkfont
 from typing import Dict, List, Optional, Tuple
 
 import ttkbootstrap as tb
@@ -133,6 +134,7 @@ class GraphPage(tb.Frame):
         self.canvas.pack(side=LEFT, fill=BOTH, expand=True)
         self.canvas.bind("<Motion>", self._on_motion)
         self.canvas.bind("<Leave>", self._on_leave)
+        self._tip_font = tkfont.Font(family="Consolas", size=9)
 
     # ---------- 数据采集（接收线程） ----------
 
@@ -365,18 +367,65 @@ class GraphPage(tb.Frame):
         self._draw_grid(canvas, pad_l, pad_t, plot_w, plot_h,
                         t_start, t_end, axis_min, axis_max, axis_pct)
 
+        cursor_t = None
+        if self._cursor_x is not None and pad_l <= self._cursor_x <= pad_l + plot_w:
+            ratio = (self._cursor_x - pad_l) / plot_w
+            cursor_t = t_start + ratio * max(1e-9, t_end - t_start)
+
+        hints: List[Tuple[str, str]] = []
         for series in visible:
             low, high = ranges[id(series)] if per_series else (axis_min, axis_max)
             self._draw_series(canvas, series, pad_l, pad_t, plot_w, plot_h,
                               t_start, t_end, low, high)
+            if cursor_t is None:
+                continue
+            sample = self._sample_at(series, cursor_t)
+            if sample is None or sample[0] < t_start:
+                continue
+            stamp, value = sample
+            x = pad_l + (stamp - t_start) / max(1e-9, t_end - t_start) * plot_w
+            y = pad_t + plot_h - (value - low) / max(1e-9, high - low) * plot_h
+            radius = max(2, round(3 * current_ui_scale(canvas)))
+            canvas.create_oval(x - radius, y - radius, x + radius, y + radius,
+                               fill=series.color, outline="#f5f7fa")
+            unit = series.signal.unit or ""
+            hints.append((series.color,
+                          f"{series.label}  {value:g} {unit}".rstrip()))
 
-        if self._cursor_x is not None and pad_l <= self._cursor_x <= pad_l + plot_w:
+        if cursor_t is not None:
             canvas.create_line(self._cursor_x, pad_t, self._cursor_x,
                                pad_t + plot_h, fill="#5a6676", dash=(2, 2),
                                width=max(1, ui_px(1, canvas)))
-            ratio = (self._cursor_x - pad_l) / plot_w
-            stamp = t_start + ratio * max(1e-9, t_end - t_start)
-            self.readout.configure(text=f"游标 t = {stamp:.3f} s")
+            self._draw_tooltip(canvas, self._cursor_x, pad_t, cursor_t, hints)
+            self.readout.configure(text=f"游标 t = {cursor_t:.3f} s")
+
+    @staticmethod
+    def _sample_at(series, stamp):
+        """游标处的取值。曲线是阶梯线，取游标时刻之前最近的一个采样点。"""
+        before = after = None
+        for point in series.points:
+            if point[0] <= stamp:
+                before = point
+            else:
+                after = point
+                break
+        return before if before is not None else after
+
+    def _draw_tooltip(self, canvas, cursor_x, pad_t, stamp, hints):
+        lines = [(f"t = {stamp:.3f} s", "#c8d6e5")]
+        lines.extend((text, color) for color, text in hints)
+        width = max(self._tip_font.measure(text) for text, _ in lines) + 16
+        line_h = self._tip_font.metrics("linespace") + 2
+        height = line_h * len(lines) + 8
+        x = cursor_x + 14
+        if x + width > canvas.winfo_width() - 6:
+            x = cursor_x - 14 - width
+        y = pad_t + 8
+        canvas.create_rectangle(x, y, x + width, y + height,
+                                fill="#0b0f14", outline="#3a4654")
+        for index, (text, color) in enumerate(lines):
+            canvas.create_text(x + 8, y + 4 + line_h * index, anchor="nw",
+                               fill=color, font=self._tip_font, text=text)
 
     @staticmethod
     def _draw_grid(canvas, pad_l, pad_t, plot_w, plot_h,
@@ -434,9 +483,10 @@ class GraphPage(tb.Frame):
                 coords.extend([x, previous])
             coords.extend([x, y])
             previous = y
-        canvas.create_line(*coords, fill=series.color,
-                           width=max(1, round(1.6 * current_ui_scale(canvas))),
-                           smooth=False)
+        # 线宽必须恒为 1：Tk 画宽线走的是另一条光栅路径，实测同样 4000 个顶点
+        # 线宽 1 只要 0.6 ms、线宽 2 就要 55 ms，175% 缩放下 60 秒窗口重绘一次
+        # 直接从 ~5 ms 涨到 500 ms 以上，UI 线程被占满、接收线程抢不到 GIL 才真丢帧。
+        canvas.create_line(*coords, fill=series.color, width=1, smooth=False)
 
     # ---------- 游标 ----------
 

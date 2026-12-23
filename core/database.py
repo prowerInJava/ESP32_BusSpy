@@ -776,6 +776,16 @@ class DatabaseManager:
     def message_count(self) -> int:
         return sum(len(db.messages) for db in self._dbs)
 
+    def endpoints(self) -> List[int]:
+        """已加载数据库绑定的硬件端点 ID（回放通道映射用）。"""
+        found = set()
+        for database in self._dbs:
+            if database.network:
+                found.update(database.channel_map.values())
+            else:
+                found.add(database.chn)
+        return sorted(found)
+
     def add(self, path: str, chn: int = 0, progress=None,
             channel: Optional[str] = None,
             nodes: Optional[Iterable[str]] = None) -> CanDatabase:
