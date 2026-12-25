@@ -113,29 +113,60 @@ void mcp2518fd_get_rx_stats(mcp2518fd_t *dev, uint32_t *standard, uint32_t *exte
 esp_err_t mcp2518fd_set_offline(mcp2518fd_t *dev);
 bool mcp2518fd_is_offline(mcp2518fd_t *dev);
 bool mcp2518fd_is_ready(mcp2518fd_t *dev);
+/* ready && !offline && not listen-only, sampled under one lock acquisition. */
+bool mcp2518fd_can_transmit(mcp2518fd_t *dev);
 
 /* Full controller reset: reset registers, reapply timing/FIFO/TDC, Normal FD. */
 esp_err_t mcp2518fd_reset(mcp2518fd_t *dev);
 
 esp_err_t mcp2518fd_send(mcp2518fd_t *dev, const mcp2518fd_frame_t *frame,
                         TickType_t timeout);
-/* Wait until the TXQ can accept one more frame and return the object address
- * to fill. Callers that must not commit state (E2E counters, deadlines) before
- * the frame is guaranteed to be queued reserve first, then queue at the
- * address. The object is not held: the caller must serialize every TXQ writer
- * until it queues. */
-esp_err_t mcp2518fd_txq_reserve(mcp2518fd_t *dev, int64_t timeout_us,
-                                uint32_t *address_out);
-/* Queue a frame into the object address returned by mcp2518fd_txq_reserve(). */
+/* TXQ geometry: 8 objects of 8 header bytes plus the 64-byte payload. TEF is
+ * disabled, so the TXQ is allocated first and owns the first 576 bytes of
+ * message RAM; object addresses cycle inside that region. */
+#define MCP_TXQ_DEPTH 8
+#define MCP_TXQ_OBJECT_BYTES 72
+#define MCP_TXQ_REGION_BYTES (MCP_TXQ_DEPTH * MCP_TXQ_OBJECT_BYTES)
+
+/* Wait until the TXQ is empty and return the object address to fill. An empty
+ * queue is the only proof the controller offers that everything queued before
+ * it left the bus, so a caller that must not report a frame as sent serializes
+ * on it. ESP_ERR_INVALID_STATE means a message whose transmission already
+ * failed was found and the queue had to be flushed, so whatever was queued
+ * behind it is gone; ESP_ERR_TIMEOUT means the queue is still busy. Callers
+ * that must not commit state (E2E counters, deadlines) before the frame is
+ * guaranteed to be queued reserve first, then queue at the address. The object
+ * is not held: the caller must serialize every TXQ writer until it queues. */
+esp_err_t mcp2518fd_txq_reserve_when_empty(mcp2518fd_t *dev, int64_t timeout_us,
+                                          uint32_t *address_out);
+/* Wait until the TXQ has a free object and return the address to fill, without
+ * waiting for the queue to drain: a caller that keeps its own record of what
+ * it queued can pipeline several frames and only needs an empty queue to prove
+ * they all left. *empty_out reports whether the queue was already drained, which
+ * is the moment to settle that record. ESP_ERR_INVALID_STATE means a message
+ * whose transmission already failed was found and the queue had to be flushed;
+ * ESP_ERR_TIMEOUT means the queue is still full. The object is not held: the
+ * caller must serialize every TXQ writer until it queues. */
+esp_err_t mcp2518fd_txq_reserve_when_free(mcp2518fd_t *dev, int64_t timeout_us,
+                                          bool *empty_out,
+                                          uint32_t *address_out);
+/* Queue a frame into the object address returned by
+ * mcp2518fd_txq_reserve_when_empty(). */
 esp_err_t mcp2518fd_send_queued_at(mcp2518fd_t *dev,
                                    const mcp2518fd_frame_t *frame,
                                    uint32_t user_address);
 /* Wait for a queued frame to leave the controller and report whether it went
  * out cleanly. Releases the device mutex between samples. */
 esp_err_t mcp2518fd_txq_drain_result(mcp2518fd_t *dev, int64_t timeout_us);
-/* Number of times the TXQ had to be dropped to get past a one-shot message
- * whose transmission already failed. */
+/* Drop everything still queued. */
+esp_err_t mcp2518fd_txq_flush(mcp2518fd_t *dev);
+/* Number of times the TXQ had to be dropped to get past a message whose
+ * transmission already failed. */
 uint32_t mcp2518fd_txq_flush_count(mcp2518fd_t *dev);
+/* Objects discarded by those drops. */
+uint32_t mcp2518fd_txq_dropped_frames(mcp2518fd_t *dev);
+/* Number of extra TXQ status polls spent waiting for a free object. */
+uint32_t mcp2518fd_txq_spin_count(mcp2518fd_t *dev);
 /* Poll the RX FIFO. Returns ESP_ERR_NOT_FOUND when no frame is pending. */
 esp_err_t mcp2518fd_receive(mcp2518fd_t *dev, mcp2518fd_frame_t *frame);
 
@@ -146,6 +177,9 @@ esp_err_t mcp2518fd_write_reg(mcp2518fd_t *dev, uint16_t address, uint32_t value
 uint32_t mcp2518fd_debug_devinfo(mcp2518fd_t *dev);
 uint32_t mcp2518fd_debug_osc(mcp2518fd_t *dev);
 uint32_t mcp2518fd_debug_trec(mcp2518fd_t *dev);
+/* Same register, sampled under the device lock so a caller outside the CAN
+ * path can read the error state safely. */
+uint32_t mcp2518fd_trec(mcp2518fd_t *dev);
 uint32_t mcp2518fd_timestamp_us(mcp2518fd_t *dev);
 esp_err_t mcp2518fd_read_timestamp(mcp2518fd_t *dev, uint64_t *timestamp_us,
                                     uint32_t *generation);

@@ -88,6 +88,9 @@ struct mcp2518fd {
     uint32_t txqcon_base;
     uint32_t fifocon1_base;
     uint32_t txq_flush_count;
+    uint32_t txq_spin_count;
+    uint32_t txq_dropped;  /* objects discarded by a flush */
+    uint8_t txq_queued;   /* objects committed since the queue was seen empty */
 };
 
 static mcp2518fd_t s_devices[MCP2518FD_COUNT] = {
@@ -524,6 +527,8 @@ static esp_err_t configure_controller(mcp2518fd_t *dev)
     if ((err = mcp2518fd_read_reg(dev, REG_C1FIFOCON1, &dev->fifocon1_base)) != ESP_OK) return err;
     dev->txqcon_base &= ~((1u << 8) | (1u << 9) | (1u << 10));
     dev->fifocon1_base &= ~((1u << 8) | (1u << 9) | (1u << 10));
+    /* The configuration write above flushed the queue. */
+    dev->txq_queued = 0;
 
     /* Filters: clear all eight, then either program the host list or fall
      * back to a single accept-all filter on FIFO1. */
@@ -799,6 +804,8 @@ esp_err_t mcp2518fd_set_offline(mcp2518fd_t *dev)
     if (err == ESP_OK) {
         txqcon |= (1u << 10);              /* FRESET */
         err = mcp2518fd_write_reg(dev, REG_C1TXQCON, txqcon);
+        dev->txq_dropped += dev->txq_queued;
+        dev->txq_queued = 0;
     }
     if (err == ESP_OK) err = request_mode(dev, REQOP_CONFIG);
     if (err == ESP_OK) {
@@ -822,6 +829,19 @@ bool mcp2518fd_is_ready(mcp2518fd_t *dev)
 {
     if (lock_device(dev, false) != ESP_OK) return false;
     const bool value = dev->ready;
+    unlock_device(dev);
+    return value;
+}
+
+/* ready && !offline && not listen-only under a single lock acquisition: the
+ * cyclic path asks this once per frame, and three separate accessors cost
+ * three mutex round trips against the RX task. */
+bool mcp2518fd_can_transmit(mcp2518fd_t *dev)
+{
+    if (dev == NULL) return false;
+    if (lock_device(dev, false) != ESP_OK) return false;
+    const bool value = dev->ready && !dev->offline &&
+                       dev->ctrl_mode != MCP_MODE_LISTEN_ONLY;
     unlock_device(dev);
     return value;
 }
@@ -1143,7 +1163,27 @@ static esp_err_t queue_object_locked(mcp2518fd_t *dev,
     }
     txqcon |= (1u << 8) | (1u << 9); /* UINC commits, TXREQ stays asserted */
     if ((err = mcp2518fd_write_reg(dev, REG_C1TXQCON, txqcon)) != ESP_OK) return err;
+    if (dev->txq_queued < MCP_TXQ_DEPTH) {
+        dev->txq_queued++;
+    }
     return ESP_OK;
+}
+
+/* TxAttemptIF, TxError, TxLostArbitration and TxAborted mark a message whose
+ * transmission already failed. */
+#define TXQ_DEAD_MASK ((1u << 4) | (1u << 5) | (1u << 6) | (1u << 7))
+#define TXQ_NOT_FULL (1u << 0)  /* TXQNIF: at least one free object */
+#define TXQ_EMPTY (1u << 2)     /* TXQEIF: queue drained */
+
+/* Objects only enter the queue through our own UINC writes and only leave by
+ * being transmitted, so the writes since the queue was last seen empty bound
+ * how many objects can still be pending. A batch reserve uses that bound
+ * instead of one status read per frame. */
+static void note_txq_status(mcp2518fd_t *dev, uint32_t status)
+{
+    if (status & TXQ_EMPTY) {
+        dev->txq_queued = 0;
+    }
 }
 
 /* CiTXQSTA and CiTXQUA are adjacent, so one burst read covers both. */
@@ -1160,6 +1200,7 @@ static esp_err_t wait_txq_empty(mcp2518fd_t *dev, TickType_t timeout,
         if (esp_timer_get_time() - start_us >= timeout_us) break;
         esp_rom_delay_us(20);
     }
+    note_txq_status(dev, regs[0]);
     if (status_out != NULL) {
         *status_out = regs[0];
     }
@@ -1170,17 +1211,10 @@ static esp_err_t wait_txq_empty(mcp2518fd_t *dev, TickType_t timeout,
     return ESP_OK;
 }
 
-/* TxAttemptIF, TxError, TxLostArbitration and TxAborted mark a message whose
- * transmission already failed. */
-#define TXQ_DEAD_MASK ((1u << 4) | (1u << 5) | (1u << 6) | (1u << 7))
-#define TXQ_NOT_FULL (1u << 0)  /* TXQNIF: at least one free object */
-#define TXQ_EMPTY (1u << 2)     /* TXQEIF: queue drained */
-
 /* One-shot TX (RTXAT) spends its single attempt and then keeps the failed
- * message object, so the queue stalls behind it until it is overwritten. With
- * a single object that meant reusing the slot; with eight objects the queue
- * has to be dropped, otherwise everything queued behind the dead message is
- * reported as sent and never reaches the bus. */
+ * message object, so anything queued behind it stalls until it is overwritten.
+ * Callers therefore keep at most one message queued at a time and flush here
+ * when they find the failed one, which drops that message and nothing else. */
 static esp_err_t flush_txq_locked(mcp2518fd_t *dev)
 {
     uint32_t txqcon = dev->txqcon_base;
@@ -1193,6 +1227,8 @@ static esp_err_t flush_txq_locked(mcp2518fd_t *dev)
     if (err != ESP_OK) return err;
     (void)mcp2518fd_write_reg(dev, REG_C1TXQSTA, 0);
     dev->txq_flush_count++;
+    dev->txq_dropped += dev->txq_queued;
+    dev->txq_queued = 0;
     return ESP_OK;
 }
 
@@ -1207,6 +1243,7 @@ static esp_err_t acquire_txq_slot(mcp2518fd_t *dev, int64_t timeout_us,
     bool flushed = false;
     while (true) {
         if ((err = read_regs(dev, REG_C1TXQSTA, regs, 2)) != ESP_OK) return err;
+        note_txq_status(dev, regs[0]);
         if (regs[0] & TXQ_DEAD_MASK) {
             if (flushed) break;
             if ((err = flush_txq_locked(dev)) != ESP_OK) return err;
@@ -1214,6 +1251,7 @@ static esp_err_t acquire_txq_slot(mcp2518fd_t *dev, int64_t timeout_us,
             continue;
         }
         if (regs[0] & TXQ_NOT_FULL) break;
+        dev->txq_spin_count++;
         if (esp_timer_get_time() - start_us >= timeout_us) break;
         esp_rom_delay_us(20);
     }
@@ -1261,16 +1299,112 @@ esp_err_t mcp2518fd_send(mcp2518fd_t *dev, const mcp2518fd_frame_t *frame,
     return err;
 }
 
-/* The object is not reserved: the caller must serialize every TXQ writer until
- * it queues the frame, otherwise a second writer can take it in between. */
-esp_err_t mcp2518fd_txq_reserve(mcp2518fd_t *dev, int64_t timeout_us,
-                                uint32_t *address_out)
+/* Wait for an empty queue and hand back the address of the object to fill. One
+ * status burst covers both, so serializing on the queue costs no extra SPI
+ * traffic. The object is not reserved: the caller must serialize every TXQ
+ * writer until it queues the frame, otherwise a second writer can take it in
+ * between. */
+esp_err_t mcp2518fd_txq_reserve_when_empty(mcp2518fd_t *dev, int64_t timeout_us,
+                                          uint32_t *address_out)
 {
-    esp_err_t err = lock_device(dev, true);
-    if (err != ESP_OK) return err;
-    err = acquire_txq_slot(dev, timeout_us, address_out);
-    unlock_device(dev);
-    return err;
+    if (dev == NULL) return ESP_ERR_INVALID_ARG;
+    const int64_t start_us = esp_timer_get_time();
+    uint32_t regs[2] = {0, 0};
+    esp_err_t result = ESP_ERR_TIMEOUT;
+    while (true) {
+        /* Sampled under the device lock, but the lock is dropped between
+         * samples: the caller already serializes every TXQ writer, and holding
+         * it for the whole wait would keep the RX task off the SPI bus. */
+        esp_err_t err = lock_device(dev, true);
+        if (err != ESP_OK) return err;
+        err = read_regs(dev, REG_C1TXQSTA, regs, 2);
+        if (err == ESP_OK) {
+            note_txq_status(dev, regs[0]);
+        }
+        const bool dead = err == ESP_OK && (regs[0] & TXQ_DEAD_MASK) != 0;
+        const bool empty = err == ESP_OK && (regs[0] & TXQ_EMPTY) != 0;
+        if (dead) {
+            /* Whatever was queued behind the failed message is gone with it. */
+            (void)flush_txq_locked(dev);
+        }
+        unlock_device(dev);
+        if (err != ESP_OK) {
+            result = err;
+            break;
+        }
+        if (dead) {
+            result = ESP_ERR_INVALID_STATE;
+            break;
+        }
+        if (empty) {
+            result = ESP_OK;
+            break;
+        }
+        if (esp_timer_get_time() - start_us >= timeout_us) break;
+        esp_rom_delay_us(20);
+    }
+    if (address_out != NULL) {
+        *address_out = regs[1];
+    }
+    return result;
+}
+
+/* Same contract as mcp2518fd_txq_reserve_when_empty() except that it stops as
+ * soon as an object is free instead of waiting for the queue to drain, so a
+ * caller that tracks its own queued frames can overlap preparing the next frame
+ * with the controller transmitting the previous one. */
+esp_err_t mcp2518fd_txq_reserve_when_free(mcp2518fd_t *dev, int64_t timeout_us,
+                                          bool *empty_out,
+                                          uint32_t *address_out)
+{
+    if (dev == NULL) return ESP_ERR_INVALID_ARG;
+    const int64_t start_us = esp_timer_get_time();
+    uint32_t regs[2] = {0, 0};
+    esp_err_t result = ESP_ERR_TIMEOUT;
+    bool empty = false;
+    while (true) {
+        /* Sampled under the device lock and dropped between samples, like the
+         * empty-queue wait: holding it for the whole wait would keep the RX
+         * task off the SPI bus. */
+        esp_err_t err = lock_device(dev, true);
+        if (err != ESP_OK) return err;
+        err = read_regs(dev, REG_C1TXQSTA, regs, 2);
+        if (err == ESP_OK) {
+            note_txq_status(dev, regs[0]);
+        }
+        const bool dead = err == ESP_OK && (regs[0] & TXQ_DEAD_MASK) != 0;
+        const bool free_object = err == ESP_OK && (regs[0] & TXQ_NOT_FULL) != 0;
+        empty = err == ESP_OK && (regs[0] & TXQ_EMPTY) != 0;
+        if (dead) {
+            /* Whatever was queued behind the failed message is gone with it. */
+            (void)flush_txq_locked(dev);
+        }
+        if (err == ESP_OK && !dead && !free_object) {
+            dev->txq_spin_count++;
+        }
+        unlock_device(dev);
+        if (err != ESP_OK) {
+            result = err;
+            break;
+        }
+        if (dead) {
+            result = ESP_ERR_INVALID_STATE;
+            break;
+        }
+        if (free_object) {
+            result = ESP_OK;
+            break;
+        }
+        if (esp_timer_get_time() - start_us >= timeout_us) break;
+        esp_rom_delay_us(20);
+    }
+    if (empty_out != NULL) {
+        *empty_out = empty;
+    }
+    if (address_out != NULL) {
+        *address_out = regs[1];
+    }
+    return result;
 }
 
 esp_err_t mcp2518fd_send_queued_at(mcp2518fd_t *dev,
@@ -1281,6 +1415,16 @@ esp_err_t mcp2518fd_send_queued_at(mcp2518fd_t *dev,
     if (err != ESP_OK) return err;
     err = validate_frame(dev, frame);
     if (err == ESP_OK) err = queue_object_locked(dev, frame, user_address);
+    unlock_device(dev);
+    return err;
+}
+
+esp_err_t mcp2518fd_txq_flush(mcp2518fd_t *dev)
+{
+    if (dev == NULL) return ESP_ERR_INVALID_ARG;
+    esp_err_t err = lock_device(dev, false);
+    if (err != ESP_OK) return err;
+    err = flush_txq_locked(dev);
     unlock_device(dev);
     return err;
 }
@@ -1297,6 +1441,7 @@ esp_err_t mcp2518fd_txq_drain_result(mcp2518fd_t *dev, int64_t timeout_us)
         if (err != ESP_OK) return err;
         uint32_t regs[2] = {0, 0};
         err = read_regs(dev, REG_C1TXQSTA, regs, 2);
+        note_txq_status(dev, regs[0]);
         unlock_device(dev);
         if (err != ESP_OK) return err;
         status = regs[0];
@@ -1319,6 +1464,24 @@ uint32_t mcp2518fd_txq_flush_count(mcp2518fd_t *dev)
     if (dev == NULL) return 0;
     if (lock_device(dev, false) != ESP_OK) return 0;
     const uint32_t value = dev->txq_flush_count;
+    unlock_device(dev);
+    return value;
+}
+
+uint32_t mcp2518fd_txq_dropped_frames(mcp2518fd_t *dev)
+{
+    if (dev == NULL) return 0;
+    if (lock_device(dev, false) != ESP_OK) return 0;
+    const uint32_t value = dev->txq_dropped;
+    unlock_device(dev);
+    return value;
+}
+
+uint32_t mcp2518fd_txq_spin_count(mcp2518fd_t *dev)
+{
+    if (dev == NULL) return 0;
+    if (lock_device(dev, false) != ESP_OK) return 0;
+    const uint32_t value = dev->txq_spin_count;
     unlock_device(dev);
     return value;
 }
@@ -1433,6 +1596,16 @@ uint32_t mcp2518fd_debug_trec(mcp2518fd_t *dev)
 {
     uint32_t value = 0;
     (void)mcp2518fd_read_reg(dev, REG_C1TREC, &value);
+    return value;
+}
+
+uint32_t mcp2518fd_trec(mcp2518fd_t *dev)
+{
+    if (dev == NULL) return 0;
+    if (lock_device(dev, false) != ESP_OK) return 0;
+    uint32_t value = 0;
+    (void)mcp2518fd_read_reg(dev, REG_C1TREC, &value);
+    unlock_device(dev);
     return value;
 }
 

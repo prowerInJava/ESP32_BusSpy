@@ -30,8 +30,14 @@ void oled_draw_line(int x0, int y0, int x1, int y1);
 /* Right-align text ending at right_x. */
 void oled_draw_text_right(const char *text, int right_x, int y);
 
-/* Push the whole framebuffer to the panel. */
+/* Push the framebuffer to the panel. Only pages whose content changed since
+ * the last flush are written; the first flush after oled_init() and every
+ * oled_fill() write all of them. */
 esp_err_t oled_flush(void);
+
+/* Pages written and time spent in the most recent oled_flush(). */
+uint8_t oled_last_pages(void);
+uint32_t oled_last_flush_us(void);
 
 /* Set SSD1306 contrast (0x00..0x7F); used for the low-brightness sleep screen. */
 esp_err_t oled_set_contrast(uint8_t value);
