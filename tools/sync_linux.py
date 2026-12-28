@@ -80,6 +80,7 @@ SKIP_DIRS = {
     "dist",
     "dist-win",
     "build-win",
+    "target",  # Rust 构建产物（数 GB），Linux 端用不到
     "node_modules",
     "dbcache",  # 解析缓存按本机绝对路径做键，换台机器就是废数据
 }

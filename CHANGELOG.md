@@ -5,6 +5,17 @@
 
 版本格式：`MAJOR.MINOR.PATCH.BUILD`
 
+## 1.3.0.5 — 2026-12-28
+
+- 上位机由 Python 版改为 Rust 版（`busspy-app`）并首次入库，源码在 `rust/`（workspace：`crates/core` 业务核心 + `crates/app` 界面与命令行）；
+- 打包形态由 PyInstaller onedir 改为单可执行文件：包内顶层 `BusSpyTool/` 只含 `busspy-app`（Windows 为 `busspy-app.exe`）、`HOST_VERSION`、`CHANGELOG.md`，不再有 `_internal/`。构建、打包与部署步骤见 [`docs/HOST_RELEASE.md`](docs/HOST_RELEASE.md)，原 Python 打包步骤作废；
+- 版本号有两个必须同步的来源：仓库根目录 `HOST_VERSION` 与 `rust/crates/core/src/meta.rs` 的 `HOST_VERSION` 常量，只改一处会让 `busspy-core` 单测 `meta::tests::host_version_matches_repo_file` 失败；
+- 工程文件改为目录形态 + `dbcache/db*.json` 快照（`PROJECT_VERSION` = 3），读入更高版本会提示部分配置可能被忽略；Python 原版打开会告警，两版工程文件不能互操作；
+- `settings.json` 字段与 Python 原版不互通，替换部署后建议删除旧文件让新版重建；
+- BLF 时间基准改用整数纳秒（`TIME_ONE_NANS`）；
+- 已知缺口（与 Python 原版相比）：`gui/dbdlg.rs` 与 `gui/msgbox.rs` 已实现但未在 `gui/mod.rs` 接线，数据库加载仍是「直接选一个文件、通道号硬编码 0」，通道映射弹窗只能选不能手填；未保存确认、保存失败、原始报文模式、导出失败与空缓冲、导入失败等提示缺失；回放停止会清空缓冲（Python 原版保留），回放期间未置灰连接入口；
+- 上位机安装包只保留本地、不入库；固件包才入库。
+
 ## 固件 0.7.0 — 2026-12-25
 
 - 周期发送改为有界流水线：最多 6 帧在途（`CYC_INFLIGHT_MAX`，小于 TXQ 深度 8，保证总线探测仍能找到空对象），下一帧的 SPI 准备与上一帧上总线重叠；只有控制器报告队列为空才结算为「已发出」，`tx_frames`、总线占用时间、抖动样本与回显都在结算时记账；队列里出现已发送失败的对象或被冲掉时整批按丢弃结算，没上总线的帧不再算进 `tx` 与回显；等待 TXQ 空槽期间释放设备锁，不挡 RX；新增 `mcp2518fd_txq_reserve_when_free`（一次突发读 `CiTXQSTA`+`CiTXQUA`，遇到死对象冲队列并返回 `ESP_ERR_INVALID_STATE`），移除 `txq_reserve` / `txq_reserve_batch` / `txq_lock` / `txq_unlock`；

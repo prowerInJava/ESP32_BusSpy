@@ -47,6 +47,9 @@ dist-win/
 
 native/build/
 *.pyd
+# Rust 上位机的构建输出
+rust/target/
+rust/**/*.rs.bk
 settings.json
 *.bsp
 !data/native/**/*.so
