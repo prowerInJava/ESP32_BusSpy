@@ -29,15 +29,15 @@ ESP32-S3 + CAN 控制器构建的多总线分析与仿真工具，**仿 CANoe / 
 | BSTP 协议 / 传输层 / 数据库 | ✅ 已实现；以目标 commit 的回归结果为准 |
 | 模拟设备 | ✅ 可用，**无硬件也能完整演示** |
 | 信号收发 / E2E | ✅ 发送页支持按 DBC/ARXML 报文编辑信号、编码为原始帧；E2E 从 ARXML `END-TO-END-PROTECTION-SET` 自动解析，旧式 G 与标准 Profile 1/2/4/5/6/7/11/22 的 TX Protect/RX Check 已接入，含 `Fault=crc/counter` 注入、counter 连续性检查与参考向量；固件周期槽支持 P01/P11 pre-TX。详见 [`docs/E2E_PROFILES.md`](docs/E2E_PROFILES.md) |
-| ESP32 固件 | 🧪 双 MCP2518FD 软件适配完成，固件 `0.6.0` 提供 single/dual × sleep/no-sleep 四个构建变体；双路内部 Loopback、端点 0/3、独立状态和 `clock_valid=True` 已验证。同星 TC1034 对端台架实测（500 kbps 仲裁 / 2 Mbps 数据）：单槽 1 ms、2 ms 零丢帧；同通道 1 ms + 4×100 ms 多槽仍有少量掉槽（20 / 20800）；0.5 ms 做不到，按极限工况记录。外部总线长时验收仍待完成 |
+| ESP32 固件 | 🧪 双 MCP2518FD 软件适配完成，固件 `0.7.0` 提供 single/dual × sleep/no-sleep 四个构建变体；双路内部 Loopback、端点 0/3、独立状态和 `clock_valid=True` 已验证。0.7.0 内部回环实测（硬件过滤挡掉自收帧，各 20 s）：单槽 1 ms ep0 / ep3 miss 0（p99 667 / 523 µs），1 ms + 4×100 ms 丢帧 0.056% / 0.009%（判据 ≤ 0.1%），单槽 500 µs 交付率 0.67 只记录。外部总线最近一次实测为 0.6.0（同星 TC1034 对端，500 kbps 仲裁 / 2 Mbps 数据）：单槽 1 ms、2 ms 零丢帧，1 ms + 4×100 ms 掉槽 20 / 20800；0.7.0 尚未在外部总线重测，长时验收仍待完成 |
 | 多路 CAN / W5500 | ⏳ 双路 CAN-FD 的固件、上位机和协议适配完成，同星基础收发通过；另外 3 路 CAN2.0B、W5500 固件、并发负载与双路硬件长时验收仍未完成 |
-| ASC/BLF 录制 | ⏳ 目前只有有限 Trace 缓冲导出 CSV；实时 ASC 尚未实现，BLF 读写范围未决定 |
+| ASC/BLF 录制 | ⏳ Trace 可导出 CSV / BLF，外部 ASC / BLF 可导入回放；实时 ASC 录制尚未实现 |
 | 构建/烧录环境 | Linux 工作站见 [`docs/LINUX_WORKSTATION.md`](docs/LINUX_WORKSTATION.md)；macOS 使用 [`docs/MACOS_BUILD_FLASH.md`](docs/MACOS_BUILD_FLASH.md)，支持 ESP-IDF v6.1.1 |
 | 能力基线（对齐同星 CAN-FD） | 📋 [`docs/TOSUN_PARITY.md`](docs/TOSUN_PARITY.md)，含 IniMap 反编译结论与分阶段验收 |
 | P0 测试计划（单路 CAN-FD） | 📋 [`docs/P0_TEST_PLAN.md`](docs/P0_TEST_PLAN.md)，内部回环 / ZQWL 对端 / 5–8 Mbps 分级；对端工具 `tools/zqwl_peer.py` |
 
-上位机与固件版本分开管理；固件版本由 `firmware/VERSION` 定义（当前 `0.6.0`），上位机版本由
-根目录 `HOST_VERSION` 定义（当前 `1.3.0.4`，变更见 [`CHANGELOG.md`](CHANGELOG.md)）；
+上位机与固件版本分开管理；固件版本由 `firmware/VERSION` 定义（当前 `0.7.0`），上位机版本由
+根目录 `HOST_VERSION` 定义（当前 `1.3.0.5`，变更见 [`CHANGELOG.md`](CHANGELOG.md)）；
 当前开发原型硬件支持 `BSP-HW-0.1.0`（单路，端点 0）和 `BSP-HW-0.2.0`（双路，端点 0/3），由设备在 `DEVICE_INFO` 中上报。
 
 ## Wi-Fi 射频（默认关闭）
@@ -125,14 +125,15 @@ python -m BusSpyTool.tools.uitest --seconds 10 --tab 1 --autograph 6 \
 
 ## 上位机可执行文件
 
-Windows / Linux 用 PyInstaller 打 onedir 包：
+Rust 版上位机 `busspy-app`，构建、打包与部署步骤见 [`docs/HOST_RELEASE.md`](docs/HOST_RELEASE.md)。
 
 ```bash
-python tools/build_exe.py
+cargo build --release -p busspy-app
 ```
 
-产物在 `release/host/<platform>/BusSpyTool/`，版本来自 `HOST_VERSION`；
-Release 压缩包为 `release/host/BusSpyTool-<version>-<platform>.zip`。
+产物 `rust/target/release/busspy-app`（Windows 为 `busspy-app.exe`），
+包名 `release/host/BusSpyTool-<version>-<platform>.zip`，版本来自 `HOST_VERSION`。
+Python 原版（PyInstaller onedir）的打包步骤已作废。
 
 ## 界面
 

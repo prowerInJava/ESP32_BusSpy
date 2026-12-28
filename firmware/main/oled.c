@@ -7,6 +7,7 @@
 #include "board.h"
 #include "driver/i2c_master.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 
 #define OLED_I2C_ADDRESS_1 0x3C
 #define OLED_I2C_ADDRESS_2 0x3D
@@ -16,6 +17,13 @@ static const char *TAG = "busspy_oled";
 static i2c_master_bus_handle_t s_bus;
 static i2c_master_dev_handle_t s_panel;
 static uint8_t s_framebuffer[OLED_WIDTH * OLED_PAGES];
+/* What the panel is known to show. A page is only rewritten when it differs,
+ * so a status refresh writes the two or three pages its text touches instead
+ * of all eight. */
+static uint8_t s_shadow[OLED_WIDTH * OLED_PAGES];
+static bool s_shadow_valid;
+static uint8_t s_last_pages;
+static uint32_t s_last_flush_us;
 
 static const uint8_t *font_glyph(char character)
 {
@@ -201,8 +209,18 @@ esp_err_t oled_flush(void)
 {
     uint8_t packet[OLED_WIDTH + 1];
     packet[0] = 0x40;
+    const int64_t start_us = esp_timer_get_time();
+    /* Until the panel has been written end to end we cannot know what it
+     * shows, so the first flush after init or a fill sends every page. */
+    const bool full = !s_shadow_valid;
+    uint8_t written = 0;
 
     for (uint8_t page = 0; page < OLED_PAGES; page++) {
+        uint8_t *page_buffer = &s_framebuffer[page * OLED_WIDTH];
+        uint8_t *page_shadow = &s_shadow[page * OLED_WIDTH];
+        if (!full && memcmp(page_buffer, page_shadow, OLED_WIDTH) == 0) {
+            continue;
+        }
         esp_err_t err = send_command((uint8_t)(0xB0 | page));
         if (err != ESP_OK) {
             return err;
@@ -211,13 +229,28 @@ esp_err_t oled_flush(void)
             (err = send_command(0x10)) != ESP_OK) {
             return err;
         }
-        memcpy(&packet[1], &s_framebuffer[page * OLED_WIDTH], OLED_WIDTH);
+        memcpy(&packet[1], page_buffer, OLED_WIDTH);
         err = i2c_master_transmit(s_panel, packet, sizeof(packet), -1);
         if (err != ESP_OK) {
             return err;
         }
+        memcpy(page_shadow, page_buffer, OLED_WIDTH);
+        written++;
     }
+    s_shadow_valid = true;
+    s_last_pages = written;
+    s_last_flush_us = (uint32_t)(esp_timer_get_time() - start_us);
     return ESP_OK;
+}
+
+uint8_t oled_last_pages(void)
+{
+    return s_last_pages;
+}
+
+uint32_t oled_last_flush_us(void)
+{
+    return s_last_flush_us;
 }
 
 esp_err_t oled_set_contrast(uint8_t value)
@@ -240,6 +273,9 @@ void oled_clear_buffer(void)
 esp_err_t oled_fill(uint8_t pattern)
 {
     memset(s_framebuffer, pattern, sizeof(s_framebuffer));
+    /* The panel may still hold an image this firmware never wrote, so a fill
+     * has to overwrite every page even where the shadow claims a match. */
+    s_shadow_valid = false;
     return oled_flush();
 }
 
@@ -306,5 +342,6 @@ esp_err_t oled_init(void)
     }
 
     ESP_LOGI(TAG, "OLED detected at I2C address 0x%02X", address);
+    s_shadow_valid = false;
     return ESP_OK;
 }

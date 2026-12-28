@@ -5,6 +5,45 @@
 
 版本格式：`MAJOR.MINOR.PATCH.BUILD`
 
+## 1.3.0.5 — 2026-12-28
+
+- 上位机由 Python 版改为 Rust 版（`busspy-app`）并首次入库，源码在 `rust/`（workspace：`crates/core` 业务核心 + `crates/app` 界面与命令行）；
+- 打包形态由 PyInstaller onedir 改为单可执行文件：包内顶层 `BusSpyTool/` 只含 `busspy-app`（Windows 为 `busspy-app.exe`）、`HOST_VERSION`、`CHANGELOG.md`，不再有 `_internal/`。构建、打包与部署步骤见 [`docs/HOST_RELEASE.md`](docs/HOST_RELEASE.md)，原 Python 打包步骤作废；
+- 版本号有两个必须同步的来源：仓库根目录 `HOST_VERSION` 与 `rust/crates/core/src/meta.rs` 的 `HOST_VERSION` 常量，只改一处会让 `busspy-core` 单测 `meta::tests::host_version_matches_repo_file` 失败；
+- 工程文件改为目录形态 + `dbcache/db*.json` 快照（`PROJECT_VERSION` = 3），读入更高版本会提示部分配置可能被忽略；Python 原版打开会告警，两版工程文件不能互操作；
+- `settings.json` 字段与 Python 原版不互通，替换部署后建议删除旧文件让新版重建；
+- BLF 时间基准改用整数纳秒（`TIME_ONE_NANS`）；
+- 已知缺口（与 Python 原版相比）：`gui/dbdlg.rs` 与 `gui/msgbox.rs` 已实现但未在 `gui/mod.rs` 接线，数据库加载仍是「直接选一个文件、通道号硬编码 0」，通道映射弹窗只能选不能手填；未保存确认、保存失败、原始报文模式、导出失败与空缓冲、导入失败等提示缺失；回放停止会清空缓冲（Python 原版保留），回放期间未置灰连接入口；
+- 上位机安装包只保留本地、不入库；固件包才入库。
+
+## 固件 0.7.0 — 2026-12-25
+
+- 周期发送改为有界流水线：最多 6 帧在途（`CYC_INFLIGHT_MAX`，小于 TXQ 深度 8，保证总线探测仍能找到空对象），下一帧的 SPI 准备与上一帧上总线重叠；只有控制器报告队列为空才结算为「已发出」，`tx_frames`、总线占用时间、抖动样本与回显都在结算时记账；队列里出现已发送失败的对象或被冲掉时整批按丢弃结算，没上总线的帧不再算进 `tx` 与回显；等待 TXQ 空槽期间释放设备锁，不挡 RX；新增 `mcp2518fd_txq_reserve_when_free`（一次突发读 `CiTXQSTA`+`CiTXQUA`，遇到死对象冲队列并返回 `ESP_ERR_INVALID_STATE`），移除 `txq_reserve` / `txq_reserve_batch` / `txq_lock` / `txq_unlock`；
+- `cyc_defer` 修正为「每次到期只记一次」：同一帧在后续 pass 里继续到期不再重复累加（原来每次 pass 都加一遍，导致 800~1000/s 的虚高）；
+- 新增总线无应答保护：控制器进入 error-passive / bus-off（TEC 或 REC ≥ 128，或 TREC 错误位）或总线探测失败时暂停周期发送、清空 TXQ、重新对齐截止时间，统计 `cyc_suspend_count` / `cyc_suspend_us`，恢复后继续；`cyc_miss` 等计数器改为饱和累加，不再无界增长；
+- 每通道周期槽位 32 → 128（`MAX_CYC_SLOTS`）；每轮 pass 的两次全表遍历同时限制在实际使用的槽位范围内（`cyc_scan_limit`），否则 128 槽的遍历本身比发一帧还贵，单槽 1 ms 的每轮开销会多出约 230 µs；
+- STAT 的 `uptime_us` 改用设备真实运行时间（原来填的是主时钟，会被上位机当运行时长与速率基准）；STAT 尾部追加 `cyc_defer` / `cyc_drop` / `txq_flush` / `txq_dropped` / `cyc_reject` / `proto_reject` / `cyc_suspend_ms` 与挂起标志位（上位机按长度容错解析，追加字段不影响旧解析）；
+- 之前静默的失败改为可见：槽位表满、未知槽位、通道未就绪、周期记录被截断或超长、包版本不符或负载超过 `BSTP_MAX_PAYLOAD`（512）都计数并限频告警（`cyc_reject` / `proto_reject`），RX 循环遇到超长包按整包头跳过而不是逐字节重同步；
+- 总线探测（`0x7F0`）：确认窗口 3 ms → 8 ms；排空超时按「无法判定」处理——周期帧会排在探测帧后面，超时不再误判成探测失败而挂起健康的通道；通道健康且正在发周期帧时探测让位（周期帧离队本身就是有应答的证据），一旦出现故障、挂起或探测失败计数立即恢复探测；
+- 修正每通道时钟映射：映射快照补上 ESP 参考时刻（`clock_sync_map_t.esp_ref`）。第二通道原来拿控制器 TBC 当 ESP 参考做换算，到期判定整体偏移，表现为第二通道交付率只有 0.84；修正后与第一通道一致；
+- OLED 脏页刷新：只写变化的页，新增 `oled_last_pages()` / `oled_last_flush_us()` 可查；台架实测状态刷新 8 页 → 4 页、约 30 ms → 15.3 ms。I2C 仍是 400 kHz：1 MHz 只需改 `OLED_I2C_FREQUENCY_HZ` 一行，但超出 SSD1306 数据手册的 400 kHz 上限，且台架上无法目视确认面板是否正常显示，所以没有改。
+
+台架实测（内部回环，Linux 真实硬件，固件 0.7.0 终版）：
+
+- 同通道 12 槽（8×10 ms + 2×5 ms + 2×2 ms，约 2200 帧/秒，硬件过滤挡掉自收帧）交付率中位数：0.6.0 为 ep0 0.8965 / ep3 0.9659；0.7.0 串行版（一次只排一帧）为 ep0 0.8524 / ep3 0.7122；0.7.0 流水线版（时钟映射修正前）为 ep0 0.9964 / ep3 0.8432；0.7.0 终版为 ep0 0.9966 / ep3 0.9997；
+- 验收场景（硬件过滤挡掉自收帧，各 20 s）：单槽 1 ms ep0 miss 0、ep3 miss 0（p99 667 / 523 µs）；1 ms + 4×100 ms 丢帧 ep0 12/21509 = 0.056%、ep3 2/21560 = 0.009%（判据 ≤ 0.1%）；单槽 500 µs 交付率 0.67，只记录不作验收项；
+- 不加硬件过滤（自收帧也经 SPI 读回）时同一批用例会变差：单槽 1 ms ep0 miss 12、ep3 miss 2（20 s），12 槽 ep0 丢帧 1.4%，且 ep3 上位机链路饱和（回显丢 4.3 万帧）。原因是同一控制器上 RX 读回与 TX 抢 SPI 和设备锁，属于已知限制；
+- 冒烟：单槽 10 ms 的 miss / defer / drop 全 0；128 槽全部生效、第 129 个可见拒绝（`cyc_reject` +1）；越限与截断报文可见且会话存活；无 ACK 时挂起、`tx` 与 `miss` 冻结、计数器有界；回到回环后自动恢复。
+
+
+## 固件 0.6.1 — 2026-12-24
+
+- 周期发送路径去掉「固定 1000 µs 预算内 break」：同一相位同时到期的槽位在一轮 pass 内全部处理，只保留 4 ms 兜底（`CYC_PASS_CAP_US`），并按 `cyc_rr` 轮转起始位置，兜底触发时不再固定饿死同一批槽；
+- 每轮 pass 只取一次时钟映射快照和一次控制器状态判定（新增 `clock_sync_snapshot` / `clock_sync_map_esp_to_mcp` / `clock_sync_map_mcp_to_esp` 与单锁的 `mcp2518fd_can_transmit`），不再每帧重复取自旋锁并做 double 换算；
+- 计数器、极值与抖动样本改为 pass 级累加、末尾一次临界区提交，`rgb_status_note_tx()` 改为每 pass 一次；
+- 新增诊断：`cyc_commit_us` / `cyc_commit_max_us`（提交截止时间与 E2E 的耗时）、`txq_spin`（等待 TXQ 空槽的额外轮询次数），`stat <ch>` 的 `cyc_prof2` / `cyc_max` 同步扩展；
+- 台架实测数据待刷写后补录。
+
 ## 1.3.0.4 — 2026-12-23
 
 - 修复波形页在大窗口下严重卡顿：Tk 画宽线走另一条光栅路径，实测同样 4000 个顶点线宽 1 只要 0.6 ms、线宽 2 要 55 ms，175% 缩放下 60 秒窗口重绘一次从约 5 ms 涨到 500 ms 以上，UI 线程被占满、接收线程抢不到 GIL 才真丢帧；曲线线宽恒为 1；

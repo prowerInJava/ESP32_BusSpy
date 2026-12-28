@@ -208,6 +208,44 @@ int64_t clock_sync_mcp_to_esp(uint64_t mcp_us)
     return out > 0 ? out : 0;
 }
 
+bool clock_sync_snapshot(unsigned index, clock_sync_map_t *out)
+{
+    if (out == NULL) {
+        return false;
+    }
+    const int64_t now = esp_timer_get_time();
+    taskENTER_CRITICAL(&s_lock);
+    const clock_mapping_t *map = index == 0 ? &s_master : &s_follower;
+    out->valid = index < MCP2518FD_COUNT && fresh(&s_master, now) &&
+                 (index == 0 || fresh(&s_follower, now));
+    out->local_ref = map->local_ref;
+    out->master_ref = map->master_ref;
+    out->esp_ref = map->sampled_at;
+    out->master_per_local = map->master_per_local;
+    taskEXIT_CRITICAL(&s_lock);
+    return out->valid;
+}
+
+int64_t clock_sync_map_esp_to_mcp(const clock_sync_map_t *map, int64_t esp_us)
+{
+    if (map == NULL || !map->valid || esp_us <= 0) {
+        return 0;
+    }
+    const int64_t out = map->master_ref +
+        (int64_t)(((int64_t)esp_us - map->esp_ref) * map->master_per_local);
+    return out > 0 ? out : 0;
+}
+
+int64_t clock_sync_map_mcp_to_esp(const clock_sync_map_t *map, uint64_t mcp_us)
+{
+    if (map == NULL || !map->valid || mcp_us == 0) {
+        return 0;
+    }
+    const int64_t out = map->esp_ref +
+        (int64_t)(((int64_t)mcp_us - map->master_ref) / map->master_per_local);
+    return out > 0 ? out : 0;
+}
+
 void clock_sync_get_status(clock_sync_status_t *out)
 {
     if (out == NULL) {
