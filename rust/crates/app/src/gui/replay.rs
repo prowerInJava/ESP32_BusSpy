@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use busspy_core::bstp::{self, Frame};
 use busspy_core::logfile::{read_log, LogFile, ReplayPlayer};
-use egui::{Align, Layout, RichText, Ui};
+use egui::{Align, Layout, RichText, Ui, Vec2};
 
+use super::filer::{FileFilter, FileMode, FileOutcome, FilePicker, FileRequest};
 use super::theme::{self, DANGER, INFO, SECONDARY};
 
 /// 回放线程里调用，签名与设备监听一致。
@@ -91,8 +92,11 @@ pub struct ReplayPanel {
     looped: bool,
     dragging: bool,
     pending_index: usize,
+    picker: FilePicker,
+    endpoints: Vec<u32>,
     dialog: Option<ChannelDialog>,
     message: Option<String>,
+    error: Option<String>,
 }
 
 impl ReplayPanel {
@@ -105,8 +109,11 @@ impl ReplayPanel {
             looped: false,
             dragging: false,
             pending_index: 0,
+            picker: FilePicker::new(),
+            endpoints: Vec::new(),
             dialog: None,
             message: None,
+            error: None,
         }
     }
 
@@ -120,27 +127,37 @@ impl ReplayPanel {
         self.message.take()
     }
 
-    /// 弹文件对话框并读日志；确认通道映射后由 `dialogs` 真正开始回放。
-    pub fn open_file(&mut self, endpoints: &[u32]) -> Result<(), String> {
-        let mut dialog = rfd::FileDialog::new()
-            .set_title("导入 ASC / BLF 回放")
-            .add_filter("CAN 日志", &["asc", "blf"])
-            .add_filter("ASC", &["asc"])
-            .add_filter("BLF", &["blf"]);
+    /// 导入失败留给主代理写日志的一行字。
+    pub fn take_error(&mut self) -> Option<String> {
+        self.error.take()
+    }
+
+    /// 弹应用内文件选择器；选完在 `dialogs` 里读日志并确认通道映射。
+    pub fn request_open(&mut self, endpoints: &[u32]) {
+        self.endpoints = endpoints.to_vec();
         let directory = crate::paths::writable_dir().join("trace");
-        if directory.is_dir() {
-            dialog = dialog.set_directory(directory);
-        }
-        let Some(path) = dialog.pick_file() else {
-            return Ok(());
-        };
-        let log = read_log(&path).map_err(|error| error.to_string())?;
-        self.dialog = Some(ChannelDialog::new(log, endpoints));
-        Ok(())
+        self.picker.open(
+            FileRequest::new("导入 ASC / BLF 回放", FileMode::OpenFile)
+                .filters(vec![
+                    FileFilter::new("CAN 日志", &["asc", "blf"]),
+                    FileFilter::new("ASC", &["asc"]),
+                    FileFilter::new("BLF", &["blf"]),
+                    FileFilter::all_files(),
+                ])
+                .start_dir(directory.is_dir().then_some(directory)),
+        );
     }
 
     /// 通道映射对话框；没有待确认的日志时什么都不画。
     pub fn dialogs(&mut self, ctx: &egui::Context) {
+        if let Some(FileOutcome::Picked(paths)) = self.picker.ui(ctx) {
+            if let Some(path) = paths.first() {
+                match read_log(path) {
+                    Ok(log) => self.dialog = Some(ChannelDialog::new(log, &self.endpoints)),
+                    Err(error) => self.error = Some(format!("导入回放文件失败：{error}")),
+                }
+            }
+        }
         let Some(mut dialog) = self.dialog.take() else {
             return;
         };
@@ -178,7 +195,8 @@ impl ReplayPanel {
                     }
                 });
             ui.add_space(12.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let button_row = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
+            ui.allocate_ui_with_layout(button_row, Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(theme::outline_button("取消", SECONDARY)).clicked() {
                     cancelled = true;
                 }

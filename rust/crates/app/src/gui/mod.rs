@@ -1,11 +1,14 @@
 //! 图形界面。
 
+mod dbdlg;
 mod dbtree;
 mod devdlg;
 mod eth;
+mod filer;
 mod fonts;
 mod graph;
 mod logsink;
+mod msgbox;
 mod picker;
 mod replay;
 mod search;
@@ -29,7 +32,11 @@ use busspy_core::mock::{CapabilityMode, MockTransport};
 use busspy_core::project::{load_databases, Project};
 use busspy_core::tracebuf::TraceBuffer;
 use busspy_core::{meta, transport};
-use egui::{Align, Context, Layout, RichText, Ui};
+use egui::text::{LayoutJob, TextFormat};
+use egui::{
+    vec2, Align, Context, FontFamily, FontId, Label, Layout, Margin, RichText, Sense, Stroke,
+    TextStyle, Ui,
+};
 use serde_json::{Map, Value};
 
 use logsink::{Entry, Level, LogSink};
@@ -229,6 +236,14 @@ impl Feed {
     }
 }
 
+/// 等待文件选择器结果的工程 / 导出动作。
+enum PendingFile {
+    OpenProject,
+    OpenProjectFolder,
+    SaveProject,
+    ExportTrace { blf: bool },
+}
+
 pub struct App {
     buffer: Arc<TraceBuffer>,
     feed: Arc<Feed>,
@@ -248,6 +263,12 @@ pub struct App {
     stat: stat::StatPage,
     eth: eth::EthPage,
     dbtree: dbtree::DbTree,
+    db_loader: dbdlg::DbLoader,
+    msgbox: msgbox::MessageBox,
+    filer: filer::FilePicker,
+    pending_file: Option<PendingFile>,
+    pending_channel_map: Option<String>,
+    pending_raw_mode: bool,
     replay: replay::ReplayPanel,
     replay_reset: Arc<AtomicBool>,
     devdlg: devdlg::DeviceDialogs,
@@ -365,6 +386,12 @@ impl App {
             stat: stat::StatPage::new(),
             eth: eth::EthPage::new(),
             dbtree: dbtree::DbTree::new(),
+            db_loader: dbdlg::DbLoader::new(),
+            msgbox: msgbox::MessageBox::new(),
+            filer: filer::FilePicker::new(),
+            pending_file: None,
+            pending_channel_map: None,
+            pending_raw_mode: false,
             replay,
             replay_reset,
             devdlg: devdlg::DeviceDialogs::new(),
@@ -519,23 +546,45 @@ impl App {
     }
 
     fn open_project_dialog(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("BusSpy 工程", &["bsp"])
-            .pick_file()
-        else {
-            return;
-        };
-        self.open_project(&path);
+        self.request_file(
+            PendingFile::OpenProject,
+            filer::FileRequest::new("打开工程", filer::FileMode::OpenFile)
+                .filters(vec![
+                    filer::FileFilter::new("BusSpy 工程", &["bsp"]),
+                    filer::FileFilter::all_files(),
+                ])
+                .start_dir(self.project.path.as_ref().and_then(|path| path.parent().map(Path::to_path_buf))),
+        );
     }
 
     fn open_project_folder_dialog(&mut self) {
-        let Some(dir) = rfd::FileDialog::new()
-            .set_title("选择工程目录")
-            .pick_folder()
-        else {
+        self.request_file(
+            PendingFile::OpenProjectFolder,
+            filer::FileRequest::new("打开工程目录", filer::FileMode::PickFolder),
+        );
+    }
+
+    /// 弹应用内文件选择器；结果回来后在 `handle_file_outcome` 里落地。
+    fn request_file(&mut self, pending: PendingFile, request: filer::FileRequest) {
+        self.pending_file = Some(pending);
+        self.filer.open(request);
+    }
+
+    fn handle_file_outcome(&mut self, outcome: filer::FileOutcome) {
+        let Some(pending) = self.pending_file.take() else {
             return;
         };
-        self.open_project(&dir);
+        let filer::FileOutcome::Picked(paths) = outcome else {
+            return;
+        };
+        let Some(path) = paths.into_iter().next() else {
+            return;
+        };
+        match pending {
+            PendingFile::OpenProject | PendingFile::OpenProjectFolder => self.open_project(&path),
+            PendingFile::SaveProject => self.save_project(Some(&path)),
+            PendingFile::ExportTrace { blf } => self.write_export(&path, blf),
+        }
     }
 
     fn open_project(&mut self, path: &Path) {
@@ -621,13 +670,11 @@ impl App {
     }
 
     fn save_project_dialog(&mut self) {
-        let Some(dir) = rfd::FileDialog::new()
-            .set_title("选择工程目录")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.save_project(Some(&dir));
+        self.request_file(
+            PendingFile::SaveProject,
+            filer::FileRequest::new("工程另存为", filer::FileMode::PickFolder)
+                .start_dir(self.project.path.as_ref().and_then(|path| path.parent().map(Path::to_path_buf))),
+        );
     }
 
     fn open_last_project(&mut self) {
@@ -641,32 +688,68 @@ impl App {
 
     // ---------- 数据库 ----------
 
-    fn load_database_dialog(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("数据库", &["dbc", "arxml", "kcd", "sym"])
-            .pick_file()
-        else {
+    /// 加载流程交回来的事：入库、ARXML 按需弹通道映射、失败与提示走弹窗。
+    fn handle_db_event(&mut self, event: dbdlg::DbEvent) {
+        match event {
+            dbdlg::DbEvent::Loaded(database) => {
+                let path = database.path.clone();
+                let network = database.network.is_some();
+                let index = self.databases.add_loaded(*database);
+                let messages = self
+                    .databases
+                    .database(index)
+                    .map(|database| database.messages().len())
+                    .unwrap_or(0);
+                self.project.mark_dirty();
+                self.log
+                    .info(format!("已加载数据库 {path}（{messages} 条报文）"));
+                if network {
+                    match self.dbtree.request_channel_map_for(&self.databases, &path) {
+                        Ok(()) => self.pending_channel_map = Some(path),
+                        Err(reason) => self.log.warn(reason),
+                    }
+                }
+            }
+            dbdlg::DbEvent::Failed { path, error } => {
+                self.log.error(format!("加载失败 {path}：{error}"));
+                self.msgbox.error("加载失败", &format!("{path}\n\n{error}"));
+            }
+            dbdlg::DbEvent::Skipped { path } => {
+                self.log.warn(format!("跳过与所选方式不符的文件：{path}"));
+            }
+            dbdlg::DbEvent::EnterRawMode => {
+                if self.databases.is_empty() {
+                    self.log.info("原始报文模式：未加载数据库");
+                } else {
+                    self.pending_raw_mode = true;
+                    let count = self.databases.len();
+                    self.msgbox.confirm(
+                        "切换到原始报文模式",
+                        &format!("当前已加载 {count} 个数据库，切换后会全部卸载。\n继续？"),
+                    );
+                }
+            }
+        }
+    }
+
+    /// 通道映射对话框没点确定就关了：与 Python 版一致，这条库不加载。
+    fn finish_pending_channel_map(&mut self) {
+        let Some(path) = self.pending_channel_map.clone() else {
             return;
         };
-        let before = self.databases.message_count();
-        self.databases
-            .add(path.to_string_lossy().to_string(), 0, |_| {}, None, None);
-        let added = self.databases.message_count().saturating_sub(before);
-        if added == 0 {
-            self.log
-                .warn(format!("数据库没有解析出报文：{}", path.display()));
-        } else {
-            self.log
-                .info(format!("已加载数据库 {}（{added} 条报文）", path.display()));
+        if self.dbtree.channel_map_open() {
+            return;
         }
-        self.project.mark_dirty();
+        self.pending_channel_map = None;
+        self.databases.remove(&path);
+        self.trace.rebuild(&self.buffer, &self.databases);
+        self.log.info(format!("已取消通道映射，未加载 {path}"));
     }
 
     // ---------- 导出 ----------
 
     fn export_trace(&mut self, blf: bool) {
-        let frames = self.buffer.all_frames();
-        if frames.is_empty() {
+        if self.buffer.all_frames().is_empty() {
             self.log.warn("Trace 缓冲是空的，没有可导出的报文");
             return;
         }
@@ -675,15 +758,24 @@ impl App {
         } else {
             ("导出 Trace 为 CSV", "csv")
         };
-        let Some(path) = rfd::FileDialog::new()
-            .set_title(title)
-            .add_filter(extension, &[extension])
-            .save_file()
-        else {
-            return;
-        };
+        let trace_dir = crate::paths::writable_dir().join("trace");
+        self.request_file(
+            PendingFile::ExportTrace { blf },
+            filer::FileRequest::new(title, filer::FileMode::SaveFile)
+                .filters(vec![
+                    filer::FileFilter::new(extension, &[extension]),
+                    filer::FileFilter::all_files(),
+                ])
+                .suggested_name(&format!("trace.{extension}"))
+                .start_dir(trace_dir.is_dir().then_some(trace_dir)),
+        );
+    }
+
+    fn write_export(&mut self, path: &Path, blf: bool) {
+        let frames = self.buffer.all_frames();
+        let extension = if blf { "blf" } else { "csv" };
         let path = if path.extension().is_some() {
-            path
+            path.to_path_buf()
         } else {
             path.with_extension(extension)
         };
@@ -764,6 +856,9 @@ impl App {
         }
         if let Some(message) = self.replay.take_message() {
             self.log.info(message);
+        }
+        if let Some(error) = self.replay.take_error() {
+            self.log.error(error);
         }
         for event in self.devdlg.take_events() {
             match event {
@@ -868,7 +963,7 @@ impl App {
             ui.menu_button("数据库", |ui| {
                 if ui.button("加载 DBC/ARXML…").clicked() {
                     ui.close();
-                    self.load_database_dialog();
+                    self.db_loader.open();
                 }
                 if ui.button("通道映射…").clicked() {
                     ui.close();
@@ -915,9 +1010,7 @@ impl App {
                 if ui.button("导入 ASC/BLF…").clicked() {
                     ui.close();
                     let endpoints = self.databases.endpoints();
-                    if let Err(error) = self.replay.open_file(&endpoints) {
-                        self.log.error(format!("导入回放文件失败：{error}"));
-                    }
+                    self.replay.request_open(&endpoints);
                 }
                 if ui
                     .add_enabled(self.replay.is_active(), egui::Button::new("停止回放"))
@@ -1161,16 +1254,10 @@ impl App {
     }
 
     fn central(&mut self, ui: &mut Ui) {
-        egui::Frame::NONE
-            .fill(ui.visuals().faint_bg_color)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for tab in Tab::ALL {
-                        ui.selectable_value(&mut self.tab, tab, tab.title());
-                    }
-                });
-            });
-        ui.separator();
+        ui.horizontal(|ui| {
+            theme::segmented(ui, &mut self.tab, &Tab::ALL, |tab| tab.title().to_string());
+        });
+        ui.add_space(6.0);
         let endpoints = self.endpoint_options();
         let databases = &self.databases;
         let dbtree = &mut self.dbtree;
@@ -1182,6 +1269,7 @@ impl App {
         for event in events {
             self.handle_tree_event(event);
         }
+        self.finish_pending_channel_map();
         self.trace
             .set_visible(self.tab == Tab::Trace, &self.buffer, &self.databases);
         match self.tab {
@@ -1351,6 +1439,7 @@ impl App {
                     return;
                 };
                 dbtree::apply_channel_map(target, &mapping, &simulated);
+                self.pending_channel_map = None;
                 self.trace.rebuild(&self.buffer, &self.databases);
                 self.project.mark_dirty();
             }
@@ -1836,6 +1925,10 @@ impl eframe::App for App {
             self.title = title;
         }
         self.shortcuts(&ctx);
+        let blocked = self.dbtree.channel_map_open() || self.msgbox.is_open();
+        for event in self.db_loader.ui(&ctx, 0, blocked) {
+            self.handle_db_event(event);
+        }
         egui::Panel::top("menu_bar").show(ui, |ui| self.menu_bar(ui, &ctx));
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));
@@ -1844,9 +1937,22 @@ impl eframe::App for App {
             egui::Panel::bottom("replay").show(ui, |ui| self.replay.ui(ui));
         }
         egui::CentralPanel::default().show(ui, |ui| self.central(ui));
+        self.finish_pending_channel_map();
 
+        if let Some(outcome) = self.filer.ui(&ctx) {
+            self.handle_file_outcome(outcome);
+        }
         self.replay.dialogs(&ctx);
         self.devdlg.ui(&ctx, self.device.as_ref());
+        if let Some(answer) = self.msgbox.ui(&ctx) {
+            if std::mem::take(&mut self.pending_raw_mode) && answer == msgbox::Answer::Yes {
+                self.databases.clear();
+                self.overrides.clear();
+                self.trace.rebuild(&self.buffer, &self.databases);
+                self.project.mark_dirty();
+                self.log.info("原始报文模式：已卸载全部数据库");
+            }
+        }
 
         if self.show_about {
             self.about_window(&ctx);
@@ -1988,30 +2094,198 @@ fn csv_field(value: &str) -> String {
 
 /// 变更记录只用到标题、列表、代码块与行内强调，够用就不引 Markdown 依赖。
 fn render_markdown(ui: &mut Ui, content: &str) {
+    let md = Markdown::new(ui);
+    let mut code: Vec<&str> = Vec::new();
     let mut in_code = false;
+
     for line in content.lines() {
         if line.trim_start().starts_with("```") {
             in_code = !in_code;
+            if !in_code {
+                md.code_block(ui, &code);
+                code.clear();
+            }
             continue;
         }
         if in_code {
-            ui.label(RichText::new(line).monospace());
-        } else if let Some(text) = line.strip_prefix("### ") {
-            ui.label(RichText::new(strip_inline(text)).strong());
-        } else if let Some(text) = line.strip_prefix("## ") {
-            ui.label(RichText::new(strip_inline(text)).strong());
-        } else if let Some(text) = line.strip_prefix("# ") {
-            ui.label(RichText::new(strip_inline(text)).strong().size(18.0));
-        } else if let Some(text) = line.strip_prefix("- ") {
-            ui.label(format!("  · {}", strip_inline(text)));
-        } else {
-            ui.label(strip_inline(line));
+            code.push(line);
+            continue;
         }
+        let trimmed = line.trim_start();
+        let level = (line.len() - trimmed.len()) / 2;
+        if trimmed.is_empty() {
+            ui.add_space(6.0);
+        } else if let Some(text) = trimmed.strip_prefix("### ") {
+            md.heading(ui, 2, text);
+        } else if let Some(text) = trimmed.strip_prefix("## ") {
+            md.heading(ui, 1, text);
+        } else if let Some(text) = trimmed.strip_prefix("# ") {
+            md.heading(ui, 0, text);
+        } else if let Some(text) = trimmed.strip_prefix("- ") {
+            md.bullet(ui, level, text);
+        } else {
+            md.paragraph(ui, trimmed);
+        }
+    }
+    if in_code {
+        md.code_block(ui, &code);
     }
 }
 
-fn strip_inline(text: &str) -> String {
-    text.replace("**", "").replace('`', "")
+/// 变更记录的排版参数：字体与配色统一在这里取，渲染只管块结构。
+struct Markdown {
+    body: FontId,
+    bold: FontId,
+    mono: FontId,
+    text: egui::Color32,
+    strong: egui::Color32,
+    code_bg: egui::Color32,
+    rule: egui::Color32,
+}
+
+impl Markdown {
+    fn new(ui: &Ui) -> Self {
+        let style = ui.style();
+        let body_font = style.text_styles.get(&TextStyle::Body).cloned();
+        let body_size = body_font.as_ref().map_or(12.0, |font| font.size);
+        let body_family = body_font
+            .map(|font| font.family)
+            .unwrap_or(FontFamily::Proportional);
+        let mono_size = style
+            .text_styles
+            .get(&TextStyle::Monospace)
+            .map_or(body_size, |font| font.size);
+        let visuals = ui.visuals();
+        Self {
+            body: FontId::new(body_size, body_family.clone()),
+            bold: FontId::new(body_size, fonts::bold_family().unwrap_or(body_family)),
+            mono: FontId::new(mono_size, FontFamily::Monospace),
+            text: visuals.text_color(),
+            strong: visuals.strong_text_color(),
+            // 与 Python 版同一套代码块底色。
+            code_bg: if visuals.dark_mode {
+                egui::Color32::from_gray(43)
+            } else {
+                egui::Color32::from_gray(240)
+            },
+            rule: visuals.widgets.noninteractive.bg_stroke.color,
+        }
+    }
+
+    fn plain(&self) -> TextFormat {
+        TextFormat {
+            font_id: self.body.clone(),
+            color: self.text,
+            ..TextFormat::default()
+        }
+    }
+
+    /// 行内只认 `**粗体**` 与 `` `代码` ``，其余按正文排。
+    fn inline(&self, job: &mut LayoutJob, text: &str) {
+        let plain = self.plain();
+        let mut rest = text;
+        while !rest.is_empty() {
+            let bold_at = rest.find("**");
+            let code_at = rest.find('`');
+            let next = match (bold_at, code_at) {
+                (Some(a), Some(b)) => Some(if a <= b { (a, "**") } else { (b, "`") }),
+                (Some(a), None) => Some((a, "**")),
+                (None, Some(b)) => Some((b, "`")),
+                (None, None) => None,
+            };
+            let Some((start, marker)) = next else {
+                job.append(rest, 0.0, plain.clone());
+                return;
+            };
+            let inner_start = start + marker.len();
+            let Some(end) = rest[inner_start..].find(marker) else {
+                job.append(rest, 0.0, plain.clone());
+                return;
+            };
+            let end = inner_start + end;
+            if start > 0 {
+                job.append(&rest[..start], 0.0, plain.clone());
+            }
+            let format = if marker == "**" {
+                TextFormat {
+                    font_id: self.bold.clone(),
+                    color: self.strong,
+                    ..TextFormat::default()
+                }
+            } else {
+                TextFormat {
+                    font_id: self.mono.clone(),
+                    color: self.text,
+                    background: self.code_bg,
+                    ..TextFormat::default()
+                }
+            };
+            job.append(&rest[inner_start..end], 0.0, format);
+            rest = &rest[end + marker.len()..];
+        }
+    }
+
+    fn heading(&self, ui: &mut Ui, level: usize, text: &str) {
+        let (scale, above, below) = match level {
+            0 => (1.5, 2.0, 8.0),
+            1 => (1.25, 12.0, 6.0),
+            _ => (1.1, 8.0, 4.0),
+        };
+        ui.add_space(above);
+        let mut job = LayoutJob::default();
+        job.append(
+            text,
+            0.0,
+            TextFormat {
+                font_id: FontId::new(self.body.size * scale, self.bold.family.clone()),
+                color: self.strong,
+                ..TextFormat::default()
+            },
+        );
+        ui.add(Label::new(job).wrap());
+        if level == 1 {
+            // 版本标题下压一条细线，长列表里好定位。
+            let width = ui.available_width();
+            let (rect, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
+            ui.painter()
+                .hline(rect.x_range(), rect.center().y, Stroke::new(1.0, self.rule));
+        }
+        ui.add_space(below);
+    }
+
+    fn bullet(&self, ui: &mut Ui, level: usize, text: &str) {
+        let mut job = LayoutJob::default();
+        self.inline(&mut job, text);
+        ui.horizontal_top(|ui| {
+            ui.add_space(14.0 * level as f32);
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(10.0, self.body.size + 4.0), Sense::hover());
+            ui.painter().circle_filled(rect.center(), 2.0, self.text);
+            ui.vertical(|ui| {
+                ui.set_max_width(ui.available_width());
+                ui.add(Label::new(job).wrap());
+            });
+        });
+    }
+
+    fn paragraph(&self, ui: &mut Ui, text: &str) {
+        let mut job = LayoutJob::default();
+        self.inline(&mut job, text);
+        ui.add(Label::new(job).wrap());
+    }
+
+    fn code_block(&self, ui: &mut Ui, lines: &[&str]) {
+        egui::Frame::new()
+            .fill(self.code_bg)
+            .corner_radius(egui::CornerRadius::same(4))
+            .inner_margin(Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for line in lines {
+                    ui.label(RichText::new(*line).font(self.mono.clone()).color(self.text));
+                }
+            });
+    }
 }
 
 /// 千分位，便于读大计数。

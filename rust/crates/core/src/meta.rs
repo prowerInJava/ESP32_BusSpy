@@ -16,7 +16,7 @@ pub const HOST_VERSION_FILE: &str = "HOST_VERSION";
 
 /// 与仓库根目录 `HOST_VERSION` 文件保持一致；底部测试会在文件存在时核对，
 /// 防止改了一处忘了另一处。打包后取不到该文件，测试直接跳过。
-pub const HOST_VERSION: &str = "1.3.0.5";
+pub const HOST_VERSION: &str = "1.4.0.0";
 
 pub fn host_version_text() -> &'static str {
     if HOST_VERSION.is_empty() {

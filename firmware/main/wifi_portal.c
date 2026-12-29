@@ -32,7 +32,10 @@
 
 static const char *TAG = "wifi_portal";
 static EventGroupHandle_t s_status_events;
+static esp_netif_t *s_ap_netif;
 static esp_netif_t *s_sta_netif;
+static httpd_handle_t s_http_server;
+static bool s_wifi_initialized;
 static wifi_portal_led_set_fn s_led_set;
 static wifi_portal_led_get_fn s_led_get;
 static char s_ap_ssid[32];
@@ -579,6 +582,7 @@ static esp_err_t start_http_server(void)
     httpd_handle_t server = NULL;
     ESP_RETURN_ON_ERROR(httpd_start(&server, &config), TAG,
                         "Could not start setup web server");
+    s_http_server = server;
 
     const httpd_uri_t handlers[] = {
         {.uri = "/", .method = HTTP_GET, .handler = page_handler},
@@ -593,7 +597,8 @@ static esp_err_t start_http_server(void)
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "Could not register setup page route: %s",
                      esp_err_to_name(err));
-            httpd_stop(server);
+            (void)httpd_stop(server);
+            s_http_server = NULL;
             return err;
         }
     }
@@ -601,41 +606,93 @@ static esp_err_t start_http_server(void)
     return ESP_OK;
 }
 
-esp_err_t wifi_portal_start(EventGroupHandle_t status_events,
-                            wifi_portal_led_set_fn led_set,
-                            wifi_portal_led_get_fn led_get)
+static void stop_wifi_stack(void)
 {
-    s_status_events = status_events;
-    s_led_set = led_set;
-    s_led_get = led_get;
+    if (s_http_server != NULL) {
+        (void)httpd_stop(s_http_server);
+        s_http_server = NULL;
+    }
+    if (s_wifi_initialized) {
+        (void)esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID,
+                                           wifi_event_handler);
+        (void)esp_event_handler_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP,
+                                           ip_event_handler);
+        (void)esp_wifi_disconnect();
+        (void)esp_wifi_stop();
+        (void)esp_wifi_deinit();
+        s_wifi_initialized = false;
+    }
+    if (s_sta_netif != NULL) {
+        (void)esp_netif_destroy(s_sta_netif);
+        s_sta_netif = NULL;
+    }
+    if (s_ap_netif != NULL) {
+        (void)esp_netif_destroy(s_ap_netif);
+        s_ap_netif = NULL;
+    }
+    (void)esp_netif_deinit();
+    (void)esp_event_loop_delete_default();
+    s_wifi_enabled = false;
+    if (s_status_events != NULL) {
+        xEventGroupClearBits(s_status_events,
+                             WIFI_PORTAL_AP_CLIENT_BIT |
+                             WIFI_PORTAL_STA_CONNECTED_BIT |
+                             WIFI_PORTAL_BLE_CONNECTED_BIT |
+                             WIFI_PORTAL_CREDENTIALS_SET_BIT);
+    }
+}
 
-    ESP_RETURN_ON_ERROR(nvs_flash_init(), TAG,
-                        "NVS init failed; refusing to erase stored settings");
-    ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "Network interface init failed");
-    ESP_RETURN_ON_ERROR(esp_event_loop_create_default(), TAG,
-                        "Default event loop init failed");
-    esp_netif_create_default_wifi_ap();
+static esp_err_t start_wifi_stack(void)
+{
+    esp_err_t err = esp_netif_init();
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = esp_event_loop_create_default();
+    if (err != ESP_OK) {
+        (void)esp_netif_deinit();
+        return err;
+    }
+
+    s_ap_netif = esp_netif_create_default_wifi_ap();
+    if (s_ap_netif == NULL) {
+        err = ESP_ERR_NO_MEM;
+        goto fail;
+    }
     s_sta_netif = esp_netif_create_default_wifi_sta();
+    if (s_sta_netif == NULL) {
+        err = ESP_ERR_NO_MEM;
+        goto fail;
+    }
 
     const wifi_init_config_t init_config = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_RETURN_ON_ERROR(esp_wifi_init(&init_config), TAG, "Wi-Fi init failed");
-    ESP_RETURN_ON_ERROR(
-        esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
-                                   wifi_event_handler, NULL),
-        TAG, "Wi-Fi event registration failed");
-    ESP_RETURN_ON_ERROR(
-        esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
-                                   ip_event_handler, NULL),
-        TAG, "IP event registration failed");
+    err = esp_wifi_init(&init_config);
+    if (err != ESP_OK) {
+        goto fail;
+    }
+    s_wifi_initialized = true;
+    err = esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
+                                     wifi_event_handler, NULL);
+    if (err != ESP_OK) {
+        goto fail;
+    }
+    err = esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
+                                     ip_event_handler, NULL);
+    if (err != ESP_OK) {
+        goto fail;
+    }
 
     uint8_t sta_mac[6];
-    ESP_RETURN_ON_ERROR(esp_read_mac(sta_mac, ESP_MAC_WIFI_STA), TAG,
-                        "Could not read station MAC address");
+    err = esp_read_mac(sta_mac, ESP_MAC_WIFI_STA);
+    if (err != ESP_OK) {
+        goto fail;
+    }
     const int ssid_length = snprintf(
         s_ap_ssid, sizeof(s_ap_ssid), "%s-%02X%02X%02X",
         WIFI_AP_SSID_PREFIX, sta_mac[3], sta_mac[4], sta_mac[5]);
     if (ssid_length < 0 || (size_t)ssid_length >= sizeof(s_ap_ssid)) {
-        return ESP_ERR_INVALID_SIZE;
+        err = ESP_ERR_INVALID_SIZE;
+        goto fail;
     }
 
     wifi_config_t ap_config = {
@@ -649,52 +706,75 @@ esp_err_t wifi_portal_start(EventGroupHandle_t status_events,
         },
     };
     memcpy(ap_config.ap.ssid, s_ap_ssid, (size_t)ssid_length);
-    ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_APSTA), TAG,
-                        "Could not set AP+station mode");
-    ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_AP, &ap_config), TAG,
-                        "Could not configure setup hotspot");
-    bool radio_enabled = false;
-    int saved_power = WIFI_DEFAULT_TX_POWER_DBM;
-    load_radio_settings(&radio_enabled, &saved_power);
-    s_tx_power_dbm = saved_power;
-
-    ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "Could not start Wi-Fi");
+    err = esp_wifi_set_mode(WIFI_MODE_APSTA);
+    if (err != ESP_OK) {
+        goto fail;
+    }
+    err = esp_wifi_set_config(WIFI_IF_AP, &ap_config);
+    if (err != ESP_OK) {
+        goto fail;
+    }
+    err = esp_wifi_start();
+    if (err != ESP_OK) {
+        goto fail;
+    }
     s_wifi_enabled = true;
     /* CAN 对 2.4 GHz 发射很敏感；默认 2 dBm，可由主机调整。 */
-    const esp_err_t tx_power_err = apply_tx_power();
-    if (tx_power_err != ESP_OK) {
-        ESP_LOGW(TAG, "Could not limit Wi-Fi TX power: %s",
-                 esp_err_to_name(tx_power_err));
+    if (apply_tx_power() != ESP_OK) {
+        ESP_LOGW(TAG, "Could not limit Wi-Fi TX power to %d dBm",
+                 s_tx_power_dbm);
     }
-    ESP_RETURN_ON_ERROR(esp_wifi_set_ps(WIFI_PS_MIN_MODEM), TAG,
-                        "Could not enable Wi-Fi/BLE coexistence power save");
-    ESP_RETURN_ON_ERROR(start_http_server(), TAG,
-                        "Could not start setup page");
-
-    if (!radio_enabled) {
-        ESP_RETURN_ON_ERROR(esp_wifi_stop(), TAG, "Could not stop Wi-Fi");
-        s_wifi_enabled = false;
-        ESP_LOGI(TAG, "Wi-Fi radio starts disabled (max %d dBm); "
-                 "enable from the host when needed", s_tx_power_dbm);
-        return ESP_OK;
+    err = esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+    if (err != ESP_OK) {
+        goto fail;
+    }
+    err = start_http_server();
+    if (err != ESP_OK) {
+        goto fail;
     }
 
     char ssid[33] = {0};
     char password[64] = {0};
     bool found_credentials = false;
-    ESP_RETURN_ON_ERROR(load_wifi_credentials(
-                            ssid, sizeof(ssid), password, sizeof(password),
-                            &found_credentials),
-                        TAG, "Could not load saved Wi-Fi settings");
+    load_wifi_credentials(ssid, sizeof(ssid), password, sizeof(password),
+                          &found_credentials);
     if (found_credentials) {
         ESP_LOGI(TAG, "Saved router credentials found; connecting");
-        ESP_RETURN_ON_ERROR(apply_wifi_credentials(ssid, password), TAG,
-                            "Could not start saved Wi-Fi connection");
+        err = apply_wifi_credentials(ssid, password);
+        if (err != ESP_OK) {
+            goto fail;
+        }
     }
 
     ESP_LOGI(TAG, "Open setup hotspot '%s' ready (max %d dBm)",
              s_ap_ssid, s_tx_power_dbm);
     return ESP_OK;
+
+fail:
+    ESP_LOGE(TAG, "Wi-Fi stack init failed: %s", esp_err_to_name(err));
+    stop_wifi_stack();
+    return err;
+}
+
+esp_err_t wifi_portal_start(EventGroupHandle_t status_events,
+                            wifi_portal_led_set_fn led_set,
+                            wifi_portal_led_get_fn led_get)
+{
+    s_status_events = status_events;
+    s_led_set = led_set;
+    s_led_get = led_get;
+
+    ESP_RETURN_ON_ERROR(nvs_flash_init(), TAG,
+                        "NVS init failed; refusing to erase stored settings");
+    bool radio_enabled = false;
+    load_radio_settings(&radio_enabled, &s_tx_power_dbm);
+    if (!radio_enabled) {
+        s_wifi_enabled = false;
+        ESP_LOGI(TAG, "Wi-Fi disabled (max %d dBm); "
+                 "enable from the host when needed", s_tx_power_dbm);
+        return ESP_OK;
+    }
+    return start_wifi_stack();
 }
 
 esp_err_t wifi_portal_reset_saved_settings(void)
@@ -760,29 +840,14 @@ esp_err_t wifi_portal_set_enabled(bool enabled)
     if (s_wifi_enabled == enabled) {
         return ESP_OK;
     }
-    esp_err_t err;
+    esp_err_t err = ESP_OK;
     if (enabled) {
-        err = esp_wifi_start();
-        if (err == ESP_OK) {
-            s_wifi_enabled = true;
-            (void)apply_tx_power();
-            (void)esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
-            char ssid[33] = {0};
-            char password[64] = {0};
-            bool found = false;
-            if (load_wifi_credentials(ssid, sizeof(ssid), password,
-                                      sizeof(password), &found) == ESP_OK &&
-                found) {
-                err = apply_wifi_credentials(ssid, password);
-            }
-        }
+        err = start_wifi_stack();
     } else {
-        err = esp_wifi_stop();
-        if (err == ESP_OK) {
-            s_wifi_enabled = false;
-        }
+        stop_wifi_stack();
     }
     if (err == ESP_OK) {
+        s_wifi_enabled = enabled;
         ESP_LOGI(TAG, "Wi-Fi radio %s (max %d dBm)",
                  s_wifi_enabled ? "enabled" : "disabled", s_tx_power_dbm);
         save_radio_settings();

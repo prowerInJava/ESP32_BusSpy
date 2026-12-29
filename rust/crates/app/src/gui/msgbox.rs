@@ -1,8 +1,8 @@
-//! 通用弹窗：提示 / 是否 / 是否取消三类，对应 Python 版 ttkbootstrap 的 messagebox。
+//! 通用弹窗：提示 / 是否两类，对应 Python 版 ttkbootstrap 的 messagebox。
 //!
 //! 主程序里同一时刻只弹一个：后来的请求顶掉前一个，答复通过 `ui()` 返回。
 
-use egui::{Align, Align2, Label, Layout, RichText, Window};
+use egui::{Align, Align2, Label, Layout, RichText, Vec2, Window};
 
 use super::theme::{self, DANGER, SECONDARY, WARNING};
 
@@ -21,7 +21,6 @@ pub enum Answer {
 enum Kind {
     Alert,
     YesNo,
-    YesNoCancel,
 }
 
 #[derive(Default)]
@@ -42,11 +41,6 @@ impl MessageBox {
         self.open
     }
 
-    /// 只有「确定」一个按钮的提示。
-    pub fn alert(&mut self, title: &str, text: &str) {
-        self.show(title, text, Kind::Alert, false);
-    }
-
     /// 失败类提示，文字用危险色。
     pub fn error(&mut self, title: &str, text: &str) {
         self.show(title, text, Kind::Alert, true);
@@ -55,11 +49,6 @@ impl MessageBox {
     /// 「是 / 否」。
     pub fn confirm(&mut self, title: &str, text: &str) {
         self.show(title, text, Kind::YesNo, false);
-    }
-
-    /// 「保存 / 不保存 / 取消」，对应 Python 版 `askyesnocancel`。
-    pub fn ask_save(&mut self, title: &str, text: &str) {
-        self.show(title, text, Kind::YesNoCancel, false);
     }
 
     fn show(&mut self, title: &str, text: &str, kind: Kind, danger: bool) {
@@ -90,7 +79,9 @@ impl MessageBox {
             .show(ctx, |ui| {
                 ui.add(Label::new(RichText::new(text.as_str()).color(color)).wrap());
                 ui.add_space(10.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // with_layout 会吃掉整窗高度，按钮行得自己定高，否则弹窗被撑出一大片空白。
+                let button_row = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
+                ui.allocate_ui_with_layout(button_row, Layout::right_to_left(Align::Center), |ui| {
                     match kind {
                         Kind::Alert => {
                             if ui.add(theme::primary_button("确定")).clicked() {
@@ -103,17 +94,6 @@ impl MessageBox {
                             }
                             if ui.add(theme::outline_button("否", SECONDARY)).clicked() {
                                 answer = Some(Answer::No);
-                            }
-                        }
-                        Kind::YesNoCancel => {
-                            if ui.add(theme::primary_button("保存")).clicked() {
-                                answer = Some(Answer::Yes);
-                            }
-                            if ui.add(theme::outline_button("不保存", DANGER)).clicked() {
-                                answer = Some(Answer::No);
-                            }
-                            if ui.button("取消").clicked() {
-                                answer = Some(Answer::Cancel);
                             }
                         }
                     }

@@ -503,6 +503,8 @@ impl TracePage {
 
     fn toolbar(&mut self, ui: &mut Ui, buffer: &TraceBuffer, databases: &DatabaseManager) {
         ui.horizontal_wrapped(|ui| {
+            // 工具栏紧贴左侧数据库面板的分隔线，留一点空隙。
+            ui.add_space(8.0);
             ui.label("模式");
             if ui
                 .selectable_label(self.mode == Mode::Fixed, "固定(聚合)")
