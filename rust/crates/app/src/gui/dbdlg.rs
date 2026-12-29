@@ -10,8 +10,9 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use busspy_core::database::CanDatabase;
-use egui::{Align, Align2, Label, Layout, RichText, Spinner, TextEdit, Window};
+use egui::{Align, Align2, Label, Layout, RichText, Spinner, TextEdit, Vec2, Window};
 
+use super::filer::{FileFilter, FileMode, FileOutcome, FilePicker, FileRequest};
 use super::theme::{self, SECONDARY};
 
 /// 加载方式，与 Python 版 `DatabaseModeDialog` 的四个选项一一对应。
@@ -59,19 +60,21 @@ impl LoadMode {
         }
     }
 
-    /// 文件对话框默认选中第一个过滤器，所以要按加载方式把对应类型排在最前面。
-    fn dialog(self) -> rfd::FileDialog {
-        let dialog = rfd::FileDialog::new().set_title("加载 CAN 数据库");
-        match self {
-            LoadMode::Dbc => dialog
-                .add_filter("DBC / KCD / SYM", &["dbc", "kcd", "sym"])
-                .add_filter("ARXML", &["arxml"])
-                .add_filter("所有文件", &["*"]),
-            _ => dialog
-                .add_filter("ARXML", &["arxml"])
-                .add_filter("DBC", &["dbc"])
-                .add_filter("所有文件", &["*"]),
-        }
+    /// 选文件请求；对应类型排最前，过滤器默认就落在它上面。
+    fn request(self) -> FileRequest {
+        let filters = match self {
+            LoadMode::Dbc => vec![
+                FileFilter::new("DBC / KCD / SYM", &["dbc", "kcd", "sym"]),
+                FileFilter::new("ARXML", &["arxml"]),
+                FileFilter::all_files(),
+            ],
+            _ => vec![
+                FileFilter::new("ARXML", &["arxml"]),
+                FileFilter::new("DBC", &["dbc"]),
+                FileFilter::all_files(),
+            ],
+        };
+        FileRequest::new("加载 CAN 数据库", FileMode::OpenFiles).filters(filters)
     }
 }
 
@@ -83,8 +86,6 @@ pub enum DbEvent {
     Loaded(Box<CanDatabase>),
     /// 解析失败，弹窗告知。
     Failed { path: String, error: String },
-    /// 流程里的提示（缺 DBC 目录等）。
-    Notice { title: String, text: String },
     /// 与所选方式不符的文件，只记一行日志。
     Skipped { path: String },
 }
@@ -124,6 +125,7 @@ impl ModeDialog {
     /// 返回 `Some(mode)` 表示用户点了确定。
     fn ui(&mut self, ctx: &egui::Context) -> Option<LoadMode> {
         let mut chosen = None;
+        let mut cancel = false;
         let mut open = true;
         Window::new("数据库加载方式")
             .id(egui::Id::unique("db_mode_dialog"))
@@ -142,17 +144,17 @@ impl ModeDialog {
                     ui.add_space(4.0);
                 }
                 ui.add_space(6.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let button_row = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
+                ui.allocate_ui_with_layout(button_row, Layout::right_to_left(Align::Center), |ui| {
                     if ui.add(theme::primary_button("确定")).clicked() {
                         chosen = self.mode;
                     }
                     if ui.button("取消").clicked() {
-                        chosen = None;
-                        open = false;
+                        cancel = true;
                     }
                 });
             });
-        if !open {
+        if cancel || !open {
             self.open = false;
         }
         chosen
@@ -164,6 +166,8 @@ struct AlignDialog {
     open: bool,
     dbc_dir: String,
     extra_buses: String,
+    /// 点了「浏览…」；目录由外层的选择器选回来再填进来。
+    browse_requested: bool,
 }
 
 impl AlignDialog {
@@ -172,6 +176,7 @@ impl AlignDialog {
             open: true,
             dbc_dir: dbc_dir.to_string(),
             extra_buses: extra_buses.to_string(),
+            browse_requested: false,
         }
     }
 
@@ -190,13 +195,7 @@ impl AlignDialog {
                 ui.horizontal(|ui| {
                     ui.add(TextEdit::singleline(&mut self.dbc_dir).desired_width(320.0));
                     if ui.add(theme::outline_button("浏览…", SECONDARY)).clicked() {
-                        let mut dialog = rfd::FileDialog::new().set_title("选择 DBC 目录");
-                        if !self.dbc_dir.trim().is_empty() {
-                            dialog = dialog.set_directory(self.dbc_dir.trim());
-                        }
-                        if let Some(path) = dialog.pick_folder() {
-                            self.dbc_dir = path.to_string_lossy().into_owned();
-                        }
+                        self.browse_requested = true;
                     }
                 });
                 ui.add_space(8.0);
@@ -214,7 +213,8 @@ impl AlignDialog {
                     .wrap(),
                 );
                 ui.add_space(10.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let button_row = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
+                ui.allocate_ui_with_layout(button_row, Layout::right_to_left(Align::Center), |ui| {
                     if ui.add(theme::primary_button("确定")).clicked() {
                         answer = Some(Some((self.dbc_dir.trim().to_string(), self.buses())));
                     }
@@ -247,16 +247,37 @@ impl AlignDialog {
 }
 
 /// 加载流程的界面状态；主程序每帧调一次 `ui`，把事件接走。
-#[derive(Default)]
 pub struct DbLoader {
     mode_dialog: Option<ModeDialog>,
     align_dialog: Option<AlignDialog>,
+    picker: FilePicker,
+    /// 加载方式已选、正在等用户挑文件。
+    pending_mode: Option<LoadMode>,
+    /// 选择器这次是给「浏览…」选 DBC 目录用的。
+    pending_browse: bool,
     mode: Option<LoadMode>,
     queue: VecDeque<PathBuf>,
     job: Option<Job>,
     progress: String,
     /// 上一次对齐的结果：同一次加载里的多个 ARXML 共用，不必每个文件都问一遍。
     align_choice: Option<Option<(String, Vec<String>)>>,
+}
+
+impl Default for DbLoader {
+    fn default() -> Self {
+        Self {
+            mode_dialog: None,
+            align_dialog: None,
+            picker: FilePicker::new(),
+            pending_mode: None,
+            pending_browse: false,
+            mode: None,
+            queue: VecDeque::new(),
+            job: None,
+            progress: String::new(),
+            align_choice: None,
+        }
+    }
 }
 
 impl DbLoader {
@@ -269,51 +290,71 @@ impl DbLoader {
         self.mode_dialog = Some(ModeDialog::new());
     }
 
-    pub fn is_busy(&self) -> bool {
-        self.mode_dialog.is_some()
-            || self.align_dialog.is_some()
-            || self.job.is_some()
-            || !self.queue.is_empty()
-    }
-
     /// 画对话框、推进后台加载；`blocked` 为真时先不启动下一个文件
     /// （通道映射对话框开着的时候别抢在用户前头把队列跑完）。
     pub fn ui(&mut self, ctx: &egui::Context, chn: u32, blocked: bool) -> Vec<DbEvent> {
         let mut events = Vec::new();
         if let Some(mut dialog) = self.mode_dialog.take() {
             match dialog.ui(ctx) {
-                Some(mode) => self.begin(mode, &mut events),
+                Some(LoadMode::Raw) => events.push(DbEvent::EnterRawMode),
+                Some(mode) => self.pending_mode = Some(mode),
                 None if dialog.open => self.mode_dialog = Some(dialog),
                 None => {}
             }
         }
         if let Some(mut dialog) = self.align_dialog.take() {
-            if let Some(answer) = dialog.ui(ctx) {
-                self.align_choice = Some(answer);
-            } else {
+            // 选择器是模态的，它开着的时候别在底下再画一层对话框。
+            if self.picker.is_open() {
                 self.align_dialog = Some(dialog);
+            } else {
+                match dialog.ui(ctx) {
+                    Some(answer) => self.align_choice = Some(answer),
+                    None => {
+                        if std::mem::take(&mut dialog.browse_requested) {
+                            self.pending_browse = true;
+                            self.picker.open(FileRequest::new(
+                                "选择 DBC 目录",
+                                FileMode::PickFolder,
+                            ));
+                        }
+                        self.align_dialog = Some(dialog);
+                    }
+                }
             }
+        }
+        if let Some(mode) = self.pending_mode {
+            if !self.picker.is_open() {
+                self.picker.open(mode.request());
+            }
+        }
+        if let Some(outcome) = self.picker.ui(ctx) {
+            self.handle_picked(outcome, &mut events);
         }
         self.poll(ctx, &mut events);
         if self.job.is_none() && !blocked {
-            self.advance(chn, &mut events);
+            self.advance(chn);
         }
         events
     }
 
-    /// 加载方式选完了：原始报文模式直接上报，其余去选文件。
-    fn begin(&mut self, mode: LoadMode, events: &mut Vec<DbEvent>) {
-        self.mode = Some(mode);
-        self.align_choice = None;
-        if mode == LoadMode::Raw {
-            self.mode = None;
-            events.push(DbEvent::EnterRawMode);
+    /// 选择器有了结果：给「浏览…」填目录，或把选中的文件按加载方式入队。
+    fn handle_picked(&mut self, outcome: FileOutcome, events: &mut Vec<DbEvent>) {
+        if std::mem::take(&mut self.pending_browse) {
+            if let FileOutcome::Picked(paths) = outcome {
+                if let (Some(dir), Some(dialog)) = (paths.first(), self.align_dialog.as_mut()) {
+                    dialog.dbc_dir = dir.to_string_lossy().into_owned();
+                }
+            }
             return;
         }
-        let Some(paths) = mode.dialog().pick_files() else {
-            self.mode = None;
+        let Some(mode) = self.pending_mode.take() else {
             return;
         };
+        let FileOutcome::Picked(paths) = outcome else {
+            return;
+        };
+        self.align_choice = None;
+        self.mode = Some(mode);
         let wanted = mode.wanted();
         for path in paths {
             let matches = path
@@ -334,7 +375,7 @@ impl DbLoader {
     }
 
     /// 队列里还有文件就启动下一个；ARXML + DBC 对齐要先问目录。
-    fn advance(&mut self, chn: u32, events: &mut Vec<DbEvent>) {
+    fn advance(&mut self, chn: u32) {
         let Some(mode) = self.mode else {
             return;
         };
@@ -343,7 +384,10 @@ impl DbLoader {
             return;
         };
         if mode == LoadMode::ArxmlDbc && self.align_choice.is_none() {
-            self.align_dialog = Some(AlignDialog::new("", ""));
+            // 对话框已经在等用户回答，别每帧重开一个把选好的目录冲掉。
+            if self.align_dialog.is_none() {
+                self.align_dialog = Some(AlignDialog::new("", ""));
+            }
             return;
         }
         let mut dbc_dir = None;
@@ -356,19 +400,12 @@ impl DbLoader {
                     self.align_choice = None;
                     return;
                 }
-                Some((dir, buses)) if dir.is_empty() => {
-                    self.queue.pop_front();
-                    self.align_choice = None;
-                    events.push(DbEvent::Notice {
-                        title: "缺少 DBC 目录".to_string(),
-                        text: "ARXML + DBC 对齐需要指定 DBC 目录；\n只想用 ARXML 请选「仅 ARXML」。"
-                            .to_string(),
-                    });
-                    return;
-                }
+                // 跳过或目录留空：只按 ARXML 解析。
                 Some((dir, buses)) => {
-                    dbc_dir = Some(PathBuf::from(dir));
-                    extra_buses = buses;
+                    if !dir.is_empty() {
+                        dbc_dir = Some(PathBuf::from(dir));
+                        extra_buses = buses;
+                    }
                 }
             }
         }
@@ -384,6 +421,7 @@ impl DbLoader {
     fn start(&mut self, spec: LoadSpec) {
         let (sender, receiver) = mpsc::channel();
         let done = sender.clone();
+        let path = spec.path.clone();
         let handle = thread::spawn(move || {
             let mut database = CanDatabase::with_align(
                 spec.path.to_string_lossy().to_string(),
@@ -398,7 +436,7 @@ impl DbLoader {
         });
         self.progress = "正在解析…".to_string();
         self.job = Some(Job {
-            path: spec.path,
+            path,
             receiver,
             handle: Some(handle),
         });

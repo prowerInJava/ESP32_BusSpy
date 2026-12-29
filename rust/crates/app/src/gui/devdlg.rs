@@ -6,7 +6,7 @@ use busspy_core::bstp::{chn, ctrl_mode, ctrl_type, tdc_mode, CanFdConfig, Config
 use busspy_core::device::{Device, TdcCalibration};
 use egui::{
     Align, Align2, Button, Checkbox, Color32, ComboBox, Context, DragValue, Grid, Label, Layout,
-    RichText, ScrollArea, Slider, TextEdit, Ui, Window,
+    RichText, ScrollArea, Slider, TextEdit, Ui, Vec2, Window,
 };
 
 use super::theme::{self, DANGER, INFO, SECONDARY, SUCCESS, WARNING};
@@ -131,7 +131,8 @@ impl Modal {
                         .wrap(),
                 );
                 ui.add_space(10.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let button_row = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
+                ui.allocate_ui_with_layout(button_row, Layout::right_to_left(Align::Center), |ui| {
                     if self.confirm {
                         if ui.add(filled_button("是", self.level.color())).clicked() {
                             answer = Some(true);
@@ -808,7 +809,7 @@ impl CanFdDialog {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add_enabled(operable, filled_button("应用并下发", SUCCESS))
+                        .add_enabled(operable, theme::primary_button("应用并下发"))
                         .clicked()
                     {
                         action = Some(CanFdAction::Apply);
@@ -952,12 +953,13 @@ impl WifiDialog {
                         });
                 });
                 ui.add_space(10.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(filled_button("关闭", SECONDARY)).clicked() {
+                let button_row = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
+                ui.allocate_ui_with_layout(button_row, Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(theme::quiet_button("关闭")).clicked() {
                         close = true;
                     }
                     if ui
-                        .add_enabled(!blocked, filled_button("应用", SUCCESS))
+                        .add_enabled(!blocked, theme::primary_button("应用"))
                         .clicked()
                     {
                         apply = true;

@@ -2,6 +2,7 @@
 //! 周期发送下发到固件本地调度；E2E 周期发送没有独立线程，只能跟着界面刷新节拍走。
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use busspy_core::bstp::{self, Frame};
@@ -14,6 +15,7 @@ use egui::{
 };
 use serde_json::{json, Value};
 
+use super::filer::{FileFilter, FileMode, FileOutcome, FilePicker, FileRequest};
 use super::graph::format_g;
 use super::theme::{self, DANGER, INFO, SECONDARY, SUCCESS, WARNING};
 
@@ -223,6 +225,7 @@ pub struct SendPage {
     filter_dialog: Option<FilterDialog>,
     notices: Vec<Notice>,
     picker: Option<Picker>,
+    e2e_picker: FilePicker,
     signal_editor: Option<SignalEditor>,
     /// 手动导入的旧版 E2E 类文件配置；数据库里没有这条报文时才用它。
     manual_e2e: HashMap<String, E2EConfig>,
@@ -262,6 +265,7 @@ impl SendPage {
             filter_dialog: None,
             notices: Vec::new(),
             picker: None,
+            e2e_picker: FilePicker::new(),
             signal_editor: None,
             manual_e2e: HashMap::new(),
             requests: Vec::new(),
@@ -378,20 +382,26 @@ impl SendPage {
         names.len()
     }
 
-    fn load_e2e_files(&mut self, databases: &DatabaseManager) -> Result<Option<usize>, String> {
-        let Some(paths) = rfd::FileDialog::new()
-            .set_title("选择旧版 E2E 生成类文件（可选，ARXML 已自动解析）")
-            .add_filter("Python generated class", &["py"])
-            .add_filter("All files", &["*"])
-            .pick_files()
-        else {
-            return Ok(None);
-        };
-        if paths.is_empty() {
-            return Ok(None);
-        }
+    fn request_e2e_files(&mut self) {
+        self.e2e_picker.open(
+            FileRequest::new(
+                "选择旧版 E2E 生成类文件（可选，ARXML 已自动解析）",
+                FileMode::OpenFiles,
+            )
+            .filters(vec![
+                FileFilter::new("Python 生成类", &["py"]),
+                FileFilter::all_files(),
+            ]),
+        );
+    }
+
+    fn apply_e2e_files(
+        &mut self,
+        paths: &[PathBuf],
+        databases: &DatabaseManager,
+    ) -> Result<usize, String> {
         let mut configs = HashMap::new();
-        for path in &paths {
+        for path in paths {
             configs.extend(busspy_core::e2e_config::load_e2e_class_file(path)?);
         }
         let count = configs.len();
@@ -403,7 +413,7 @@ impl SendPage {
             let config = self.e2e_for(&info, databases).cloned();
             self.current_e2e = config;
         }
-        Ok(Some(count))
+        Ok(count)
     }
 
     // ---------- 界面 ----------
@@ -431,6 +441,15 @@ impl SendPage {
         self.pick_window(ui, databases);
         self.signal_window(ui, databases);
         self.notice_window(ui);
+        if let Some(FileOutcome::Picked(paths)) = self.e2e_picker.ui(ui.ctx()) {
+            match self.apply_e2e_files(&paths, databases) {
+                Ok(count) => {
+                    self.notice("E2E 配置", format!("已加载 {count} 条报文的 E2E 组"));
+                    self.requests.push(SendRequest::E2eLoaded { messages: count });
+                }
+                Err(error) => self.notice("E2E 配置加载失败", error),
+            }
+        }
     }
 
     fn sync_device(&mut self, device: Option<&Device>) {
@@ -536,14 +555,7 @@ impl SendPage {
                     .add(theme::outline_button("导入旧 E2E 类文件…（可选）", WARNING))
                     .clicked()
                 {
-                    match self.load_e2e_files(databases) {
-                        Ok(Some(count)) => {
-                            self.notice("E2E 配置", format!("已加载 {count} 条报文的 E2E 组"));
-                            self.requests.push(SendRequest::E2eLoaded { messages: count });
-                        }
-                        Ok(None) => {}
-                        Err(error) => self.notice("E2E 配置加载失败", error),
-                    }
+                    self.request_e2e_files();
                 }
             });
             // 状态文字各占一行：节点多的时候和 E2E 提示挤在同一行会互相压住。

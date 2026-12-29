@@ -199,6 +199,34 @@ impl DbTree {
         Ok(())
     }
 
+    /// 通道映射对话框是否开着；加载队列要等用户答完再启动下一个文件。
+    pub fn channel_map_open(&self) -> bool {
+        self.dialog.is_some()
+    }
+
+    /// 加载完 ARXML 直接弹映射：认路径，不用先在树里选中。
+    pub fn request_channel_map_for(
+        &mut self,
+        databases: &DatabaseManager,
+        path: &str,
+    ) -> Result<(), &'static str> {
+        let Some(database) = databases
+            .databases()
+            .iter()
+            .find(|database| database.path == path)
+        else {
+            return Err("数据库已不在列表里。");
+        };
+        if database.network.is_none() {
+            return Err("DBC 没有通道概念，不需要映射。");
+        }
+        self.dialog = Some(ChannelMapDialog::new(
+            database,
+            taken_endpoints(databases, path),
+        ));
+        Ok(())
+    }
+
     /// 画整棵树与对话框，返回这一帧产生的事件。
     pub fn ui(
         &mut self,
