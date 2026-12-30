@@ -382,11 +382,11 @@ typedef struct {
     uint32_t cyc_commit_max_us; /* worst single deadline/E2E commit */
     uint32_t cyc_send_max_us; /* worst single frame queueing time */
     uint32_t cyc_echo_max_us; /* worst cyclic TX echo batch enqueue */
-    uint32_t cyc_isr_late_max_us; /* worst cyclic wake lateness */
     uint32_t tx_echo_count;
     uint32_t tx_echo_drop;
     uint32_t rx_queue_drop;
     uint32_t cyc_reject;     /* slot table full or malformed cyclic record */
+    uint32_t cyc_e2e_skip;   /* configured E2E groups skipped at runtime */
     uint32_t cyc_suspend_count; /* passes skipped because the bus cannot ACK */
     uint32_t cyc_suspend_us; /* time spent with cyclic sending suspended */
     uint32_t cyc_suspend_bus_count;
@@ -413,6 +413,9 @@ typedef struct {
     SemaphoreHandle_t can_lock;
     SemaphoreHandle_t cyc_lock;
     volatile int64_t cyc_due_esp;     /* next cyclic deadline, 0 when idle */
+    volatile uint32_t cyc_armed_esp32; /* timer ISR: wrap-safe deadline */
+    volatile uint32_t cyc_isr_late_max_us; /* timer ISR: worst wake lateness */
+    volatile bool cyc_measure_isr;    /* timer ISR: measure this deadline */
     TaskHandle_t cyc_task;            /* set by cyc_task, read by the timer */
     uint8_t cyc_rr;                   /* rotating start inside the due set */
     int64_t cyc_rx_last_send_us;
@@ -762,22 +765,40 @@ bool bstp_link_host_connected(void)
     return last != 0 && (xTaskGetTickCount() - last) < pdMS_TO_TICKS(3000);
 }
 
+static bool usb_rx_gap_take(uint32_t *dropped)
+{
+    bool gap = false;
+    portENTER_CRITICAL(&s_state_mux);
+    if (s_usb_rx_gap) {
+        s_usb_rx_gap = false;
+        gap = true;
+        if (dropped != NULL) {
+            *dropped = s_usb_rx_dropped;
+        }
+    }
+    portEXIT_CRITICAL(&s_state_mux);
+    return gap;
+}
+
+static void usb_rx_gap_report(uint32_t dropped, uint32_t *last_logged)
+{
+    if (*last_logged == 0 || dropped - *last_logged >= 256u) {
+        ESP_LOGW(TAG, "USB RX stream full, dropped bytes (%lu total)",
+                 (unsigned long)dropped);
+        *last_logged = dropped;
+    }
+}
+
 void bstp_link_usb_rx(const uint8_t *data, size_t length)
 {
     if (s_usb_stream != NULL && data != NULL && length > 0) {
         const size_t sent = xStreamBufferSend(s_usb_stream, data, length, 0);
         if (sent < length) {
-            uint32_t dropped;
             portENTER_CRITICAL(&s_state_mux);
             s_usb_rx_dropped = sat_add_u32(s_usb_rx_dropped,
                                            (uint32_t)(length - sent));
             s_usb_rx_gap = true;
-            dropped = s_usb_rx_dropped;
             portEXIT_CRITICAL(&s_state_mux);
-            if (dropped == (uint32_t)(length - sent) || (dropped & 0xFFu) == 0) {
-                ESP_LOGW(TAG, "USB RX stream full, dropped %u bytes (%lu total)",
-                         (unsigned)(length - sent), (unsigned long)dropped);
-            }
         }
     }
 }
@@ -918,6 +939,14 @@ static void enqueue_host_frames(channel_ctx_t *ctx,
             ctx->stats.rx_frames += (uint32_t)written;
             ctx->stats.rx_queue_drop += dropped;
             ctx->stats.bus_busy_us += busy_us;
+        }
+        portEXIT_CRITICAL(&s_state_mux);
+    } else {
+        portENTER_CRITICAL(&s_state_mux);
+        if (tx) {
+            ctx->stats.tx_echo_drop += (uint32_t)written;
+        } else {
+            ctx->stats.rx_queue_drop += (uint32_t)written;
         }
         portEXIT_CRITICAL(&s_state_mux);
     }
@@ -1399,17 +1428,17 @@ static bool e2e_write_bits(uint8_t *data, size_t length, uint16_t bit_offset,
     return true;
 }
 
-static void e2e_apply_group(channel_ctx_t *ctx, cyc_slot_t *slot, uint8_t index)
+static bool e2e_apply_group(channel_ctx_t *ctx, cyc_slot_t *slot, uint8_t index)
 {
     if (index >= MAX_E2E_GROUPS) {
-        return;
+        return false;
     }
     e2e_group_t *group = &ctx->e2e[index];
     if (!group->used || group->profile == 0) {
-        return;
+        return true;
     }
     if (slot->frame.dlc > 64) {
-        return;
+        return false;
     }
     size_t length = group->data_length_bytes != 0
                         ? group->data_length_bytes : slot->frame.dlc;
@@ -1417,7 +1446,7 @@ static void e2e_apply_group(channel_ctx_t *ctx, cyc_slot_t *slot, uint8_t index)
         length = slot->frame.dlc;
     }
     if (length < 2) {
-        return;
+        return false;
     }
     const uint32_t counter_bits = group->counter_bits ? group->counter_bits : 4;
     uint32_t counter_end =
@@ -1434,7 +1463,7 @@ static void e2e_apply_group(channel_ctx_t *ctx, cyc_slot_t *slot, uint8_t index)
     if ((uint32_t)group->byte_offset >= length ||
         counter_end > (uint32_t)length * 8u ||
         crc_end > (uint32_t)length * 8u) {
-        return;
+        return false;
     }
     const uint32_t counter =
         group->counter % (group->counter_mod ? group->counter_mod : 15);
@@ -1478,20 +1507,24 @@ static void e2e_apply_group(channel_ctx_t *ctx, cyc_slot_t *slot, uint8_t index)
     }
     group->counter = (counter + 1) %
                      (group->counter_mod ? group->counter_mod : 15);
+    return true;
 }
 
-static void e2e_apply(channel_ctx_t *ctx, cyc_slot_t *slot)
+static uint32_t e2e_apply(channel_ctx_t *ctx, cyc_slot_t *slot)
 {
     if (!slot->e2e_mask) {
-        e2e_apply_group(ctx, slot, slot->e2e_idx);
-        return;
+        return e2e_apply_group(ctx, slot, slot->e2e_idx) ? 0u : 1u;
     }
+    uint32_t skipped = 0;
     const uint16_t mask = slot->e2e_idx & 0xFFFFu;
     for (uint8_t i = 0; i < MAX_E2E_GROUPS; i++) {
         if ((mask & (uint16_t)(1u << i)) != 0) {
-            e2e_apply_group(ctx, slot, i);
+            if (!ctx->e2e[i].used || !e2e_apply_group(ctx, slot, i)) {
+                skipped++;
+            }
         }
     }
+    return skipped;
 }
 
 static bool e2e_entry_matches(const e2e_group_t *group,
@@ -2263,13 +2296,21 @@ static void IRAM_ATTR cyc_wake_timer(void *arg)
      * alone cost hundreds of microseconds under USB and CAN load. The ISR only
      * notifies; it must not take s_state_mux, which a task on the same core may
      * already hold. */
+    if (ctx->cyc_measure_isr) {
+        const uint32_t now32 = (uint32_t)esp_timer_get_time();
+        const uint32_t late32 = now32 - ctx->cyc_armed_esp32;
+        if (late32 > ctx->cyc_isr_late_max_us) {
+            ctx->cyc_isr_late_max_us = late32;
+        }
+    }
     vTaskNotifyGiveFromISR(ctx->cyc_task, &higher_priority_woken);
     if (higher_priority_woken == pdTRUE) {
         portYIELD_FROM_ISR();
     }
 }
 
-static bool cyc_wait_until(esp_timer_handle_t timer, int64_t deadline_us)
+static bool cyc_wait_until(channel_ctx_t *ctx, esp_timer_handle_t timer,
+                           int64_t deadline_us, bool measure_isr)
 {
     bool waited = false;
     while (true) {
@@ -2279,13 +2320,17 @@ static bool cyc_wait_until(esp_timer_handle_t timer, int64_t deadline_us)
         }
         ulTaskNotifyTake(pdTRUE, 0);
         esp_timer_stop(timer);
+        ctx->cyc_measure_isr = measure_isr;
+        ctx->cyc_armed_esp32 = (uint32_t)deadline_us;
         if (esp_timer_start_once(timer, (uint64_t)delay_us) != ESP_OK) {
+            ctx->cyc_measure_isr = false;
             vTaskDelay(1);
             waited = true;
             continue;
         }
         waited = true;
         if (ulTaskNotifyTake(pdTRUE, portMAX_DELAY) == pdTRUE) {
+            ctx->cyc_measure_isr = false;
             return waited;
         }
     }
@@ -2436,7 +2481,7 @@ static void cyc_task(void *arg)
         const int64_t recheck_esp = esp_timer_get_time() + 1000;
         const int64_t armed_esp = earliest_esp < recheck_esp ? earliest_esp
                                                              : recheck_esp;
-        const bool waited = cyc_wait_until(wake_timer, armed_esp);
+        const bool waited = cyc_wait_until(ctx, wake_timer, armed_esp, true);
         uint8_t due_slots[MAX_CYC_SLOTS];
         uint8_t due_count = 0;
         /* The budget covers this pass only. A late pass that skipped the wait
@@ -2446,7 +2491,6 @@ static void cyc_task(void *arg)
         if (waited) {
             const int64_t wake_late_us = run_started_us - earliest_esp;
             cyc_note_max(ctx, &ctx->stats.cyc_late_max_us, wake_late_us);
-            cyc_note_max(ctx, &ctx->stats.cyc_isr_late_max_us, wake_late_us);
         }
         /* One clock mapping and one controller-state sample per pass: every
          * extra spinlock or mutex round trip inside the slot loop is paid once
@@ -2483,7 +2527,7 @@ static void cyc_task(void *arg)
         uint32_t max_lock_us = 0, max_wait_us = 0, max_commit_us = 0;
         uint32_t max_send_us = 0;
         uint32_t acc_tx_fail = 0, acc_miss = 0;
-        uint32_t acc_drop = 0, acc_defer = 0;
+        uint32_t acc_drop = 0, acc_defer = 0, acc_e2e_skip = 0;
         /* 0 = this pass did not take the slot, 2 = committed or no longer due. */
         uint8_t taken[MAX_CYC_SLOTS];
 
@@ -2600,7 +2644,7 @@ static void cyc_task(void *arg)
                     const int64_t due = slot->next_due_mcp_us;
                     const int64_t due_esp =
                         clock_sync_map_mcp_to_esp(&map, (uint64_t)due);
-                    e2e_apply(ctx, slot);
+                    acc_e2e_skip += e2e_apply(ctx, slot);
                     slot->defer_counted = false;
                     if (slot->no_comp) {
                         slot->next_due_mcp_us = now_mcp + slot->period_us;
@@ -2710,6 +2754,7 @@ static void cyc_task(void *arg)
         stats->cyc_miss = sat_add_u32(stats->cyc_miss, acc_miss);
         stats->cyc_drop = sat_add_u32(stats->cyc_drop, acc_drop);
         stats->cyc_defer = sat_add_u32(stats->cyc_defer, acc_defer);
+        stats->cyc_e2e_skip = sat_add_u32(stats->cyc_e2e_skip, acc_e2e_skip);
         if (due_count > 0) {
             stats->cyc_pass_count++;
             stats->cyc_work_us += (uint32_t)pass_us;
@@ -2721,7 +2766,7 @@ static void cyc_task(void *arg)
         portEXIT_CRITICAL(&s_state_mux);
         if (yield_now) {
             const int64_t yield_until = esp_timer_get_time() + CYC_YIELD_US;
-            (void)cyc_wait_until(wake_timer, yield_until);
+            (void)cyc_wait_until(ctx, wake_timer, yield_until, false);
         }
     }
 }
@@ -2925,6 +2970,9 @@ static void reset_runtime_state(channel_ctx_t *ctx)
     portEXIT_CRITICAL(&tx_echo_queue->mux);
     portENTER_CRITICAL(&s_state_mux);
     memset(&ctx->stats, 0, sizeof(ctx->stats));
+    ctx->cyc_armed_esp32 = 0;
+    ctx->cyc_isr_late_max_us = 0;
+    ctx->cyc_measure_isr = false;
     ctx->ctrl_fault = false;
     ctx->cyc_suspended = false;
     ctx->cyc_suspend_since_us = 0;
@@ -3194,7 +3242,7 @@ static void text_command(const char *line)
             "cyc_prof pass=%lu sleep=%lu work=%lu us wait=%lu us send=%lu us\r\n"
             "cyc_prof2 scan=%lu us lock=%lu us echo=%lu us commit=%lu us txq_flush=%lu txq_spin=%lu\r\n"
             "cyc_max late=%lu us lock=%lu us wait=%lu us send=%lu us echo=%lu us commit=%lu us isr=%lu us\r\n"
-            "cyc_guard reject=%lu proto_reject=%lu txq_dropped=%lu suspended=%d ctrl_fault=%d suspend=%lu ms count=%lu\r\n"
+            "cyc_guard reject=%lu e2e_skip=%lu proto_reject=%lu txq_dropped=%lu suspended=%d ctrl_fault=%d suspend=%lu ms count=%lu\r\n"
             "cyc_suspend bus=%lu ctrl=%lu probe_ok=%lu bad=%lu skip=%lu timeout=%lu last_err=%lu txq_dead=0x%04lx\r\n"
             "TEC=%lu REC=%lu\r\n"
             "clock_valid=%d master_offset=%lld us drift=%ld ppm clko=%lu Hz\r\n"
@@ -3223,8 +3271,9 @@ static void text_command(const char *line)
             (unsigned long)stats.cyc_send_max_us,
             (unsigned long)stats.cyc_echo_max_us,
             (unsigned long)stats.cyc_commit_max_us,
-            (unsigned long)stats.cyc_isr_late_max_us,
-            (unsigned long)stats.cyc_reject, (unsigned long)proto_reject,
+            (unsigned long)ctx->cyc_isr_late_max_us,
+            (unsigned long)stats.cyc_reject, (unsigned long)stats.cyc_e2e_skip,
+            (unsigned long)proto_reject,
             (unsigned long)txq_dropped, (int)suspended, (int)ctrl_fault,
             (unsigned long)(stats.cyc_suspend_us / 1000u),
             (unsigned long)stats.cyc_suspend_count,
@@ -3295,18 +3344,14 @@ static void bstp_task(void *arg)
 {
     (void)arg;
     uint8_t chunk[256];
+    uint32_t last_logged_dropped = 0;
     while (true) {
-        bool gap = false;
-        portENTER_CRITICAL(&s_state_mux);
-        if (s_usb_rx_gap) {
-            s_usb_rx_gap = false;
-            gap = true;
-        }
-        portEXIT_CRITICAL(&s_state_mux);
-        if (gap) {
+        uint32_t dropped = 0;
+        if (usb_rx_gap_take(&dropped)) {
             /* The stream lost bytes mid-flight: leftover is an incomplete frame
              * at best, so restart framing from the next bytes. */
             s_rx_len = 0;
+            usb_rx_gap_report(dropped, &last_logged_dropped);
         }
         const int got = uart_read_bytes(BSTP_UART, chunk, sizeof(chunk), 0);
         if (got > 0) {
@@ -3323,6 +3368,12 @@ static void bstp_task(void *arg)
                                    sizeof(usb_chunk), got > 0 ? 0 : 5)
             : 0;
         if (usb_got > 0) {
+            dropped = 0;
+            if (usb_rx_gap_take(&dropped)) {
+                s_rx_len = 0;
+                usb_rx_gap_report(dropped, &last_logged_dropped);
+                continue;
+            }
             if (s_rx_len + usb_got > sizeof(s_rx_buf)) {
                 s_rx_len = 0;
             }

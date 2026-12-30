@@ -2,6 +2,20 @@
 
 上位机版本记录在仓库根目录 `HOST_VERSION`，与固件版本（`firmware/VERSION`）独立管理。
 
+## 固件 0.9.0 — 2026-12-30
+
+- 修复 USB 接收流缓冲满后重同步晚一拍：协议任务在收到新数据时优先处理丢字节标记，清空半包后再继续解析；
+- USB 丢字节告警移出 TinyUSB 接收回调，改由 BSTP 任务限频输出，避免在 USB 回调中打印日志；
+- 修正周期唤醒 ISR 延迟统计口径：ISR 仅用 32 位原子访问记录实际唤醒延迟，不再与任务唤醒延迟混用，也不在 ISR 中获取自旋锁；
+- 宿主 RX / TX echo 队列在 generation 不匹配丢弃时计入 `rx_queue_drop` / `tx_echo_drop`；
+- 新增运行时 E2E 组跳过计数，串口 `stat` 输出 `e2e_skip`，便于识别槽位 DLC 不足或组索引无效；
+- 状态：ESP-IDF 四变体构建、打包与包内 `VERSION`、`VARIANT`、`SHA256SUMS` 校验通过；dual-sleep 0.9.0 已通过 CH343P 刷写并保留 NVS，双端点 `clock_valid=True`；同星 TC1034 对端发送、BusSpy 接收的完整实机验收 47 PASS / 0 FAIL（18 个流量用例共 746,642 帧，发送、接收、序号、重复、RX drop/queue drop/overflow、发送错误均核对为零；21 次 `reset_to_baseline()` 全部成功）；Linux 1.4.0.8 UI 冒烟通过。端点 3 外部流量、双端点并发长时、2 小时长稳、A/B 与 RGB 实拍未执行，500 µs 抖动只记录、不作为验收线。
+
+## 1.4.0.8 — 2026-12-30
+
+- 修正固件 E2E 配置上传校验：`data_id_mode == 3` 时 counter 为 8 位，按高半字节所需空间校验；非 mode 3 仍按 4 位校验；
+- 状态：Rust 工作区 179 项测试通过，`cargo build -p busspy-app` 零警告，`cargo fmt --all -- --check` 通过；Linux 1.4.0.8 桌面版完成连接、实时 Trace、统计、日志、波形页与正常退出的 UI 冒烟，测试后基线复位成功；Windows 1.4.0.8 发布包已构建并核对包内版本。
+
 ## 固件 0.8.8 — 2026-12-30
 
 - 修复 0.8.7 在 `ESP_TIMER_ISR` 回调中通过 `cyc_armed_load()` 获取非递归 `s_state_mux` 的自旋锁问题；中断若打断同核心持锁任务会死旋，导致时钟同步停止刷新并出现两端点 `clock_valid=False`；

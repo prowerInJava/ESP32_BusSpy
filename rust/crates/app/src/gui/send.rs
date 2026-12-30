@@ -2862,7 +2862,11 @@ fn firmware_e2e_entries(config: &E2EConfig, frame_len: usize) -> Option<Vec<bstp
         }
         let counter_bit = group.byte_offset * 8 + group.counter_offset_bits;
         let crc_bit = group.byte_offset * 8 + group.crc_offset_bits;
-        if counter_bit + 4 > length * 8 || crc_bit > u8::MAX as usize || crc_bit + 8 > length * 8 {
+        let counter_bits = if group.data_id_mode == 3 { 8 } else { 4 };
+        if counter_bit + counter_bits > length * 8
+            || crc_bit > u8::MAX as usize
+            || crc_bit + 8 > length * 8
+        {
             return None;
         }
         let counter_mod = u8::try_from(group.counter_mod).ok()?;
@@ -3008,6 +3012,19 @@ fn sim_label(databases: &DatabaseManager) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use busspy_core::e2e::E2EGroup;
+
+    fn e2e_group(
+        data_id_mode: i32,
+        counter_offset_bits: usize,
+        crc_offset_bits: usize,
+    ) -> E2EGroup {
+        let mut group = E2EGroup::new("Group", "11", 0);
+        group.data_id_mode = data_id_mode;
+        group.counter_offset_bits = counter_offset_bits;
+        group.crc_offset_bits = crc_offset_bits;
+        group
+    }
 
     #[test]
     fn reloading_e2e_files_resolves_running_host_slots() {
@@ -3149,5 +3166,27 @@ mod tests {
         let mut table = Vec::new();
         assert_eq!(append_firmware_e2e_groups(&mut table, &[]), None);
         assert!(table.is_empty());
+    }
+
+    #[test]
+    fn firmware_e2e_mode3_rejects_counter_without_high_nibble_room() {
+        let config = E2EConfig::new("Frame", vec![e2e_group(3, 60, 0)]);
+        assert!(firmware_e2e_entries(&config, 8).is_none());
+    }
+
+    #[test]
+    fn firmware_e2e_non_mode3_keeps_four_bit_counter_limit() {
+        let config = E2EConfig::new("Frame", vec![e2e_group(0, 60, 0)]);
+        let entries = firmware_e2e_entries(&config, 8).unwrap();
+        assert_eq!(entries[0].counter_offset_bits, 60);
+        assert_eq!(entries[0].counter_bits, 4);
+    }
+
+    #[test]
+    fn firmware_e2e_mode3_accepts_exact_fit() {
+        let config = E2EConfig::new("Frame", vec![e2e_group(3, 56, 0)]);
+        let entries = firmware_e2e_entries(&config, 8).unwrap();
+        assert_eq!(entries[0].counter_offset_bits, 56);
+        assert_eq!(entries[0].data_id_mode, 3);
     }
 }
