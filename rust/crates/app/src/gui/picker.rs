@@ -1,24 +1,20 @@
 //! 添加监视信号的两级对话框：先挑报文，再勾信号。
-//!
-//! 波形页与信号页共用同一套交互（含 Ctrl+A 全选）。这里只存重新定位定义所需的
-//! 快照字段，不持有数据库的借用。
 
-use egui::{Align, Align2, Layout, RichText, ScrollArea, TextEdit, Ui, Vec2};
+use std::collections::HashSet;
+
+use egui::{Align2, Button, Pos2, Rect, RichText, ScrollArea, Sense, TextEdit, Ui};
 
 use super::search::Query;
 
 const ROW_HEIGHT: f32 = 18.0;
-/// 对话框最多列出这么多报文。
 const PICK_LIMIT: usize = 2000;
 
-/// 信号快照：名字、单位与注释。
 pub struct PickSignal {
     pub name: String,
     pub unit: String,
     pub comment: String,
 }
 
-/// 报文快照：够按身份重新定位定义就行。
 pub struct PickMessage {
     pub name: String,
     pub id_text: String,
@@ -38,16 +34,32 @@ enum ListFocus {
     Signals,
 }
 
+struct MessageDrag {
+    start: usize,
+    current: usize,
+    base: HashSet<usize>,
+}
+
+struct SignalDrag {
+    start: usize,
+    current: usize,
+    base: HashSet<(usize, usize)>,
+}
+
 #[derive(Default)]
 pub struct Picker {
     open: bool,
     filter: String,
     pub messages: Vec<PickMessage>,
     shown: Vec<usize>,
-    selected: Vec<usize>,
+    selected: HashSet<usize>,
     signals: Vec<(usize, usize)>,
-    checked: Vec<bool>,
+    checked: HashSet<(usize, usize)>,
     last_list: ListFocus,
+    message_anchor: Option<usize>,
+    signal_anchor: Option<usize>,
+    message_drag: Option<MessageDrag>,
+    signal_drag: Option<SignalDrag>,
 }
 
 impl Picker {
@@ -73,8 +85,6 @@ impl Picker {
             usize::MAX
         };
         self.shown.clear();
-        self.selected.clear();
-        self.reload_signals();
         for (index, message) in self.messages.iter().enumerate() {
             if !query.is_empty() && !message_matches(message, &query) {
                 continue;
@@ -88,13 +98,53 @@ impl Picker {
 
     fn reload_signals(&mut self) {
         self.signals.clear();
-        self.checked.clear();
-        for &index in &self.selected {
+        let mut selected: Vec<usize> = self.selected.iter().copied().collect();
+        selected.sort_unstable();
+        for index in selected {
             for signal_index in 0..self.messages[index].signals.len() {
                 self.signals.push((index, signal_index));
-                self.checked.push(false);
             }
         }
+    }
+
+    fn select_all_messages(&mut self) {
+        self.selected = self.shown.iter().copied().collect();
+        self.message_anchor = None;
+        self.reload_signals();
+    }
+
+    fn select_message_range(&mut self, start: usize, end: usize, base: &HashSet<usize>) {
+        let (Some(start), Some(end)) = (
+            self.shown.iter().position(|index| *index == start),
+            self.shown.iter().position(|index| *index == end),
+        ) else {
+            return;
+        };
+        let (start, end) = (start.min(end), start.max(end));
+        self.selected = base.clone();
+        self.selected
+            .extend(self.shown[start..=end].iter().copied());
+        self.reload_signals();
+    }
+
+    fn select_all_signals(&mut self) {
+        self.checked.extend(self.signals.iter().copied());
+    }
+
+    fn clear_signals(&mut self) {
+        for pair in &self.signals {
+            self.checked.remove(pair);
+        }
+    }
+
+    fn select_signal_range(&mut self, start: usize, end: usize, base: &HashSet<(usize, usize)>) {
+        if start >= self.signals.len() || end >= self.signals.len() {
+            return;
+        }
+        let (start, end) = (start.min(end), start.max(end));
+        self.checked = base.clone();
+        self.checked
+            .extend(self.signals[start..=end].iter().copied());
     }
 
     /// 画对话框；点了「添加」才返回选中的（报文下标, 信号下标）。
@@ -104,7 +154,7 @@ impl Picker {
         }
         let mut open = true;
         let mut confirm = false;
-        let mut picks: Vec<(usize, usize)> = Vec::new();
+        let mut picks = Vec::new();
         egui::Window::new("添加监视信号")
             .id(egui::Id::unique(id_salt))
             .open(&mut open)
@@ -115,21 +165,45 @@ impl Picker {
             .show(ui.ctx(), |ui| {
                 ui.horizontal(|ui| {
                     ui.label("搜索报文/信号/注释");
-                    if ui
-                        .add(TextEdit::singleline(&mut self.filter).desired_width(240.0))
-                        .changed()
-                    {
+                    let response =
+                        ui.add(TextEdit::singleline(&mut self.filter).desired_width(240.0));
+                    if response.changed() {
                         self.reload_messages();
+                    }
+                    if !response.has_focus()
+                        && ui.input(|input| input.modifiers.ctrl)
+                        && ui.input(|input| input.key_pressed(egui::Key::A))
+                    {
+                        match self.last_list {
+                            ListFocus::Messages => self.select_all_messages(),
+                            ListFocus::Signals => self.select_all_signals(),
+                        }
                     }
                 });
                 ui.add_space(4.0);
                 ui.columns(2, |columns| {
                     columns[0].group(|ui| {
-                        ui.label(RichText::new("报文").strong());
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("报文").strong());
+                            if ui.small_button("全选").clicked() {
+                                self.select_all_messages();
+                                self.last_list = ListFocus::Messages;
+                            }
+                        });
                         message_list(ui, self);
                     });
                     columns[1].group(|ui| {
-                        ui.label(RichText::new("信号（可多选）").strong());
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("信号（可多选）").strong());
+                            if ui.small_button("全选").clicked() {
+                                self.select_all_signals();
+                                self.last_list = ListFocus::Signals;
+                            }
+                            if ui.small_button("清空").clicked() {
+                                self.clear_signals();
+                                self.last_list = ListFocus::Signals;
+                            }
+                        });
                         signal_list(ui, self);
                     });
                 });
@@ -140,9 +214,8 @@ impl Picker {
                         picks = self
                             .signals
                             .iter()
-                            .zip(&self.checked)
-                            .filter(|(_, checked)| **checked)
-                            .map(|(pair, _)| *pair)
+                            .filter(|pair| self.checked.contains(pair))
+                            .copied()
                             .collect();
                     }
                 });
@@ -152,7 +225,6 @@ impl Picker {
     }
 }
 
-/// 报文自身或它的任一信号命中关键字。
 fn message_matches(message: &PickMessage, query: &Query) -> bool {
     query.hits_text(&message.name)
         || query.hits_id(&message.id_text, message.frame_id)
@@ -163,78 +235,155 @@ fn message_matches(message: &PickMessage, query: &Query) -> bool {
             .any(|signal| query.hits_text(&signal.name) || query.hits_text(&signal.comment))
 }
 
+fn selectable_row(ui: &mut Ui, selected: bool, text: String, comment: &str) -> egui::Response {
+    let response = ui.add_sized(
+        [ui.available_width(), ROW_HEIGHT],
+        Button::selectable(selected, text)
+            .truncate()
+            .sense(Sense::hover()),
+    );
+    let response = if comment.is_empty() {
+        response
+    } else {
+        response.on_hover_text(comment)
+    };
+    ui.interact(
+        response.rect,
+        response.id.with("range"),
+        Sense::click_and_drag(),
+    )
+}
+
+fn row_at(rows: &[(usize, Rect)], pointer: Pos2) -> Option<usize> {
+    let first = rows.first()?;
+    let last = rows.last()?;
+    if pointer.y < first.1.top() {
+        Some(first.0)
+    } else if pointer.y > last.1.bottom() {
+        Some(last.0)
+    } else {
+        rows.iter()
+            .find(|(_, rect)| rect.contains(pointer))
+            .map(|(index, _)| *index)
+    }
+}
+
 fn message_list(ui: &mut Ui, picker: &mut Picker) {
     let ctrl = ui.input(|input| input.modifiers.ctrl);
-    if ctrl && ui.input(|input| input.key_pressed(egui::Key::A)) {
-        match picker.last_list {
-            ListFocus::Messages => {
-                picker.selected = picker.shown.clone();
-                picker.reload_signals();
-            }
-            ListFocus::Signals => {
-                picker.checked.iter_mut().for_each(|checked| *checked = true);
-            }
-        }
-    }
-    let mut clicked: Option<usize> = None;
-    let messages = &picker.messages;
-    let shown = &picker.shown;
-    let selected = &picker.selected;
+    let shift = ui.input(|input| input.modifiers.shift);
+    let mut clicked = None;
+    let mut drag_started = None;
+    let mut drag_stopped = false;
+    let mut rows = Vec::new();
     ScrollArea::vertical()
+        .id_salt("picker-messages")
         .max_height(360.0)
         .auto_shrink([false, false])
-        .show_rows(ui, ROW_HEIGHT, shown.len(), |ui, range| {
-            for &index in &shown[range] {
-                let message = &messages[index];
+        .show_rows(ui, ROW_HEIGHT, picker.shown.len(), |ui, range| {
+            for &index in &picker.shown[range] {
+                let message = &picker.messages[index];
                 let text = format!("{}  {}", message.id_text, message.name);
-                let response = ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), ROW_HEIGHT),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        let button =
-                            egui::Button::selectable(selected.contains(&index), text).truncate();
-                        if message.comment.is_empty() {
-                            ui.add(button)
-                        } else {
-                            ui.add(button).on_hover_text(message.comment.clone())
-                        }
-                    },
-                );
-                if response.inner.clicked() {
+                let response =
+                    selectable_row(ui, picker.selected.contains(&index), text, &message.comment);
+                rows.push((index, response.rect));
+                if response.clicked() {
                     clicked = Some(index);
                 }
+                if response.drag_started() {
+                    drag_started = Some(index);
+                }
+                drag_stopped |= response.drag_stopped();
             }
         });
-    let Some(index) = clicked else {
-        return;
-    };
-    picker.last_list = ListFocus::Messages;
-    if ctrl {
-        match picker.selected.iter().position(|item| *item == index) {
-            Some(position) => {
-                picker.selected.remove(position);
+
+    if let Some(index) = clicked {
+        picker.last_list = ListFocus::Messages;
+        if shift {
+            let anchor = picker.message_anchor.unwrap_or(index);
+            let base = if ctrl {
+                picker.selected.clone()
+            } else {
+                HashSet::new()
+            };
+            picker.select_message_range(anchor, index, &base);
+        } else if ctrl {
+            if !picker.selected.remove(&index) {
+                picker.selected.insert(index);
             }
-            None => picker.selected.push(index),
+            picker.message_anchor = Some(index);
+            picker.reload_signals();
+        } else {
+            picker.selected.clear();
+            picker.selected.insert(index);
+            picker.message_anchor = Some(index);
+            picker.reload_signals();
         }
-    } else {
-        picker.selected.clear();
-        picker.selected.push(index);
     }
-    picker.reload_signals();
+
+    if let Some(index) = drag_started {
+        picker.last_list = ListFocus::Messages;
+        let (start, base) = if shift {
+            let anchor = picker.message_anchor.unwrap_or(index);
+            (
+                anchor,
+                if ctrl {
+                    picker.selected.clone()
+                } else {
+                    HashSet::new()
+                },
+            )
+        } else {
+            (
+                index,
+                if ctrl {
+                    picker.selected.clone()
+                } else {
+                    HashSet::new()
+                },
+            )
+        };
+        picker.message_anchor = Some(start);
+        picker.message_drag = Some(MessageDrag {
+            start,
+            current: index,
+            base: base.clone(),
+        });
+        picker.select_message_range(start, index, &base);
+    }
+
+    if let Some(pointer) = ui.input(|input| input.pointer.hover_pos()) {
+        if let Some(drag) = picker.message_drag.as_ref() {
+            if let Some(current) = row_at(&rows, pointer) {
+                if current != drag.current {
+                    let start = drag.start;
+                    let base = drag.base.clone();
+                    picker.message_drag.as_mut().unwrap().current = current;
+                    picker.select_message_range(start, current, &base);
+                }
+            }
+        }
+    }
+    if drag_stopped || !ui.input(|input| input.pointer.any_down()) {
+        picker.message_drag = None;
+    }
 }
 
 fn signal_list(ui: &mut Ui, picker: &mut Picker) {
+    let ctrl = ui.input(|input| input.modifiers.ctrl);
+    let shift = ui.input(|input| input.modifiers.shift);
     let multi = picker.selected.len() > 1;
-    let messages = &picker.messages;
-    let signals = &picker.signals;
-    let mut clicked: Option<usize> = None;
+    let mut clicked = None;
+    let mut drag_started = None;
+    let mut drag_stopped = false;
+    let mut rows = Vec::new();
     ScrollArea::vertical()
+        .id_salt("picker-signals")
         .max_height(360.0)
         .auto_shrink([false, false])
-        .show_rows(ui, ROW_HEIGHT, signals.len(), |ui, range| {
+        .show_rows(ui, ROW_HEIGHT, picker.signals.len(), |ui, range| {
             for row in range {
-                let (message_index, signal_index) = signals[row];
-                let message = &messages[message_index];
+                let (message_index, signal_index) = picker.signals[row];
+                let message = &picker.messages[message_index];
                 let signal = &message.signals[signal_index];
                 let label = if multi {
                     format!("{} / {}", message.name, signal.name)
@@ -246,27 +395,138 @@ fn signal_list(ui: &mut Ui, picker: &mut Picker) {
                 } else {
                     format!("{label}  [{}]", signal.unit)
                 };
-                let checked = picker.checked[row];
-                let response = ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), ROW_HEIGHT),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        let button = egui::Button::selectable(checked, text).truncate();
-                        if signal.comment.is_empty() {
-                            ui.add(button)
-                        } else {
-                            ui.add(button).on_hover_text(signal.comment.clone())
-                        }
-                    },
+                let response = selectable_row(
+                    ui,
+                    picker.checked.contains(&(message_index, signal_index)),
+                    text,
+                    &signal.comment,
                 );
-                if response.inner.clicked() {
+                rows.push((row, response.rect));
+                if response.clicked() {
                     clicked = Some(row);
                 }
+                if response.drag_started() {
+                    drag_started = Some(row);
+                }
+                drag_stopped |= response.drag_stopped();
             }
         });
-    let Some(row) = clicked else {
-        return;
-    };
-    picker.last_list = ListFocus::Signals;
-    picker.checked[row] = !picker.checked[row];
+
+    if let Some(row) = clicked {
+        picker.last_list = ListFocus::Signals;
+        if shift {
+            let anchor = picker.signal_anchor.unwrap_or(row);
+            let base = if ctrl {
+                picker.checked.clone()
+            } else {
+                HashSet::new()
+            };
+            picker.select_signal_range(anchor, row, &base);
+        } else {
+            let pair = picker.signals[row];
+            if !picker.checked.remove(&pair) {
+                picker.checked.insert(pair);
+            }
+            picker.signal_anchor = Some(row);
+        }
+    }
+
+    if let Some(row) = drag_started {
+        picker.last_list = ListFocus::Signals;
+        let (start, base) = if shift {
+            (
+                picker.signal_anchor.unwrap_or(row),
+                if ctrl {
+                    picker.checked.clone()
+                } else {
+                    HashSet::new()
+                },
+            )
+        } else {
+            (
+                row,
+                if ctrl {
+                    picker.checked.clone()
+                } else {
+                    HashSet::new()
+                },
+            )
+        };
+        picker.signal_anchor = Some(start);
+        picker.signal_drag = Some(SignalDrag {
+            start,
+            current: row,
+            base: base.clone(),
+        });
+        picker.select_signal_range(start, row, &base);
+    }
+
+    if let Some(pointer) = ui.input(|input| input.pointer.hover_pos()) {
+        if let Some(drag) = picker.signal_drag.as_ref() {
+            if let Some(current) = row_at(&rows, pointer) {
+                if current != drag.current {
+                    let start = drag.start;
+                    let base = drag.base.clone();
+                    picker.signal_drag.as_mut().unwrap().current = current;
+                    picker.select_signal_range(start, current, &base);
+                }
+            }
+        }
+    }
+    if drag_stopped || !ui.input(|input| input.pointer.any_down()) {
+        picker.signal_drag = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(name: &str, signals: &[&str]) -> PickMessage {
+        PickMessage {
+            name: name.to_string(),
+            id_text: "0x120".to_string(),
+            frame_id: 0x120,
+            is_extended: false,
+            chn: 0,
+            channel: None,
+            database: None,
+            comment: String::new(),
+            signals: signals
+                .iter()
+                .map(|name| PickSignal {
+                    name: (*name).to_string(),
+                    unit: String::new(),
+                    comment: String::new(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn message_range_uses_visible_order() {
+        let mut picker = Picker::new(vec![message("A", &["a"]), message("B", &["b"])]);
+        picker.select_all_messages();
+        picker.select_message_range(1, 0, &HashSet::new());
+        assert_eq!(picker.selected, HashSet::from([0, 1]));
+        assert_eq!(picker.signals, vec![(0, 0), (1, 0)]);
+    }
+
+    #[test]
+    fn signal_checks_survive_message_reload() {
+        let mut picker = Picker::new(vec![message("A", &["a", "b"]), message("B", &["c"])]);
+        picker.select_all_messages();
+        picker.checked.insert((0, 0));
+        picker.reload_signals();
+        assert!(picker.checked.contains(&(0, 0)));
+        assert_eq!(picker.signals.len(), 3);
+    }
+
+    #[test]
+    fn signal_range_selects_inclusive_rows() {
+        let mut picker = Picker::new(vec![message("A", &["a", "b", "c"])]);
+        picker.select_all_messages();
+        picker.select_signal_range(2, 0, &HashSet::new());
+        assert_eq!(picker.checked, HashSet::from([(0, 0), (0, 1), (0, 2)]));
+    }
 }

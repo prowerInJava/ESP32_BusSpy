@@ -90,7 +90,8 @@ pub struct ArxmlDatabase {
 }
 
 pub fn load(path: &Path) -> Result<ArxmlDatabase, String> {
-    let file = File::open(path).map_err(|error| format!("打开 {} 失败: {error}", path.display()))?;
+    let file =
+        File::open(path).map_err(|error| format!("打开 {} 失败: {error}", path.display()))?;
     parse(BufReader::with_capacity(1 << 20, file))
 }
 
@@ -384,7 +385,11 @@ fn rec_kind_of(name: &str) -> Option<RecKind> {
         "ECU-INSTANCE" => Some(RecKind::Ecu),
         "CAN-FRAME" => Some(RecKind::CanFrame),
         "CAN-CLUSTER" => Some(RecKind::Cluster),
-        "I-SIGNAL-I-PDU" | "NM-PDU" | "N-PDU" | "GENERAL-PURPOSE-I-PDU" | "GENERAL-PURPOSE-PDU"
+        "I-SIGNAL-I-PDU"
+        | "NM-PDU"
+        | "N-PDU"
+        | "GENERAL-PURPOSE-I-PDU"
+        | "GENERAL-PURPOSE-PDU"
         | "USER-DEFINED-I-PDU" => Some(RecKind::Pdu),
         "I-SIGNAL" => Some(RecKind::ISignal),
         "SYSTEM-SIGNAL" => Some(RecKind::SystemSignal),
@@ -1036,12 +1041,9 @@ impl Parser {
     }
 
     fn build_signal(&self, mapping: &Mapping, warnings: &mut Vec<String>) -> Option<DbcSignal> {
-        let Some((signal_path, i_signal)) = resolve_entry(
-            &self.i_signals,
-            &mapping.i_signal_ref,
-            "I-SIGNAL",
-            warnings,
-        ) else {
+        let Some((signal_path, i_signal)) =
+            resolve_entry(&self.i_signals, &mapping.i_signal_ref, "I-SIGNAL", warnings)
+        else {
             return None;
         };
         let Some(start) = mapping.start else {
@@ -1061,7 +1063,10 @@ impl Parser {
         if length <= 0 {
             push_warning(
                 warnings,
-                format!("信号 {} 的长度 {length} 不是正数，已跳过", mapping.i_signal_ref),
+                format!(
+                    "信号 {} 的长度 {length} 不是正数，已跳过",
+                    mapping.i_signal_ref
+                ),
             );
             return None;
         }
@@ -1089,7 +1094,10 @@ impl Parser {
             None => None,
             Some(reference) => {
                 if self.system_signals.get(reference).is_some()
-                    || self.system_signals.by_short_name(last_segment(reference)).is_some()
+                    || self
+                        .system_signals
+                        .by_short_name(last_segment(reference))
+                        .is_some()
                 {
                     resolve(&self.system_signals, reference, "SYSTEM-SIGNAL", warnings)
                 } else if self.groups.get(reference).is_some()
@@ -1100,7 +1108,10 @@ impl Parser {
                 } else {
                     push_warning(
                         warnings,
-                        format!("I-SIGNAL {} 的 SYSTEM-SIGNAL-REF {reference} 找不到", mapping.i_signal_ref),
+                        format!(
+                            "I-SIGNAL {} 的 SYSTEM-SIGNAL-REF {reference} 找不到",
+                            mapping.i_signal_ref
+                        ),
                     );
                     None
                 }
@@ -1167,9 +1178,10 @@ impl Parser {
         }
 
         // LONG-NAME 只作补充：有 DESC 就另起一行拼在后面，没有 DESC 才单独当注释。
-        let long_name = i_signal.long_name.clone().or_else(|| {
-            system_signal.and_then(|signal| signal.long_name.clone())
-        });
+        let long_name = i_signal
+            .long_name
+            .clone()
+            .or_else(|| system_signal.and_then(|signal| signal.long_name.clone()));
         if let Some(long_name) = long_name.filter(|text| !text.is_empty()) {
             match &mut comment {
                 Some(text) if !text.contains(&long_name) => {
@@ -1186,8 +1198,13 @@ impl Parser {
             .clone()
             .or_else(|| {
                 i_signal.init_const_ref.as_deref().and_then(|reference| {
-                    resolve(&self.constants, reference, "CONSTANT-SPECIFICATION", warnings)
-                        .and_then(|constant| constant.value.clone())
+                    resolve(
+                        &self.constants,
+                        reference,
+                        "CONSTANT-SPECIFICATION",
+                        warnings,
+                    )
+                    .and_then(|constant| constant.value.clone())
                 })
             })
             .and_then(|text| {
@@ -1590,10 +1607,7 @@ fn feed(rec: &mut Rec, ctx: &Ctx<'_>, warnings: &mut Vec<String>) {
     }
 }
 
-fn scale_limits(
-    scale: &Scale,
-    warnings: &mut Vec<String>,
-) -> (Option<Num>, Option<Num>) {
+fn scale_limits(scale: &Scale, warnings: &mut Vec<String>) -> (Option<Num>, Option<Num>) {
     let lower = scale
         .lower
         .as_deref()
@@ -1620,17 +1634,11 @@ fn texttable(scales: &[Scale], warnings: &mut Vec<String>) -> Vec<(i64, String)>
         };
         let (lower, upper) = scale_limits(scale, warnings);
         let (Some(lower), Some(upper)) = (lower, upper) else {
-            push_warning(
-                warnings,
-                format!("值表 {vt} 缺少上下界，已跳过"),
-            );
+            push_warning(warnings, format!("值表 {vt} 缺少上下界，已跳过"));
             continue;
         };
         if lower.as_f64() != upper.as_f64() {
-            push_warning(
-                warnings,
-                format!("值表 {vt} 的上下界不相等，已跳过"),
-            );
+            push_warning(warnings, format!("值表 {vt} 的上下界不相等，已跳过"));
             continue;
         }
         let Num::Int(value) = lower else {
@@ -1642,10 +1650,7 @@ fn texttable(scales: &[Scale], warnings: &mut Vec<String>) -> Vec<(i64, String)>
     choices
 }
 
-fn linear_scale(
-    scale: &Scale,
-    warnings: &mut Vec<String>,
-) -> (Option<f64>, Option<f64>, f64, f64) {
+fn linear_scale(scale: &Scale, warnings: &mut Vec<String>) -> (Option<f64>, Option<f64>, f64, f64) {
     let mut factor = 1.0;
     let mut offset = 0.0;
     if !scale.numerators.is_empty() || !scale.denominators.is_empty() {
@@ -1699,10 +1704,7 @@ fn linear(scales: &[Scale], warnings: &mut Vec<String>) -> (Option<f64>, Option<
     let mut result = (None, None, 1.0, 0.0);
     for scale in scales {
         if result.0.is_some() || result.1.is_some() {
-            push_warning(
-                warnings,
-                "线性缩放有多段区间，只保留最后一段".to_string(),
-            );
+            push_warning(warnings, "线性缩放有多段区间，只保留最后一段".to_string());
         }
         result = linear_scale(scale, warnings);
     }
@@ -1744,10 +1746,7 @@ fn scale_linear_and_texttable(
             push_choice(&mut choices, value, vt.clone());
         } else {
             if minimum.is_some() || maximum.is_some() {
-                push_warning(
-                    warnings,
-                    "线性缩放有多段区间，只保留最后一段".to_string(),
-                );
+                push_warning(warnings, "线性缩放有多段区间，只保留最后一段".to_string());
             }
             let (min, max, scale_factor, scale_offset) = linear_scale(scale, warnings);
             minimum = min;
@@ -1781,7 +1780,10 @@ fn port_ecus(ports: &[String]) -> (Vec<String>, Vec<String>, bool) {
 }
 
 fn ecu_from_port_path(path: &str) -> Option<String> {
-    let segments: Vec<&str> = path.split('/').filter(|segment| !segment.is_empty()).collect();
+    let segments: Vec<&str> = path
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
     for (index, segment) in segments.iter().enumerate() {
         if index + 1 >= segments.len() {
             break;
@@ -1802,9 +1804,8 @@ fn normalise_channel(name: &str) -> String {
 
 fn match_stem(name: &str, at: usize) -> Option<usize> {
     let rest = &name[at..];
-    let starts = |token: &str| {
-        rest.len() >= token.len() && rest[..token.len()].eq_ignore_ascii_case(token)
-    };
+    let starts =
+        |token: &str| rest.len() >= token.len() && rest[..token.len()].eq_ignore_ascii_case(token);
     let digits_at = |offset: usize| -> usize {
         rest[offset..]
             .chars()
@@ -1955,10 +1956,7 @@ fn canonical_node(prefix: &str, ecu: &str) -> String {
     if lowered.starts_with("adcu") || lowered.starts_with("asdm") {
         return ecu.to_string();
     }
-    if let Some((_, canonical)) = NODE_ALIASES
-        .iter()
-        .find(|(alias, _)| *alias == lowered)
-    {
+    if let Some((_, canonical)) = NODE_ALIASES.iter().find(|(alias, _)| *alias == lowered) {
         return (*canonical).to_string();
     }
     let cleaned: String = prefix
@@ -2360,7 +2358,10 @@ mod tests {
         let mode = &message.signals[2];
         assert_eq!(mode.start, 16);
         assert_eq!(mode.length, 4);
-        assert_eq!(mode.choices, vec![(0, "Off".to_string()), (1, "On".to_string())]);
+        assert_eq!(
+            mode.choices,
+            vec![(0, "Off".to_string()), (1, "On".to_string())]
+        );
         assert_eq!(mode.raw_initial, Some(1.0));
         // 初值命中值表，cantools 给的是命名值，界面取不到数值
         assert_eq!(mode.initial, None);
@@ -2471,10 +2472,7 @@ mod tests {
         assert_eq!(prefix_from_name("PscmZCUCANFD1Fr34", &[]), "Pscm");
         assert_eq!(prefix_from_name("AdcuZCUCANFD1Fr34", &[]), "Adcu");
         assert_eq!(prefix_from_name("PlainFrame12", &[]), "Plain");
-        assert_eq!(
-            prefix_from_name("SomethingToAsdmFr03", &[]),
-            "Something"
-        );
+        assert_eq!(prefix_from_name("SomethingToAsdmFr03", &[]), "Something");
         assert_eq!(prefix_from_name("Fr12", &[]), "UNKNOWN");
         assert_eq!(
             prefix_from_name("NodeChanAFr01", &["Chan A".to_string()]),

@@ -10,6 +10,9 @@
 /* Start the UART0 BSTP link and its receive task. */
 esp_err_t bstp_link_start(void);
 
+/* Run one due bus-health probe pass from the status task. */
+void bstp_link_poll_bus_health(void);
+
 /* Queue one received CAN frame for batched host delivery. ts_us is already in
  * the CAN-FD 1 master domain (zero if unsynchronized). Valid endpoints are 0 and 3. */
 void bstp_link_send_rx(const mcp2518fd_frame_t *frame, uint8_t channel,
@@ -20,7 +23,12 @@ void bstp_link_send_rx(const mcp2518fd_frame_t *frame, uint8_t channel,
 void bstp_link_send_rx_batch(const mcp2518fd_frame_t *frames, size_t count,
                              uint8_t channel);
 
-/* Queue an F_TX echo for batched host delivery. The CAN frame is already on
+/* Queue F_TX echoes for batched host delivery. Input timestamps are
+ * controller-local TBC; count is capped at six frames per call. */
+void bstp_link_send_tx_batch(const mcp2518fd_frame_t *frames, size_t count,
+                             uint8_t channel);
+
+/* Queue one F_TX echo for batched host delivery. The CAN frame is already on
  * the bus; input timestamps are controller-local TBC. */
 void bstp_link_send_tx(const mcp2518fd_frame_t *frame, uint8_t channel);
 

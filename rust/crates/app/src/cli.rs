@@ -57,6 +57,8 @@ enum Command {
     Stat(StatArgs),
     /// 控制单路 CAN 总线
     Bus(BusArgs),
+    /// 恢复测试基线（Normal、Wi-Fi 关闭、清空周期槽/队列/过滤）
+    ResetBaseline(Common),
     /// 开/关设备 Wi-Fi 射频
     Wifi(WifiArgs),
     /// 让设备重启到 ROM 下载模式
@@ -67,7 +69,7 @@ enum Command {
 
 #[derive(Args, Clone)]
 struct Common {
-    /// 串口，如 COM3 或 /dev/ttyACM0
+    /// BusSpy CDC0 串口，如 COM5 或 /dev/ttyACM0
     #[arg(long)]
     usb: Option<String>,
     /// 设备 IP（走 UDP 时用）
@@ -316,6 +318,7 @@ pub fn run() -> i32 {
         Command::Wait(args) => cmd_wait(&args),
         Command::Stat(args) => cmd_stat(&args),
         Command::Bus(args) => cmd_bus(&args),
+        Command::ResetBaseline(common) => cmd_reset_baseline(&common),
         Command::Wifi(args) => cmd_wifi(&args),
         Command::Download(common) => cmd_download(&common),
         Command::Selftest => super::selftest::run(),
@@ -820,7 +823,14 @@ fn cmd_filter(args: &FilterArgs) -> i32 {
         device.set_filters(&[entry], target, filter_action::ADD, args.channel)
     };
     device.disconnect();
-    println!("{}", if ok { "过滤表已下发" } else { "过滤表下发失败" });
+    println!(
+        "{}",
+        if ok {
+            "过滤表已下发"
+        } else {
+            "过滤表下发失败"
+        }
+    );
     if ok {
         0
     } else {
@@ -1017,7 +1027,10 @@ fn cmd_stat(args: &StatArgs) -> i32 {
             );
         }
     }
-    println!("周期槽/miss   {} / {}", stat.cyc_slots_active, stat.cyc_miss);
+    println!(
+        "周期槽/miss   {} / {}",
+        stat.cyc_slots_active, stat.cyc_miss
+    );
     println!("周期抖动 p99  {} us", stat.jitter_p99_us);
     0
 }
@@ -1035,7 +1048,38 @@ fn cmd_bus(args: &BusArgs) -> i32 {
         BusAction::Reset => device.reset(args.channel),
     };
     device.disconnect();
-    println!("{}", if ok { "总线命令已下发" } else { "总线命令下发失败" });
+    println!(
+        "{}",
+        if ok {
+            "总线命令已下发"
+        } else {
+            "总线命令下发失败"
+        }
+    );
+    if ok {
+        0
+    } else {
+        1
+    }
+}
+
+fn cmd_reset_baseline(common: &Common) -> i32 {
+    let Some(mut device) = build_device(common) else {
+        return 1;
+    };
+    if !connect(&mut device) {
+        return 1;
+    }
+    let ok = device.reset_to_baseline();
+    device.disconnect();
+    println!(
+        "{}",
+        if ok {
+            "已恢复测试基线：Normal、Wi-Fi 关闭、周期槽/队列/过滤清零"
+        } else {
+            "恢复测试基线失败"
+        }
+    );
     if ok {
         0
     } else {

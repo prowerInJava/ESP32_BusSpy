@@ -100,8 +100,9 @@ class Harness:
         # The on-board 2.4 GHz AP desenses the CAN front-end completely on this
         # board (NO ACK, peer receives zero frames).  Firmware >= 0.3.2 accepts
         # CTRL_WIFI_OFF; older firmware ignores the unknown command.
-        self.device.control(bstp.Ctrl.WIFI_OFF)
-        time.sleep(0.5)
+        if not self.device.set_wifi_enabled(False):
+            return False
+        time.sleep(0.2)
         self.device.add_listener(self._on_frames)
         return True
 
@@ -117,20 +118,14 @@ class Harness:
         self.clear_frames()
         if self.receiver:
             self.receiver.clear()
-        channels = [channel for channel in
-                    self.device.capabilities.available_channels
-                    if self.device.capabilities.is_can(channel)]
-        for channel in channels:
-            self.device.bus_off(channel)
-            self.device.reset(channel)
-            self.device.bus_on(channel)
-        time.sleep(0.6)
-        for channel in channels:
-            self.device.request_stat(channel)
-        time.sleep(0.3)
+        baseline_ok = self.device.reset_to_baseline()
+        check("HW-00", "baseline restored", baseline_ok)
         self.clear_frames()
         if self.receiver:
             self.receiver.clear()
+        channels = [channel for channel in
+                    self.device.capabilities.available_channels
+                    if self.device.capabilities.is_can(channel)]
         stats = [self.device.stats_by_channel[channel] for channel in channels]
         zero = all(stat.rx_frames == 0 and stat.tx_frames == 0 and
                    stat.rx_drop == 0 and stat.tx_fail == 0 and
@@ -235,10 +230,21 @@ class Harness:
         if self.receiver:
             self.receiver.stop.set()
             self.receiver.join(timeout=0.5)
-        if self.peer:
-            self.peer.close()
-        if self.device:
-            self.device.disconnect()
+        try:
+            if self.peer:
+                self.peer.close()
+        except Exception as error:
+            check("HW-99", "peer closed", False, str(error))
+        finally:
+            if self.device:
+                try:
+                    if self.device.connected:
+                        ok = self.device.reset_to_baseline()
+                        check("HW-99", "baseline restored after test", ok)
+                except Exception as error:
+                    check("HW-99", "baseline restored after test", False, str(error))
+                finally:
+                    self.device.disconnect()
 
     # ---- cases ----
     def hw01(self):
@@ -703,29 +709,31 @@ def main(argv=None) -> int:
 
     os.makedirs(args.out, exist_ok=True)
     harness = Harness(args)
-    if not harness.connect():
-        check("HW-01", "device connect", False, args.usb)
-    else:
-        harness.hw01()
-        harness.hw18()
-        if not args.no_peer:
-            harness.start_peer()
-        harness.reset_data()
-        harness.hw10()
-        harness.hw07()
-        harness.hw04()
-        harness.hw05()
-        harness.hw06()
-        harness.hw11()
-        harness.hw12_13()
-        cycle_seconds = 5.0 if args.quick else args.cycle_seconds
-        harness.hw08(cycle_seconds)
-        harness.hw08_bidirectional(cycle_seconds, 1000, dual=True)
-        harness.hw08_bidirectional(cycle_seconds, 500, dual=False)
-        harness.hw08_bidirectional(cycle_seconds, 500, dual=True)
-        harness.hw09()
-        harness.hw17()
-    harness.close()
+    try:
+        if not harness.connect():
+            check("HW-01", "device connect", False, args.usb)
+        else:
+            harness.hw01()
+            harness.hw18()
+            if not args.no_peer:
+                harness.start_peer()
+            harness.reset_data()
+            harness.hw10()
+            harness.hw07()
+            harness.hw04()
+            harness.hw05()
+            harness.hw06()
+            harness.hw11()
+            harness.hw12_13()
+            cycle_seconds = 5.0 if args.quick else args.cycle_seconds
+            harness.hw08(cycle_seconds)
+            harness.hw08_bidirectional(cycle_seconds, 1000, dual=True)
+            harness.hw08_bidirectional(cycle_seconds, 500, dual=False)
+            harness.hw08_bidirectional(cycle_seconds, 500, dual=True)
+            harness.hw09()
+            harness.hw17()
+    finally:
+        harness.close()
 
     # Cases that need physical actions or long soak are explicit BLOCKED here.
     for case, reason in (

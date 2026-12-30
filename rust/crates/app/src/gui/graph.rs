@@ -8,8 +8,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use busspy_core::bstp::Frame;
+use busspy_core::codec::SignalValues;
 use busspy_core::database::{DatabaseManager, MessageInfo, SignalInfo};
-use busspy_core::tracebuf::Key;
+use busspy_core::tracebuf::{Key, TraceBuffer};
 use egui::{
     Align, Align2, Color32, FontId, Label, Layout, Pos2, Rect, Response, RichText, ScrollArea,
     Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
@@ -39,14 +40,20 @@ const DEFAULT_WINDOW: usize = 2;
 const MAX_POINTS: usize = 60_000;
 /// 界面线程没跟上时队列的上限，超出的帧直接丢并计数。
 const INBOX_LIMIT: usize = 200_000;
+const BACKFILL_LIMIT: usize = 20_000;
 
-const LEGEND_WIDTH: f32 = 320.0;
+const DEFAULT_LEGEND_WIDTH: f32 = 320.0;
+const MIN_LEGEND_WIDTH: f32 = 240.0;
+const MAX_LEGEND_WIDTH: f32 = 640.0;
 const ROW_HEIGHT: f32 = 18.0;
 const LEGEND_GAP: f32 = 6.0;
-// 三列加两处间隔必须落在面板内宽里（320 减去左右各 8 的留白），否则末列会被面板右边缘裁掉。
+// 默认列宽；实际宽度会随面板变宽，窄面板则收敛到下边的最小可读宽度。
 const NAME_WIDTH: f32 = 132.0;
 const VALUE_WIDTH: f32 = 90.0;
 const NODE_WIDTH: f32 = 62.0;
+const MIN_NAME_WIDTH: f32 = 88.0;
+const MIN_VALUE_WIDTH: f32 = 64.0;
+const MIN_NODE_WIDTH: f32 = 44.0;
 
 const PAD_LEFT: f32 = 78.0;
 const PAD_RIGHT: f32 = 14.0;
@@ -127,15 +134,26 @@ struct PlotView {
     plot: Rect,
 }
 
+struct LegendDrag {
+    start: usize,
+    current: usize,
+    base: HashSet<usize>,
+}
+
 pub struct GraphPage {
     inbox: SharedInbox,
     series: Vec<Series>,
     watch: HashMap<Key, Vec<usize>>,
     selected: HashSet<usize>,
+    legend_anchor: Option<usize>,
+    legend_drag: Option<LegendDrag>,
+    legend_width: f32,
     window_index: usize,
     paused: bool,
     scale_mode: ScaleMode,
     t0_us: Option<u64>,
+    backfilled_until: HashMap<Key, u64>,
+    backfill_pending: bool,
     view: Option<PlotView>,
     notice: Option<String>,
     picker: Picker,
@@ -153,10 +171,15 @@ impl GraphPage {
             series: Vec::new(),
             watch: HashMap::new(),
             selected: HashSet::new(),
+            legend_anchor: None,
+            legend_drag: None,
+            legend_width: DEFAULT_LEGEND_WIDTH,
             window_index: DEFAULT_WINDOW,
             paused: false,
             scale_mode: ScaleMode::Each,
             t0_us: None,
+            backfilled_until: HashMap::new(),
+            backfill_pending: false,
             view: None,
             notice: None,
             picker: Picker::default(),
@@ -180,39 +203,141 @@ impl GraphPage {
             std::mem::take(&mut inbox.frames)
         };
         for frame in &frames {
-            let Some(indices) = self.watch.get(&(frame.chn, frame.can_id, frame.ide)) else {
-                continue;
-            };
-            let t0 = *self.t0_us.get_or_insert(frame.ts_us);
-            if frame.ts_us < t0 {
+            self.ingest_frame(frame, databases, overrides, false);
+        }
+        self.show_decode_warnings(databases);
+    }
+
+    fn ingest_frame(
+        &mut self,
+        frame: &Frame,
+        databases: &DatabaseManager,
+        overrides: &mut Overrides,
+        backfill: bool,
+    ) {
+        let key = (frame.chn, frame.can_id, frame.ide);
+        let Some(indices) = self.watch.get(&key) else {
+            return;
+        };
+        if !backfill {
+            if self
+                .backfilled_until
+                .get(&key)
+                .is_some_and(|cutoff| frame.ts_us < *cutoff)
+            {
+                self.backfilled_until.remove(&key);
+            }
+            if self
+                .backfilled_until
+                .get(&key)
+                .is_some_and(|cutoff| frame.ts_us <= *cutoff)
+            {
+                return;
+            }
+        }
+        let t0 = *self.t0_us.get_or_insert(frame.ts_us);
+        if frame.ts_us < t0 {
+            return;
+        }
+        let elapsed = (frame.ts_us - t0) as f64 / 1e6;
+        let mut decoded: Vec<(u64, String, Option<SignalValues>)> = Vec::new();
+        for &index in indices {
+            if backfill && !self.series[index].points.is_empty() {
                 continue;
             }
-            let elapsed = (frame.ts_us - t0) as f64 / 1e6;
-            let Some(info) = databases.lookup(
-                i64::from(frame.can_id),
-                frame.ide,
-                Some(u32::from(frame.chn)),
-            ) else {
+            let message = &self.series[index].message;
+            let slot = match decoded
+                .iter()
+                .position(|(db_id, name, _)| *db_id == message.db_id() && name == &message.name)
+            {
+                Some(slot) => slot,
+                None => {
+                    let mut values = databases.decode_message(message, &frame.data);
+                    if let Some(values) = values.as_mut() {
+                        overrides.apply(message, frame, values);
+                    }
+                    decoded.push((message.db_id(), message.name.clone(), values));
+                    decoded.len() - 1
+                }
+            };
+            let Some(values) = decoded[slot].2.as_ref() else {
                 continue;
             };
-            let Some(mut values) = databases.decode_message(info, &frame.data) else {
+            let series = &mut self.series[index];
+            let Some(value) = values.get(&series.signal.name) else {
                 continue;
             };
-            overrides.apply(info, frame, &mut values);
-            for &index in indices {
-                let series = &mut self.series[index];
-                let Some(value) = values.get(&series.signal.name) else {
-                    continue;
-                };
-                if !value.is_finite() {
-                    continue;
-                }
-                series.points.push_back((elapsed, value));
-                if series.points.len() > MAX_POINTS {
-                    series.points.pop_front();
-                }
-                series.last_value = Some(value);
+            if !value.is_finite() {
+                continue;
             }
+            series.points.push_back((elapsed, value));
+            if series.points.len() > MAX_POINTS {
+                series.points.pop_front();
+            }
+            series.last_value = Some(value);
+        }
+    }
+
+    /// 新增曲线后回填 Trace 里已有的最近帧，避免只有历史帧的报文永远没有波形。
+    pub fn backfill(
+        &mut self,
+        buffer: &TraceBuffer,
+        databases: &DatabaseManager,
+        overrides: &mut Overrides,
+    ) {
+        let mut frames = buffer.with_frames(|frames| {
+            let mut out = Vec::new();
+            for frame in frames.iter().rev() {
+                if frame.ts_us == 0
+                    || !self
+                        .watch
+                        .contains_key(&(frame.chn, frame.can_id, frame.ide))
+                {
+                    continue;
+                }
+                out.push(frame.clone());
+                if out.len() >= BACKFILL_LIMIT {
+                    break;
+                }
+            }
+            out.reverse();
+            out
+        });
+        if frames.is_empty() {
+            return;
+        }
+        let oldest = frames.iter().map(|frame| frame.ts_us).min().unwrap_or(0);
+        if oldest > 0 {
+            if let Some(current) = self.t0_us {
+                if oldest < current {
+                    let shift = (current - oldest) as f64 / 1e6;
+                    for series in &mut self.series {
+                        for (stamp, _) in &mut series.points {
+                            *stamp += shift;
+                        }
+                    }
+                    self.t0_us = Some(oldest);
+                }
+            } else {
+                self.t0_us = Some(oldest);
+            }
+        }
+        for frame in &frames {
+            self.ingest_frame(frame, databases, overrides, true);
+            let key = (frame.chn, frame.can_id, frame.ide);
+            let cutoff = self.backfilled_until.entry(key).or_insert(frame.ts_us);
+            *cutoff = (*cutoff).max(frame.ts_us);
+        }
+        frames.clear();
+        self.show_decode_warnings(databases);
+    }
+
+    fn show_decode_warnings(&mut self, databases: &DatabaseManager) {
+        if self.notice.is_some() {
+            return;
+        }
+        if let Some(warning) = databases.take_decode_warnings().into_iter().next() {
+            self.notice = Some(format!("波形解码失败：{warning}"));
         }
     }
 
@@ -247,6 +372,8 @@ impl GraphPage {
             series.last_value = None;
         }
         self.t0_us = None;
+        self.backfilled_until.clear();
+        self.backfill_pending = false;
         if let Ok(mut inbox) = self.inbox.lock() {
             inbox.frames.clear();
         }
@@ -262,7 +389,8 @@ impl GraphPage {
         }) {
             return false;
         }
-        let color = parse_color(PALETTE[self.series.len() % PALETTE.len()]).unwrap_or(Color32::GRAY);
+        let color =
+            parse_color(PALETTE[self.series.len() % PALETTE.len()]).unwrap_or(Color32::GRAY);
         self.series.push(Series {
             key: (info.chn as u8, info.frame_id as u32, info.is_extended),
             message: info.clone(),
@@ -283,6 +411,8 @@ impl GraphPage {
         if let Ok(mut inbox) = self.inbox.lock() {
             inbox.keys = self.watch.keys().copied().collect();
         }
+        self.backfilled_until
+            .retain(|key, _| self.watch.contains_key(key));
     }
 
     fn remove_selected(&mut self) {
@@ -298,6 +428,17 @@ impl GraphPage {
             }
         }
         self.rebuild_watch();
+        self.legend_anchor = None;
+        self.legend_drag = None;
+    }
+
+    fn select_legend_range(&mut self, start: usize, end: usize, base: &HashSet<usize>) {
+        if start >= self.series.len() || end >= self.series.len() {
+            return;
+        }
+        let (start, end) = (start.min(end), start.max(end));
+        self.selected = base.clone();
+        self.selected.extend(start..=end);
     }
 
     fn set_paused(&mut self, paused: bool) {
@@ -337,8 +478,14 @@ impl GraphPage {
     pub fn from_config(&mut self, items: &[Value], databases: &DatabaseManager) {
         self.series.clear();
         self.selected.clear();
+        self.legend_anchor = None;
+        self.legend_drag = None;
+        self.t0_us = None;
+        self.backfilled_until.clear();
+        self.backfill_pending = false;
         self.rebuild_watch();
         let mut colors: Vec<Option<Color32>> = Vec::new();
+        let mut added = false;
         for entry in items {
             let Some(object) = entry.as_object() else {
                 continue;
@@ -397,6 +544,7 @@ impl GraphPage {
                 .and_then(parse_color);
             if self.add_series(info, signal) {
                 colors.push(color);
+                added = true;
             }
         }
         for (series, color) in self.series.iter_mut().zip(colors) {
@@ -404,18 +552,38 @@ impl GraphPage {
                 series.color = color;
             }
         }
+        // from_config 没有 TraceBuffer/Overrides 参数；等下一次 ui 带着它们进来时再回填。
+        self.backfill_pending = added;
     }
 
     // ---------- 界面 ----------
 
-    pub fn ui(&mut self, ui: &mut Ui, databases: &DatabaseManager) {
+    pub fn ui(
+        &mut self,
+        ui: &mut Ui,
+        databases: &DatabaseManager,
+        buffer: &TraceBuffer,
+        overrides: &mut Overrides,
+    ) {
+        if self.backfill_pending {
+            self.backfill_pending = false;
+            self.backfill(buffer, databases, overrides);
+        }
         self.toolbar(ui, databases);
         ui.separator();
-        egui::Panel::left("graph_legend")
-            .exact_size(LEGEND_WIDTH)
-            .resizable(false)
+        let panel = egui::Panel::left("graph_legend")
+            .resizable(true)
+            .default_size(self.legend_width)
+            .min_size(MIN_LEGEND_WIDTH)
+            .max_size(MAX_LEGEND_WIDTH)
             .show(ui, |ui| self.legend(ui, databases));
+        self.legend_width = panel
+            .response
+            .rect
+            .width()
+            .clamp(MIN_LEGEND_WIDTH, MAX_LEGEND_WIDTH);
         self.plot(ui);
+        let mut added = false;
         if let Some(picks) = self.picker.window(ui, "graph_picker") {
             for (message_index, signal_index) in picks {
                 let pick = &self.picker.messages[message_index];
@@ -436,8 +604,11 @@ impl GraphPage {
                 let Some(signal) = info.signals.get(signal_index) else {
                     continue;
                 };
-                self.add_series(info, signal);
+                added |= self.add_series(info, signal);
             }
+        }
+        if added {
+            self.backfill(buffer, databases, overrides);
         }
         self.notice_window(ui);
     }
@@ -453,7 +624,7 @@ impl GraphPage {
             if ui.add(theme::outline_button("清空数据", WARNING)).clicked() {
                 self.clear_data();
             }
-            ui.separator();
+            ui.add_space(8.0);
             ui.label("时间窗口");
             egui::ComboBox::from_id_salt("graph_window")
                 .selected_text(WINDOWS[self.window_index].0)
@@ -463,7 +634,7 @@ impl GraphPage {
                         ui.selectable_value(&mut self.window_index, index, *text);
                     }
                 });
-            ui.separator();
+            ui.add_space(8.0);
             let mut paused = self.paused;
             if ui.checkbox(&mut paused, "暂停").changed() {
                 self.set_paused(paused);
@@ -494,16 +665,20 @@ impl GraphPage {
     }
 
     fn legend(&mut self, ui: &mut Ui, databases: &DatabaseManager) {
+        let [name_width, value_width, node_width] = legend_column_widths(ui);
         ui.label(RichText::new("曲线").strong());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = LEGEND_GAP;
-            legend_cell(ui, NAME_WIDTH, Layout::left_to_right(Align::Center), |ui| {
+            legend_cell(ui, name_width, Layout::left_to_right(Align::Center), |ui| {
                 ui.add(Label::new(RichText::new("信号").strong()))
             });
-            legend_cell(ui, VALUE_WIDTH, Layout::right_to_left(Align::Center), |ui| {
-                ui.add(Label::new(RichText::new("当前值").strong()))
-            });
-            legend_cell(ui, NODE_WIDTH, Layout::left_to_right(Align::Center), |ui| {
+            legend_cell(
+                ui,
+                value_width,
+                Layout::right_to_left(Align::Center),
+                |ui| ui.add(Label::new(RichText::new("当前值").strong())),
+            );
+            legend_cell(ui, node_width, Layout::left_to_right(Align::Center), |ui| {
                 ui.add(Label::new(RichText::new("节点").strong()))
             });
         });
@@ -511,9 +686,19 @@ impl GraphPage {
 
         let dark = ui.visuals().dark_mode;
         let selection_fill = ui.visuals().selection.bg_fill;
-        // Ctrl 按住才叠加选中，和列表控件的多选手势保持一致。
-        let multi = ui.ctx().input(|input| input.modifiers.ctrl);
+        let ctrl = ui.input(|input| input.modifiers.ctrl);
+        let shift = ui.input(|input| input.modifiers.shift);
+        if ctrl && !self.picker.is_open() && ui.input(|input| input.key_pressed(egui::Key::A)) {
+            self.selected.clear();
+            self.selected.extend(0..self.series.len());
+            self.legend_anchor = None;
+            self.legend_drag = None;
+        }
+
         let mut clicked: Option<usize> = None;
+        let mut drag_started = None;
+        let mut drag_stopped = false;
+        let mut rows = Vec::new();
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -522,11 +707,9 @@ impl GraphPage {
                     let role = databases.message_role(Some(&series.message));
                     let fill = role_background(role, dark).unwrap_or(Color32::TRANSPARENT);
                     let value = match series.last_value {
-                        Some(value) => {
-                            format!("{} {}", format_g(value, 6), series.signal.unit)
-                                .trim_end()
-                                .to_string()
-                        }
+                        Some(value) => format!("{} {}", format_g(value, 6), series.signal.unit)
+                            .trim_end()
+                            .to_string(),
                         None => "-".to_string(),
                     };
                     let node = series.message.sender_name();
@@ -536,47 +719,131 @@ impl GraphPage {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = LEGEND_GAP;
-                                legend_cell(ui, NAME_WIDTH, Layout::left_to_right(Align::Center), |ui| {
-                                    ui.add(
-                                        Label::new(
-                                            RichText::new(series.signal.name.as_str())
-                                                .color(series.color),
+                                legend_cell(
+                                    ui,
+                                    name_width,
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            Label::new(
+                                                RichText::new(series.signal.name.as_str())
+                                                    .color(series.color),
+                                            )
+                                            .truncate()
+                                            .selectable(false)
+                                            .sense(Sense::empty()),
                                         )
-                                        .truncate(),
-                                    )
-                                });
-                                legend_cell(ui, VALUE_WIDTH, Layout::right_to_left(Align::Center), |ui| {
-                                    ui.add(
-                                        Label::new(RichText::new(value.as_str()).monospace()).truncate(),
-                                    )
-                                });
-                                legend_cell(ui, NODE_WIDTH, Layout::left_to_right(Align::Center), |ui| {
-                                    ui.add(Label::new(node.as_str()).truncate())
-                                });
+                                    },
+                                );
+                                legend_cell(
+                                    ui,
+                                    value_width,
+                                    Layout::right_to_left(Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            Label::new(RichText::new(value.as_str()).monospace())
+                                                .truncate()
+                                                .selectable(false)
+                                                .sense(Sense::empty()),
+                                        )
+                                    },
+                                );
+                                legend_cell(
+                                    ui,
+                                    node_width,
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            Label::new(node.as_str())
+                                                .truncate()
+                                                .selectable(false)
+                                                .sense(Sense::empty()),
+                                        )
+                                    },
+                                );
                             });
                         });
-                    // 整行可点：名称列之外的区域也该能选中，否则点空处就像没点上。
-                    if ui
-                        .interact(
-                            row.response.rect,
-                            egui::Id::unique(("graph_legend_row", index)),
-                            Sense::click(),
-                        )
-                        .clicked()
-                    {
+                    // 文字列不参与命中测试，整行统一响应点击与拖动。
+                    let response = ui.interact(
+                        row.response.rect,
+                        egui::Id::unique(("graph_legend_row", index)),
+                        Sense::click_and_drag(),
+                    );
+                    rows.push((index, response.rect));
+                    if response.clicked() {
                         clicked = Some(index);
                     }
+                    if response.drag_started() {
+                        drag_started = Some(index);
+                    }
+                    drag_stopped |= response.drag_stopped();
                 }
             });
+
         if let Some(index) = clicked {
-            if multi {
+            if shift {
+                let anchor = self.legend_anchor.unwrap_or(index);
+                let base = if ctrl {
+                    self.selected.clone()
+                } else {
+                    HashSet::new()
+                };
+                self.select_legend_range(anchor, index, &base);
+            } else if ctrl {
                 if !self.selected.remove(&index) {
                     self.selected.insert(index);
                 }
+                self.legend_anchor = Some(index);
             } else {
                 self.selected.clear();
                 self.selected.insert(index);
+                self.legend_anchor = Some(index);
             }
+        }
+
+        if let Some(index) = drag_started {
+            let (start, base) = if shift {
+                (
+                    self.legend_anchor.unwrap_or(index),
+                    if ctrl {
+                        self.selected.clone()
+                    } else {
+                        HashSet::new()
+                    },
+                )
+            } else {
+                (
+                    index,
+                    if ctrl {
+                        self.selected.clone()
+                    } else {
+                        HashSet::new()
+                    },
+                )
+            };
+            self.legend_anchor = Some(start);
+            self.legend_drag = Some(LegendDrag {
+                start,
+                current: index,
+                base: base.clone(),
+            });
+            self.select_legend_range(start, index, &base);
+        }
+
+        if let Some(pointer) = ui.input(|input| input.pointer.hover_pos()) {
+            if let Some(drag) = self.legend_drag.as_ref() {
+                if let Some(current) = legend_row_at(&rows, pointer) {
+                    if current != drag.current {
+                        let start = drag.start;
+                        let base = drag.base.clone();
+                        self.legend_drag.as_mut().unwrap().current = current;
+                        self.select_legend_range(start, current, &base);
+                    }
+                }
+            }
+        }
+        if drag_stopped || !ui.input(|input| input.pointer.any_down()) {
+            self.legend_drag = None;
         }
     }
 
@@ -588,7 +855,10 @@ impl GraphPage {
             rect.left_top() + Vec2::new(PAD_LEFT, PAD_TOP),
             rect.right_bottom() - Vec2::new(PAD_RIGHT, PAD_BOTTOM),
         );
-        if rect.width() < 50.0 || rect.height() < 50.0 || plot.width() <= 0.0 || plot.height() <= 0.0
+        if rect.width() < 50.0
+            || rect.height() < 50.0
+            || plot.width() <= 0.0
+            || plot.height() <= 0.0
         {
             painter.rect_filled(rect, 0.0, CANVAS_FILL);
             return;
@@ -648,12 +918,14 @@ impl GraphPage {
         };
 
         let painter = ui.painter_at(rect);
-        draw_grid(&painter, plot, t_start, t_end, axis_min, axis_max, as_percent);
+        draw_grid(
+            &painter, plot, t_start, t_end, axis_min, axis_max, as_percent,
+        );
 
         let view = PlotView { rect, plot };
-        let cursor = response.hover_pos().and_then(|pos| {
-            cursor_time(&view, t_start, t_end, pos).map(|stamp| (pos.x, stamp))
-        });
+        let cursor = response
+            .hover_pos()
+            .and_then(|pos| cursor_time(&view, t_start, t_end, pos).map(|stamp| (pos.x, stamp)));
 
         let plot_painter = ui.painter_at(plot);
         let mut hints: Vec<TipRow> = Vec::new();
@@ -661,7 +933,11 @@ impl GraphPage {
             let Some((low, high)) = *range else {
                 continue;
             };
-            let (low, high) = if per_series { (low, high) } else { (axis_min, axis_max) };
+            let (low, high) = if per_series {
+                (low, high)
+            } else {
+                (axis_min, axis_max)
+            };
             draw_series(&plot_painter, series, plot, t_start, t_end, low, high);
             let Some((_, cursor_t)) = cursor else {
                 continue;
@@ -673,7 +949,8 @@ impl GraphPage {
                 continue;
             }
             let center = Pos2::new(
-                plot.left() + ((stamp - t_start) / (t_end - t_start).max(1e-9)) as f32 * plot.width(),
+                plot.left()
+                    + ((stamp - t_start) / (t_end - t_start).max(1e-9)) as f32 * plot.width(),
                 plot.bottom() - ((value - low) / (high - low).max(1e-9)) as f32 * plot.height(),
             );
             plot_painter.circle_filled(center, 3.0, series.color);
@@ -707,6 +984,19 @@ impl GraphPage {
         let messages: Vec<PickMessage> = databases
             .all_messages(false)
             .iter()
+            .filter(|info| {
+                databases
+                    .database_for_message(info)
+                    .map_or(true, |database| {
+                        database.network.is_none()
+                            || info.channel.as_ref().is_some_and(|channel| {
+                                database
+                                    .channel_map
+                                    .iter()
+                                    .any(|(mapped, _)| mapped == channel)
+                            })
+                    })
+            })
             .map(|info| PickMessage {
                 name: info.name.clone(),
                 id_text: info.id_text(),
@@ -760,13 +1050,47 @@ impl GraphPage {
 
 // ---------- 绘制辅助 ----------
 
+/// 表头与数据行共用同一组列宽：默认按偏好比例展开，窄面板收敛到最小可读宽度。
+fn legend_column_widths(ui: &Ui) -> [f32; 3] {
+    let minimum = [MIN_NAME_WIDTH, MIN_VALUE_WIDTH, MIN_NODE_WIDTH];
+    let preferred = [NAME_WIDTH, VALUE_WIDTH, NODE_WIDTH];
+    let scroll = ui.spacing().scroll;
+    let scrollbar_width = if scroll.floating {
+        scroll.floating_allocated_width
+    } else {
+        scroll.bar_width + scroll.bar_inner_margin + scroll.bar_outer_margin
+    };
+    let available = (ui.available_width() - scrollbar_width - LEGEND_GAP * 2.0).max(0.0);
+    let minimum_total: f32 = minimum.iter().sum();
+    let preferred_total: f32 = preferred.iter().sum();
+    if available <= minimum_total {
+        let scale = available / minimum_total;
+        return minimum.map(|width| width * scale);
+    }
+    if available >= preferred_total {
+        let extra = available - preferred_total;
+        return preferred.map(|width| width + extra * width / preferred_total);
+    }
+    let ratio = (available - minimum_total) / (preferred_total - minimum_total);
+    std::array::from_fn(|index| minimum[index] + (preferred[index] - minimum[index]) * ratio)
+}
+
+fn legend_row_at(rows: &[(usize, Rect)], pointer: Pos2) -> Option<usize> {
+    let first = rows.first()?;
+    let last = rows.last()?;
+    if pointer.y < first.1.top() {
+        Some(first.0)
+    } else if pointer.y > last.1.bottom() {
+        Some(last.0)
+    } else {
+        rows.iter()
+            .find(|(_, rect)| rect.contains(pointer))
+            .map(|(index, _)| *index)
+    }
+}
+
 /// 图例的定宽单元格：对齐方式由调用方给，默认的 `add_sized` 会把内容居中。
-fn legend_cell<R>(
-    ui: &mut Ui,
-    width: f32,
-    layout: Layout,
-    add: impl FnOnce(&mut Ui) -> R,
-) -> R {
+fn legend_cell<R>(ui: &mut Ui, width: f32, layout: Layout, add: impl FnOnce(&mut Ui) -> R) -> R {
     // 先按列宽占位再摆内容：allocate_ui_with_layout 只按内容最小矩形推进父光标，
     // 表头「信号」和数据行「StatusSig」内容宽度不同，列就会错开。
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::empty());
@@ -1038,5 +1362,38 @@ pub(super) fn format_g(value: f64, precision: usize) -> String {
         text.trim_end_matches('0').trim_end_matches('.').to_string()
     } else {
         text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_timestamp_rollback_clears_backfill_cutoff() {
+        let key = (0, 0x120, false);
+        let mut page = GraphPage::new();
+        page.watch.insert(key, Vec::new());
+        page.t0_us = Some(1_000);
+        page.backfilled_until.insert(key, 2_000);
+        let databases = DatabaseManager::new();
+        let mut overrides = Overrides::default();
+        let frame = Frame {
+            chn: key.0,
+            can_id: key.1,
+            ide: key.2,
+            ts_us: 1_500,
+            ..Frame::default()
+        };
+        page.ingest_frame(&frame, &databases, &mut overrides, false);
+        assert!(!page.backfilled_until.contains_key(&key));
+
+        page.backfilled_until.insert(key, 2_000);
+        let duplicate = Frame {
+            ts_us: 2_000,
+            ..frame
+        };
+        page.ingest_frame(&duplicate, &databases, &mut overrides, false);
+        assert_eq!(page.backfilled_until.get(&key), Some(&2_000));
     }
 }

@@ -131,8 +131,32 @@ struct Token {
 
 /// 固定记号，顺序与 cantools 的 token 规格一致（`/u:` 走单独的分支）。
 const FIXED: &[&str] = &[
-    "/f:", "/o:", "/min:", "/max:", "/spn:", "/d:", "/ln:", "/e:", "/p:", "-m", "-h", "-b", "-s",
-    "-t", "-v", "-p", "(", ")", "[", "]", ",", "=", "{ENUMS}", "{SIGNALS}", "{SEND}", "{RECEIVE}",
+    "/f:",
+    "/o:",
+    "/min:",
+    "/max:",
+    "/spn:",
+    "/d:",
+    "/ln:",
+    "/e:",
+    "/p:",
+    "-m",
+    "-h",
+    "-b",
+    "-s",
+    "-t",
+    "-v",
+    "-p",
+    "(",
+    ")",
+    "[",
+    "]",
+    ",",
+    "=",
+    "{ENUMS}",
+    "{SIGNALS}",
+    "{SEND}",
+    "{RECEIVE}",
     "{SENDRECEIVE}",
 ];
 
@@ -812,10 +836,7 @@ fn parse_attrs(cursor: &mut Cursor<'_>, attrs: &mut Attrs, warnings: &mut Vec<St
                         "/min:" => attrs.minimum = Some(value),
                         _ => attrs.maximum = Some(value),
                     },
-                    None => push_warning(
-                        warnings,
-                        format!("{what}：{item} 后面不是数值，已忽略"),
-                    ),
+                    None => push_warning(warnings, format!("{what}：{item} 后面不是数值，已忽略")),
                 }
             }
             "/e:" => {
@@ -972,10 +993,7 @@ fn parse_id_entry(cursor: &mut Cursor<'_>, block: &mut Block, warnings: &mut Vec
     let Some(first) = cursor.take_hex() else {
         push_warning(
             warnings,
-            format!(
-                "报文 {}：ID 后面不是十六进制数，已跳过",
-                block.name
-            ),
+            format!("报文 {}：ID 后面不是十六进制数，已跳过", block.name),
         );
         return;
     };
@@ -989,10 +1007,7 @@ fn parse_id_entry(cursor: &mut Cursor<'_>, block: &mut Block, warnings: &mut Vec
 fn parse_mux_entry(cursor: &mut Cursor<'_>, warnings: &mut Vec<String>) -> Option<MuxDef> {
     let name = cursor.take_value(warnings, "Mux")?;
     let Some(start) = cursor.take_number() else {
-        push_warning(
-            warnings,
-            format!("Mux {name}：起始位不是数字，已跳过"),
-        );
+        push_warning(warnings, format!("Mux {name}：起始位不是数字，已跳过"));
         return None;
     };
     if !cursor.eat(",") {
@@ -1033,10 +1048,7 @@ fn parse_var_entry(cursor: &mut Cursor<'_>, warnings: &mut Vec<String>) -> Optio
     let name = cursor.take_value(warnings, "Var")?;
     let type_name = cursor.next()?.text.clone();
     let Some(start) = cursor.take_number() else {
-        push_warning(
-            warnings,
-            format!("变量 {name}：起始位不是数字，已跳过"),
-        );
+        push_warning(warnings, format!("变量 {name}：起始位不是数字，已跳过"));
         return None;
     };
     if !cursor.eat(",") {
@@ -1191,10 +1203,7 @@ fn build_messages(file: &File, warnings: &mut Vec<String>) -> Vec<DbcMessage> {
             if maximum - minimum + 1 > MAX_ID_RANGE {
                 push_warning(
                     warnings,
-                    format!(
-                        "报文 {}：ID 区间超过 {MAX_ID_RANGE} 个，已跳过",
-                        block.name
-                    ),
+                    format!("报文 {}：ID 区间超过 {MAX_ID_RANGE} 个，已跳过", block.name),
                 );
                 continue;
             }
@@ -1517,10 +1526,7 @@ fn choices_of(
     match file.enums.get(name) {
         Some(values) => values.clone(),
         None => {
-            push_warning(
-                warnings,
-                format!("{what}：枚举 {name} 没有定义，值表为空"),
-            );
+            push_warning(warnings, format!("{what}：枚举 {name} 没有定义，值表为空"));
             Vec::new()
         }
     }

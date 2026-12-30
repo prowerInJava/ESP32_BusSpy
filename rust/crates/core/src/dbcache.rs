@@ -206,6 +206,9 @@ mod tests {
     fn digest_is_stable_and_key_sensitive() {
         assert_eq!(fnv1a64("abc"), fnv1a64("abc"));
         assert_ne!(fnv1a64("abc"), fnv1a64("abd"));
-        assert_eq!(cache_file(Path::new("d"), "abc"), cache_file(Path::new("d"), "abc"));
+        assert_eq!(
+            cache_file(Path::new("d"), "abc"),
+            cache_file(Path::new("d"), "abc")
+        );
     }
 }

@@ -132,18 +132,22 @@ impl Modal {
                 );
                 ui.add_space(10.0);
                 let button_row = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
-                ui.allocate_ui_with_layout(button_row, Layout::right_to_left(Align::Center), |ui| {
-                    if self.confirm {
-                        if ui.add(filled_button("是", self.level.color())).clicked() {
+                ui.allocate_ui_with_layout(
+                    button_row,
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        if self.confirm {
+                            if ui.add(filled_button("是", self.level.color())).clicked() {
+                                answer = Some(true);
+                            }
+                            if ui.add(theme::outline_button("否", SECONDARY)).clicked() {
+                                answer = Some(false);
+                            }
+                        } else if ui.add(filled_button("确定", self.level.color())).clicked() {
                             answer = Some(true);
                         }
-                        if ui.add(theme::outline_button("否", SECONDARY)).clicked() {
-                            answer = Some(false);
-                        }
-                    } else if ui.add(filled_button("确定", self.level.color())).clicked() {
-                        answer = Some(true);
-                    }
-                });
+                    },
+                );
             });
         if !open {
             answer = Some(false);
@@ -375,15 +379,14 @@ impl CanFdDialog {
             }
         };
         match device.set_canfd_config(&config, APPLY_TIMEOUT) {
-            None => self.status.set("下发超时：设备未响应 CFG_ACK", Level::Danger),
+            None => self
+                .status
+                .set("下发超时：设备未响应 CFG_ACK", Level::Danger),
             Some(ack) if ack.channel != config.channel => self
                 .status
                 .set("忽略其他通道的 CFG_ACK，请重新读回确认。", Level::Warning),
             Some(ack) if !ack.ok() => self.status.set(
-                format!(
-                    "设备拒绝配置 status={}；检查波特率/采样点组合",
-                    ack.status
-                ),
+                format!("设备拒绝配置 status={}；检查波特率/采样点组合", ack.status),
                 Level::Danger,
             ),
             Some(ack) => self.show_ack(&ack),
@@ -691,14 +694,10 @@ impl CanFdDialog {
                                 .show(ui, |ui| {
                                     ui.label("类型");
                                     ComboBox::from_id_salt("devdlg_canfd_type")
-                                        .selected_text(pick_name(
-                                            &ctrl_type::NAMES,
-                                            self.ctrl_type,
-                                        ))
+                                        .selected_text(pick_name(&ctrl_type::NAMES, self.ctrl_type))
                                         .width(220.0)
                                         .show_ui(ui, |ui| {
-                                            for (index, name) in
-                                                ctrl_type::NAMES.iter().enumerate()
+                                            for (index, name) in ctrl_type::NAMES.iter().enumerate()
                                             {
                                                 ui.selectable_value(
                                                     &mut self.ctrl_type,
@@ -710,14 +709,10 @@ impl CanFdDialog {
                                     ui.end_row();
                                     ui.label("模式");
                                     ComboBox::from_id_salt("devdlg_canfd_mode")
-                                        .selected_text(pick_name(
-                                            &ctrl_mode::NAMES,
-                                            self.ctrl_mode,
-                                        ))
+                                        .selected_text(pick_name(&ctrl_mode::NAMES, self.ctrl_mode))
                                         .width(220.0)
                                         .show_ui(ui, |ui| {
-                                            for (index, name) in
-                                                ctrl_mode::NAMES.iter().enumerate()
+                                            for (index, name) in ctrl_mode::NAMES.iter().enumerate()
                                             {
                                                 ui.selectable_value(
                                                     &mut self.ctrl_mode,
@@ -730,10 +725,7 @@ impl CanFdDialog {
                                 });
                             ui.add_space(4.0);
                             ui.checkbox(&mut self.echo, "TX 回显（主机看到自己发出的帧）");
-                            ui.checkbox(
-                                &mut self.stats,
-                                "自动总线统计（峰值负载 / 分类型计数）",
-                            );
+                            ui.checkbox(&mut self.stats, "自动总线统计（峰值负载 / 分类型计数）");
                         });
                         ui.add_space(6.0);
 
@@ -767,14 +759,10 @@ impl CanFdDialog {
                                 .show(ui, |ui| {
                                     ui.label("TDC 模式");
                                     ComboBox::from_id_salt("devdlg_canfd_tdc_mode")
-                                        .selected_text(pick_name(
-                                            &tdc_mode::NAMES,
-                                            self.tdc_mode,
-                                        ))
+                                        .selected_text(pick_name(&tdc_mode::NAMES, self.tdc_mode))
                                         .width(160.0)
                                         .show_ui(ui, |ui| {
-                                            for (index, name) in
-                                                tdc_mode::NAMES.iter().enumerate()
+                                            for (index, name) in tdc_mode::NAMES.iter().enumerate()
                                             {
                                                 ui.selectable_value(
                                                     &mut self.tdc_mode,
@@ -930,11 +918,13 @@ impl WifiDialog {
                         .spacing([16.0, 8.0])
                         .show(ui, |ui| {
                             ui.label("射频开关");
-                            let state = if self.enabled { "已开启" } else { "已关闭" };
-                            let response = ui.add_enabled(
-                                !blocked,
-                                Checkbox::new(&mut self.enabled, state),
-                            );
+                            let state = if self.enabled {
+                                "已开启"
+                            } else {
+                                "已关闭"
+                            };
+                            let response =
+                                ui.add_enabled(!blocked, Checkbox::new(&mut self.enabled, state));
                             if response.changed() && self.enabled && !self.device_up {
                                 ask = true;
                             }
@@ -948,23 +938,31 @@ impl WifiDialog {
                             );
                             ui.end_row();
                             ui.label("设备当前");
-                            ui.label(if self.device_up { "已开启" } else { "已关闭" });
+                            ui.label(if self.device_up {
+                                "已开启"
+                            } else {
+                                "已关闭"
+                            });
                             ui.end_row();
                         });
                 });
                 ui.add_space(10.0);
                 let button_row = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
-                ui.allocate_ui_with_layout(button_row, Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(theme::quiet_button("关闭")).clicked() {
-                        close = true;
-                    }
-                    if ui
-                        .add_enabled(!blocked, theme::primary_button("应用"))
-                        .clicked()
-                    {
-                        apply = true;
-                    }
-                });
+                ui.allocate_ui_with_layout(
+                    button_row,
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        if ui.add(theme::quiet_button("关闭")).clicked() {
+                            close = true;
+                        }
+                        if ui
+                            .add_enabled(!blocked, theme::primary_button("应用"))
+                            .clicked()
+                        {
+                            apply = true;
+                        }
+                    },
+                );
             });
         self.open = open && !close;
         if ask {
@@ -1062,8 +1060,8 @@ impl DeviceDialogs {
             if Instant::now() >= at {
                 device.request_stat(chn::CANFD_1);
                 self.wifi.refresh_left = self.wifi.refresh_left.saturating_sub(1);
-                self.wifi.refresh_at = (self.wifi.refresh_left > 0)
-                    .then(|| Instant::now() + WIFI_REFRESH_INTERVAL);
+                self.wifi.refresh_at =
+                    (self.wifi.refresh_left > 0).then(|| Instant::now() + WIFI_REFRESH_INTERVAL);
             }
         }
         if self

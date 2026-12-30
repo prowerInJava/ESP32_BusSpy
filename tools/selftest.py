@@ -133,9 +133,10 @@ def test_batch():
     packets = bstp.pack_frames(frames)
     check("split into multiple packets", len(packets) > 1, f"{len(packets)}")
     for packet in packets:
-        check("each packet within MTU",
+        check("each downlink packet fits the firmware limit",
+              len(packet.payload) <= bstp.DEVICE_MAX_PAYLOAD and
               len(packet.encode()) <= bstp.MTU_PAYLOAD,
-              f"{len(packet.encode())}")
+              f"{len(packet.payload)}")
     recovered = []
     for packet in packets:
         recovered.extend(packet.frames())
@@ -143,10 +144,15 @@ def test_batch():
           f"{len(recovered)} vs {len(frames)}")
     check("order preserved",
           all(r.can_id == o.can_id for r, o in zip(recovered, frames)))
-    # 60 条 8 字节帧应装进一包
-    check("60 small frames fit one packet",
-          len(bstp.pack_frames(frames[:60])) == 1,
-          f"{len(bstp.pack_frames(frames[:60]))}")
+    check("21 small frames fit one downlink packet",
+          len(bstp.pack_frames(frames[:21])) == 1,
+          f"{len(bstp.pack_frames(frames[:21]))}")
+    check("22 small frames split at the firmware limit",
+          len(bstp.pack_frames(frames[:22])) == 2,
+          f"{len(bstp.pack_frames(frames[:22]))}")
+    check("60 small frames still fit one uplink packet",
+          len(bstp.pack_frames(frames[:60], MsgType.RX_FRAME)) == 1,
+          f"{len(bstp.pack_frames(frames[:60], MsgType.RX_FRAME))}")
 
 
 def test_stat():
@@ -1127,6 +1133,44 @@ def _ack_payload(channel=0, arb=500):
     return bytes(payload)
 
 
+def test_downlink_payload_limits():
+    print("downlink payload limits / cyclic clear batching")
+    device, transport = _dual_device()
+    before = len(transport.packets)
+    check("send rejects payloads above the firmware limit",
+          not device._send(Packet(MsgType.TX_FRAME, payload=bytes(
+              bstp.DEVICE_MAX_PAYLOAD + 1))))
+    check("rejected downlink packet never reaches the transport",
+          len(transport.packets) == before)
+
+    slots = [device.add_cyc(Frame(0x300 + index, data=b"\x00", chn=0), 100_000)
+             for index in range(65)]
+    check("65 cyclic slots accepted", all(slot >= 0 for slot in slots))
+    before = len(transport.packets)
+    check("clear_cyc accepts 65 slots", device.clear_cyc(channel=0))
+    deletes = transport.packets[before:]
+    check("65 cyclic deletes split into five packets", len(deletes) == 5,
+          str(len(deletes)))
+    check("all cyclic delete packets fit the firmware limit",
+          all(packet.msg_type == MsgType.CYC_SET and
+              0 < len(packet.payload) <= bstp.DEVICE_MAX_PAYLOAD
+              for packet in deletes),
+          str([len(packet.payload) for packet in deletes]))
+    record_size = bstp.CYC_HDR_SIZE + Frame(0x300, data=b"\x00", chn=0).wire_size
+    records = []
+    for packet in deletes:
+        records.extend(packet.payload[offset:offset + record_size]
+                       for offset in range(0, len(packet.payload), record_size))
+    decoded = [struct.unpack_from(bstp.CYC_FMT, record, 0) for record in records]
+    check("cyclic delete packet preserves all slot IDs",
+          sorted(fields[1] for fields in decoded) == slots)
+    check("cyclic delete packet marks every slot for deletion",
+          all(fields[0] == 0 and fields[5] == bstp.CycOp.DELETE
+              for fields in decoded))
+    check("clear_cyc removes host slots only after successful send",
+          not device.cyc_slots)
+
+
 def test_dual_protocol():
     print("dual MCP wire compatibility")
     stat = Stat(channel=3, clock_valid=True, rx_frames=123, rx_fd=91)
@@ -1250,6 +1294,113 @@ def test_dual_device_state():
     check("reset removes only its cyclic slots",
           cycle0 in device._cyc_slots and cycle3 not in device._cyc_slots)
     check("dual reset keeps global packet sequence baseline", device._last_rx_seq == 50)
+
+
+def test_reset_to_baseline():
+    print("baseline reset restores a clean test state")
+    device, transport = _dual_device()
+    device.connected = True
+    configs = {
+        0: bstp.CfgInfo(channel=0, ctrl_type=bstp.CtrlType.NON_ISO_FD,
+                        ctrl_mode=bstp.CtrlMode.LISTEN_ONLY, timing_mode=1,
+                        sample_point=75, arb_kbps=250, data_kbps=1000,
+                        arb_nbcfg=0x1234, data_nbcfg=0x5678, filter_count=2),
+        3: bstp.CfgInfo(channel=3, ctrl_type=bstp.CtrlType.ISO_FD,
+                        ctrl_mode=bstp.CtrlMode.LOOPBACK, timing_mode=0,
+                        sample_point=80, arb_kbps=500, data_kbps=2000,
+                        filter_count=1),
+    }
+    queue_depth = 0
+    stat_uptime = 500_000
+
+    def reply(packet):
+        nonlocal stat_uptime
+        if packet.msg_type == MsgType.CTRL:
+            command = packet.payload[0]
+            channel = packet.payload[1]
+            if command == bstp.Ctrl.RESET:
+                configs[channel].filter_count = 0
+            device._dispatch(Packet(
+                MsgType.CTRL_ACK, packet.seq,
+                payload=bytes((command, 0))))
+        elif packet.msg_type == MsgType.CFG_GET:
+            channel = packet.payload[0]
+            device._dispatch(Packet(
+                MsgType.CFG_INFO, packet.seq,
+                payload=configs[channel].encode()))
+        elif packet.msg_type == MsgType.CFG_SET:
+            payload = packet.payload
+            channel = payload[0]
+            (ctrl_type, ctrl_mode, timing_mode, opt_flags,
+             arb_nbcfg, data_nbcfg, _reserved) = struct.unpack_from(
+                 bstp.CFG_EXT_FMT, payload, 16)
+            configs[channel] = bstp.CfgInfo(
+                channel=channel, ctrl_type=ctrl_type, ctrl_mode=ctrl_mode,
+                timing_mode=timing_mode, sample_point=payload[3],
+                tdc_mode=payload[1],
+                tdc_offset=struct.unpack_from("<b", payload, 2)[0],
+                filter_count=0, opt_flags=opt_flags,
+                arb_kbps=struct.unpack_from("<I", payload, 4)[0],
+                data_kbps=struct.unpack_from("<I", payload, 8)[0],
+                arb_nbcfg=arb_nbcfg, data_nbcfg=data_nbcfg)
+            device._dispatch(Packet(MsgType.CFG_ACK, packet.seq,
+                                    payload=_ack_payload(channel)))
+        elif packet.msg_type == MsgType.STAT:
+            channel = packet.payload[0] if packet.payload else 0
+            stat_uptime += 500_000
+            stat = Stat(channel=channel, uptime_us=stat_uptime,
+                        wifi_up=False, tx_echo_drop=0, rx_queue_drop=0,
+                        rx_queue_depth=queue_depth, tx_echo_queue_depth=0,
+                        rx_overflow=0)
+            device._dispatch(Packet(MsgType.STAT, packet.seq,
+                                    payload=stat.encode()))
+
+    transport.on_send = reply
+    device.add_cyc(Frame(0x111, chn=0), 1000)
+    device.add_cyc(Frame(0x222, chn=3), 1000)
+    device.set_filters([bstp.FilterEntry(0x111, 0x7FF)],
+                       bstp.FilterTarget.SOFTWARE, channel=0)
+    device.set_filters([bstp.FilterEntry(0x222, 0x7FF)],
+                       bstp.FilterTarget.SOFTWARE, channel=3)
+    device.stats_by_channel[0] = Stat(channel=0, uptime_us=100_000,
+                                      rx_frames=10, cyc_slots_active=1)
+    device.stats_by_channel[3] = Stat(channel=3, uptime_us=100_000,
+                                      rx_frames=20, cyc_slots_active=1)
+
+    check("baseline reset succeeds", device.reset_to_baseline(timeout=0.2))
+    check("baseline reset removes all host cyclic slots", not device._cyc_slots)
+    check("baseline reset clears software filters", not device._sw_filters)
+    check("baseline reset preserves channel 0 timing",
+          configs[0].arb_kbps == 250 and configs[0].data_kbps == 1000 and
+          configs[0].sample_point == 75 and configs[0].timing_mode == 1 and
+          configs[0].arb_nbcfg == 0x1234 and configs[0].data_nbcfg == 0x5678)
+    check("baseline reset preserves channel 3 timing",
+          configs[3].arb_kbps == 500 and configs[3].data_kbps == 2000 and
+          configs[3].sample_point == 80)
+    check("baseline reset forces Normal on both endpoints",
+          configs[0].ctrl_mode == bstp.CtrlMode.NORMAL and
+          configs[3].ctrl_mode == bstp.CtrlMode.NORMAL)
+    check("baseline reset verifies empty queues",
+          all(device.stats_by_channel[channel].rx_queue_depth == 0 and
+              device.stats_by_channel[channel].tx_echo_queue_depth == 0
+              for channel in (0, 3)))
+    commands = [packet.payload[0] for packet in transport.packets
+                if packet.msg_type == MsgType.CTRL]
+    check("baseline reset goes offline before verification and online after",
+          commands == [bstp.Ctrl.BUS_OFF, bstp.Ctrl.RESET, bstp.Ctrl.BUS_OFF,
+                       bstp.Ctrl.BUS_OFF, bstp.Ctrl.RESET, bstp.Ctrl.BUS_OFF,
+                       bstp.Ctrl.WIFI_OFF, bstp.Ctrl.BUS_ON, bstp.Ctrl.BUS_ON])
+    filter_packets = [packet.payload for packet in transport.packets
+                      if packet.msg_type == MsgType.FILTER_SET]
+    check("baseline reset clears hardware filters on both endpoints",
+          b"\x02\x00\x00\x00" in filter_packets and
+          b"\x02\x00\x00\x03" in filter_packets)
+
+    transport.packets.clear()
+    queue_depth = 1
+    check("baseline reset rejects non-empty queues",
+          not device.reset_to_baseline(timeout=0.05))
+    device.connected = False
 
 
 def test_dual_gating():
@@ -1566,6 +1717,9 @@ def test_dual_mock_and_cli():
     for command in ("stat", "monitor", "wait"):
         check(f"CLI {command} --channel", parser.parse_args([command, "--channel", "3"]).channel == 3)
     check("CLI bus command targets endpoint", parser.parse_args(["bus", "off", "--channel", "3"]).channel == 3)
+    check("CLI baseline reset command is wired",
+          parser.parse_args(["reset-baseline"]).func.__name__ ==
+          "cmd_reset_baseline")
     check("CLI default channels preserve compatibility",
           parser.parse_args(["stat"]).channel == 0 and
           parser.parse_args(["wait"]).channel is None and
@@ -1629,8 +1783,9 @@ def main():
                  test_dbc_alignment,
                  test_native_dbc, test_native_arxml,
                  test_e2e, test_e2e_standard, test_protocol_extensions,
-                 test_device_info, test_dual_protocol, test_dual_device_state,
-                 test_dual_gating, test_dual_reply_correlation,
+                 test_device_info, test_downlink_payload_limits, test_dual_protocol,
+                 test_dual_device_state,
+                 test_reset_to_baseline, test_dual_gating, test_dual_reply_correlation,
                  test_reconnect_pending_isolation,
                  test_tx_sequence_reservations, test_dual_mock_and_cli,
                  test_cli_monitor_limit, test_project_errors,

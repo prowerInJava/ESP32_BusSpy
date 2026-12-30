@@ -94,6 +94,8 @@ class TracePage(tb.Frame):
                                      command=self.owner._export_csv)
         self.export_menu.add_command(label="导出为 BLF…",
                                      command=self.owner._export_blf)
+        self.export_menu.add_command(label="导出为 ASC…",
+                                     command=self.owner._export_asc)
 
         tb.Separator(bar, orient="vertical").pack(side=LEFT, fill=Y, padx=6)
         self.info = tb.Label(bar, text="", bootstyle="secondary")

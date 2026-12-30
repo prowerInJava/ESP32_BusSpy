@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::bstp::{
     self, chn, ctrl, cyc_op, endpoint_bus, endpoint_mode, filter_action, filter_target,
-    hello_flags, msg_type, CanFdConfig, ConfigAck, CfgInfo, CycSlot, DeviceInfo, EndpointInfo,
+    hello_flags, msg_type, CanFdConfig, CfgInfo, ConfigAck, CycSlot, DeviceInfo, EndpointInfo,
     FilterEntry, Frame, Packet, Stat, TxAck, CYC_HDR_SIZE, HDR_FLAG_ACK_REQ,
 };
 use crate::device::{CapabilitySource, DeviceCapabilities};
@@ -39,12 +39,42 @@ pub struct Traffic {
 }
 
 const DEFAULT_TRAFFIC: [Traffic; 6] = [
-    Traffic { can_id: 0x123, size: 8, fd: false, extended: false },
-    Traffic { can_id: 0x1A0, size: 8, fd: false, extended: false },
-    Traffic { can_id: 0x245, size: 64, fd: true, extended: false },
-    Traffic { can_id: 0x2B1, size: 32, fd: true, extended: false },
-    Traffic { can_id: 0x300, size: 8, fd: false, extended: false },
-    Traffic { can_id: 0x18FE_F100, size: 8, fd: false, extended: true },
+    Traffic {
+        can_id: 0x123,
+        size: 8,
+        fd: false,
+        extended: false,
+    },
+    Traffic {
+        can_id: 0x1A0,
+        size: 8,
+        fd: false,
+        extended: false,
+    },
+    Traffic {
+        can_id: 0x245,
+        size: 64,
+        fd: true,
+        extended: false,
+    },
+    Traffic {
+        can_id: 0x2B1,
+        size: 32,
+        fd: true,
+        extended: false,
+    },
+    Traffic {
+        can_id: 0x300,
+        size: 8,
+        fd: false,
+        extended: false,
+    },
+    Traffic {
+        can_id: 0x18FE_F100,
+        size: 8,
+        fd: false,
+        extended: true,
+    },
 ];
 
 struct Inner {
@@ -182,7 +212,11 @@ impl Inner {
             sample_point: config.sample_point,
             tdc_mode: config.tdc_mode,
             tdc_offset: config.tdc_offset,
-            filter_count: self.hw_filters.get(&channel).map(|t| t.len() as u8).unwrap_or(0),
+            filter_count: self
+                .hw_filters
+                .get(&channel)
+                .map(|t| t.len() as u8)
+                .unwrap_or(0),
             opt_flags: config.opt_flags,
             arb_kbps: config.arb_kbps,
             data_kbps: config.data_kbps,
@@ -311,8 +345,8 @@ impl Inner {
                 let traffic = self.traffic[index % self.traffic.len()];
                 let size = traffic.size.clamp(1, 64);
                 let mut data: Vec<u8> = (0..size).map(|_| self.next_u32() as u8).collect();
-                let wave = ((elapsed_s * 0.8 + traffic.can_id as f64 * 0.01).sin() * 0.5 + 0.5)
-                    * 255.0;
+                let wave =
+                    ((elapsed_s * 0.8 + traffic.can_id as f64 * 0.01).sin() * 0.5 + 0.5) * 255.0;
                 data[0] = wave as u8;
                 batch.push(Frame {
                     can_id: traffic.can_id,
@@ -455,9 +489,7 @@ impl Inner {
                     let failed = frames.len() - accepted.len();
                     let first_error = frames
                         .iter()
-                        .position(|frame| {
-                            !*self.bus_enabled.get(&frame.chn).unwrap_or(&false)
-                        })
+                        .position(|frame| !*self.bus_enabled.get(&frame.chn).unwrap_or(&false))
                         .map(|index| index as u32)
                         .unwrap_or(0xFFFF_FFFF);
                     let ack = TxAck {
@@ -565,8 +597,7 @@ impl Inner {
                         packet.payload[offset + 10],
                         packet.payload[offset + 11],
                     ]) as u8;
-                    let Ok((frame, next)) =
-                        Frame::decode(&packet.payload, offset + CYC_HDR_SIZE)
+                    let Ok((frame, next)) = Frame::decode(&packet.payload, offset + CYC_HDR_SIZE)
                     else {
                         return false;
                     };

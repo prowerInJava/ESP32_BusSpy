@@ -81,7 +81,11 @@ pub fn crc64_autosar(data: &[u8]) -> u64 {
     for &byte in data {
         crc ^= byte as u64;
         for _ in 0..8 {
-            crc = if crc & 1 != 0 { (crc >> 1) ^ POLY } else { crc >> 1 };
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ POLY
+            } else {
+                crc >> 1
+            };
         }
     }
     crc ^ u64::MAX
@@ -598,7 +602,12 @@ impl E2EGroup {
         if mode == 3 {
             feed.extend_from_slice(&[low, 0x00]);
             // DataID 高半字节随 counter 头字节一起走
-            write_bits(data, counter_bit + 4, 4, ((self.data_id >> 8) & 0x0F) as u128);
+            write_bits(
+                data,
+                counter_bit + 4,
+                4,
+                ((self.data_id >> 8) & 0x0F) as u128,
+            );
         } else if mode == 1 && self.profile == "1" {
             feed.push(if counter % 2 == 0 { low } else { high });
         } else if mode == 2 && self.profile == "1" {
@@ -1148,8 +1157,14 @@ mod tests {
 
         let (p07a, cfg7) = protect("7", &[0u8; 24], 0, |cfg| cfg.data_id = 0x0A0B_0C0D);
         let (p07b, _) = protect("7", &[0u8; 24], 1, |cfg| cfg.data_id = 0x0A0B_0C0D);
-        assert_eq!(hex(&p07a), "1fb2e737fcedbcd900000018000000000a0b0c0d00000000");
-        assert_eq!(hex(&p07b), "7bde7268b8e9bc2700000018000000010a0b0c0d00000000");
+        assert_eq!(
+            hex(&p07a),
+            "1fb2e737fcedbcd900000018000000000a0b0c0d00000000"
+        );
+        assert_eq!(
+            hex(&p07b),
+            "7bde7268b8e9bc2700000018000000010a0b0c0d00000000"
+        );
         assert_eq!(cfg7.check(&p07a, None), (true, Some(0)));
     }
 

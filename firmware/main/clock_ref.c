@@ -74,7 +74,7 @@ esp_err_t clock_ref_start(void)
     (void)pcnt_unit_enable(s_unit);
     (void)pcnt_unit_clear_count(s_unit);
     (void)pcnt_unit_start(s_unit);
-    if (xTaskCreate(clock_ref_task, "clock_ref", 3072, NULL, 2, NULL) !=
+    if (xTaskCreate(clock_ref_task, "clock_ref", 2048, NULL, 2, NULL) !=
         pdPASS) {
         return ESP_ERR_NO_MEM;
     }

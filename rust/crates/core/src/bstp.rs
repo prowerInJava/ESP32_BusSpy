@@ -72,6 +72,7 @@ pub mod endpoint_feature {
     pub const E2E_PRETX: u16 = 1 << 3;
     pub const CYC_PAUSE: u16 = 1 << 4;
     pub const NO_COMPENSATION: u16 = 1 << 5;
+    pub const E2E_MASK: u16 = 1 << 6;
 }
 
 pub mod capability {
@@ -89,6 +90,7 @@ pub mod capability {
     pub const TYPED_STATS: u32 = 1 << 11;
     pub const TX_ACK: u32 = 1 << 12;
     pub const CFG_GET: u32 = 1 << 13;
+    pub const E2E_MASK: u32 = 1 << 14;
 }
 
 pub mod ctrl_type {
@@ -131,6 +133,7 @@ pub mod cyc_op {
 }
 
 pub const CYC_FLAG_NO_COMPENSATION: u8 = 0x01;
+pub const CYC_FLAG_E2E_MASK: u8 = 0x02;
 pub const HDR_FLAG_ACK_REQ: u8 = 0x01;
 
 pub mod ctrl {
@@ -180,8 +183,14 @@ pub mod err_state {
     pub const BUSOFF: u8 = 3;
     pub const DEVICE_MISSING: u8 = 4;
     pub const BUS_FAULT: u8 = 5;
-    pub const NAMES: [&str; 6] =
-        ["ACTIVE", "WARN", "PASSIVE", "BUSOFF", "DEVICE MISSING", "NO ACK"];
+    pub const NAMES: [&str; 6] = [
+        "ACTIVE",
+        "WARN",
+        "PASSIVE",
+        "BUSOFF",
+        "DEVICE MISSING",
+        "NO ACK",
+    ];
 }
 
 // ---- 帧标志位 ----
@@ -1030,7 +1039,9 @@ impl EndpointInfo {
     pub fn mode_text(&self) -> String {
         describe_bits(
             self.mode_bits as u32,
-            &["Classic", "FD", "ISO", "non-ISO", "BRS", "Listen", "Loopback"],
+            &[
+                "Classic", "FD", "ISO", "non-ISO", "BRS", "Listen", "Loopback",
+            ],
         )
     }
 
@@ -1184,8 +1195,7 @@ impl DeviceInfo {
                     if info.endpoints.contains_key(&endpoint_id) {
                         return Err(BstpError::DuplicateEndpoint(endpoint_id));
                     }
-                    let label = String::from_utf8_lossy(&value[16..16 + label_len])
-                        .into_owned();
+                    let label = String::from_utf8_lossy(&value[16..16 + label_len]).into_owned();
                     info.endpoints.insert(
                         endpoint_id,
                         EndpointInfo {
@@ -1474,13 +1484,10 @@ pub fn filters_packet(
     channel: u8,
 ) -> Packet {
     let mut w = Writer::new();
-    w.u8(action)
-        .u8(target)
-        .u8(entries.len() as u8)
-        .u8(channel);
+    w.u8(action).u8(target).u8(entries.len() as u8).u8(channel);
     for entry in entries {
-        let flags = (u8::from(entry.extended)) | (u8::from(entry.rtr) << 1)
-            | (u8::from(entry.fd) << 2);
+        let flags =
+            (u8::from(entry.extended)) | (u8::from(entry.rtr) << 1) | (u8::from(entry.fd) << 2);
         w.u32(entry.can_id & ID_MASK)
             .u32(entry.mask & ID_MASK)
             .u8(flags)

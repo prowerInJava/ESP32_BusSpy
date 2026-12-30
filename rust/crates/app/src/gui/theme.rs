@@ -13,8 +13,8 @@ use std::collections::BTreeMap;
 
 use egui::style::{Selection, WidgetVisuals};
 use egui::{
-    Button, Color32, CornerRadius, FontId, Frame, Margin, RichText, Shadow, Stroke, Style, TextStyle,
-    Vec2, Visuals,
+    Button, Color32, CornerRadius, FontId, Frame, Margin, RichText, Shadow, Stroke, Style,
+    TextStyle, Vec2, Visuals,
 };
 
 /// Apple System Colors（取深色档；浅色档与之只差几个色阶，共用一套）。
@@ -60,7 +60,11 @@ fn text_styles() -> BTreeMap<TextStyle, FontId> {
 }
 
 fn visuals(dark: bool) -> Visuals {
-    let mut visuals = if dark { Visuals::dark() } else { Visuals::light() };
+    let mut visuals = if dark {
+        Visuals::dark()
+    } else {
+        Visuals::light()
+    };
 
     // 语义色：窗口底 / 次级底 / 三级底 / 标签 / 分隔线 / 控件三态。
     let (panel, window, faint, field, text, separator, control, hover, active) = if dark {

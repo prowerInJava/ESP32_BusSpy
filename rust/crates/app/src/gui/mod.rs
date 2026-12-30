@@ -22,6 +22,7 @@ mod trace;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -163,10 +164,7 @@ impl Tab {
     }
 
     fn from_key(text: &str) -> Option<Tab> {
-        Tab::ALL
-            .iter()
-            .copied()
-            .find(|tab| tab.key() == text)
+        Tab::ALL.iter().copied().find(|tab| tab.key() == text)
     }
 
     fn key(self) -> &'static str {
@@ -241,13 +239,14 @@ enum PendingFile {
     OpenProject,
     OpenProjectFolder,
     SaveProject,
-    ExportTrace { blf: bool },
+    ExportTrace { kind: trace::ExportKind },
 }
 
 pub struct App {
     buffer: Arc<TraceBuffer>,
     feed: Arc<Feed>,
     device: Option<Device>,
+    baseline_reset: Option<Receiver<(Device, bool)>>,
     databases: DatabaseManager,
     project: Project,
     settings: Settings,
@@ -283,6 +282,8 @@ pub struct App {
     show_about: bool,
     show_changelog: bool,
     log_auto_scroll: bool,
+    last_debug_report: Instant,
+    last_debug_rx: u64,
     udp_target: String,
     title: String,
     auto_connect: bool,
@@ -295,11 +296,7 @@ pub fn run(project: Option<PathBuf>, mock: bool, tab: Option<String>) -> i32 {
         .with_inner_size(size)
         // Trace 表的固定列宽已经占掉近 900 点，再窄就只能截断。
         .with_min_inner_size([1020.0, 620.0])
-        .with_title(format!(
-            "{} {}",
-            meta::APP_NAME,
-            meta::host_version_text()
-        ));
+        .with_title(format!("{} {}", meta::APP_NAME, meta::host_version_text()));
     // 与 Python 版共用同一份图标。
     if let Some(icon) = app_icon() {
         viewport = viewport.with_icon(icon);
@@ -330,12 +327,7 @@ pub fn run(project: Option<PathBuf>, mock: bool, tab: Option<String>) -> i32 {
 }
 
 impl App {
-    fn new(
-        settings: Settings,
-        project: Option<PathBuf>,
-        mock: bool,
-        tab: Option<String>,
-    ) -> Self {
+    fn new(settings: Settings, project: Option<PathBuf>, mock: bool, tab: Option<String>) -> Self {
         let buffer = Arc::new(TraceBuffer::default());
         let graph = graph::GraphPage::new();
         let feed = Arc::new(Feed {
@@ -344,6 +336,7 @@ impl App {
         });
         let replay_reset = Arc::new(AtomicBool::new(false));
         let reset_flag = Arc::clone(&replay_reset);
+        let log = LogSink::default();
         let sink: replay::FrameSink = {
             let feed = Arc::clone(&feed);
             Arc::new(move |frames: &[Frame]| feed.push(frames))
@@ -359,6 +352,7 @@ impl App {
             buffer,
             feed,
             device: None,
+            baseline_reset: None,
             databases: DatabaseManager::new(),
             project: Project::new("未命名工程"),
             conn_mode: if mock {
@@ -371,16 +365,13 @@ impl App {
             udp_port: settings.udp_port,
             udp_target: format!("{}:{}", settings.udp_host, settings.udp_port),
             settings,
-            log: LogSink::default(),
+            log: log.clone(),
             log_seq: 0,
             log_lines: Vec::new(),
-            tab: tab
-                .as_deref()
-                .and_then(Tab::from_key)
-                .unwrap_or(Tab::Trace),
+            tab: tab.as_deref().and_then(Tab::from_key).unwrap_or(Tab::Trace),
             trace: trace::TracePage::new(),
             graph,
-            send: send::SendPage::new(),
+            send: send::SendPage::new(log),
             signal: signal::SignalPage::new(),
             overrides: signal::Overrides::default(),
             stat: stat::StatPage::new(),
@@ -402,6 +393,8 @@ impl App {
             show_about: false,
             show_changelog: false,
             log_auto_scroll: true,
+            last_debug_report: Instant::now(),
+            last_debug_rx: 0,
             title: String::new(),
             auto_connect: mock,
         };
@@ -416,6 +409,12 @@ impl App {
         if let Some(path) = startup {
             app.open_project(&path);
         }
+        app.debug(format!(
+            "上位机 {} 启动，数据库 {} 个 / 报文 {} 条",
+            meta::host_version_text(),
+            app.databases.len(),
+            app.databases.message_count()
+        ));
         app
     }
 
@@ -432,6 +431,28 @@ impl App {
         if self.auto_connect {
             self.connect();
         }
+    }
+
+    fn debug(&self, message: impl Into<String>) {
+        if self.settings.debug_logging {
+            self.log.debug(message);
+        }
+    }
+
+    fn set_debug_logging(&mut self, enabled: bool) {
+        if self.settings.debug_logging == enabled {
+            return;
+        }
+        self.settings.debug_logging = enabled;
+        self.settings.save();
+        self.replay.set_debug(enabled);
+        self.last_debug_report = Instant::now();
+        self.last_debug_rx = self.buffer.total_received();
+        self.log.info(if enabled {
+            "调试日志已开启"
+        } else {
+            "调试日志已关闭"
+        });
     }
 
     fn apply_theme(&self, ctx: &Context) {
@@ -451,10 +472,16 @@ impl App {
 
     fn refresh_ports(&mut self) {
         self.candidates = transport::list_candidates();
-        let known = self
-            .candidates
-            .iter()
-            .any(|(port, _)| *port == self.target);
+        self.debug(format!(
+            "发现通信端点 {} 个：{}",
+            self.candidates.len(),
+            self.candidates
+                .iter()
+                .map(|(port, label)| format!("{port}({label})"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+        let known = self.candidates.iter().any(|(port, _)| *port == self.target);
         if !known {
             self.target = self
                 .candidates
@@ -480,6 +507,10 @@ impl App {
     }
 
     fn connect(&mut self) {
+        if self.baseline_reset.is_some() {
+            self.log.warn("正在恢复测试基线，请稍候");
+            return;
+        }
         if self.replay.is_active() {
             self.log.warn("回放期间不能连接设备，请先停止回放");
             return;
@@ -487,6 +518,12 @@ impl App {
         if self.conn_mode == ConnMode::Udp {
             self.apply_udp_target();
         }
+        let destination = match self.conn_mode {
+            ConnMode::Usb => self.target.clone(),
+            ConnMode::Udp => format!("{}:{}", self.udp_host, self.udp_port),
+            ConnMode::Mock => "内置模拟器".to_string(),
+        };
+        self.debug(format!("正在连接 {destination}"));
         let mut device = match self.conn_mode {
             ConnMode::Usb => {
                 if self.target.is_empty() {
@@ -496,11 +533,31 @@ impl App {
                 Device::over_usb(&self.target, 115_200)
             }
             ConnMode::Udp => Device::over_udp(&self.udp_host, self.udp_port),
-            ConnMode::Mock => Device::new(Box::new(MockTransport::new(200, CapabilityMode::Device))),
+            ConnMode::Mock => {
+                Device::new(Box::new(MockTransport::new(200, CapabilityMode::Device)))
+            }
         };
         if let Err(error) = device.connect() {
             self.log.error(format!("连接失败：{error}"));
             return;
+        }
+        let capabilities = device.capabilities();
+        if let Some(info) = &capabilities.info {
+            self.debug(format!(
+                "设备 {} / {} / 固件 {} / 电源策略 {}",
+                info.model, info.hw_profile, info.firmware, info.power_policy
+            ));
+        }
+        for endpoint in capabilities.present_endpoints() {
+            self.debug(format!(
+                "端点 {}：{}，模式 {}，能力 {}，上限 {}k/{}k",
+                endpoint.endpoint_id,
+                endpoint.label,
+                endpoint.mode_text(),
+                endpoint.feature_text(),
+                endpoint.max_arb_kbps,
+                endpoint.max_data_kbps
+            ));
         }
         let feed = Arc::clone(&self.feed);
         device.add_frame_listener(move |frames| feed.push(frames));
@@ -512,7 +569,12 @@ impl App {
     }
 
     fn disconnect(&mut self) {
+        if self.baseline_reset.is_some() {
+            self.log.warn("正在恢复测试基线，请稍候");
+            return;
+        }
         if let Some(mut device) = self.device.take() {
+            self.debug(format!("断开 {}", device.description()));
             device.disconnect();
             self.log.info("已断开连接");
         }
@@ -524,12 +586,18 @@ impl App {
     fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
         self.buffer.set_paused(paused);
-        self.log.info(if paused { "已暂停采集" } else { "已恢复采集" });
+        self.log.info(if paused {
+            "已暂停采集"
+        } else {
+            "已恢复采集"
+        });
     }
 
     fn clear(&mut self) {
+        let frames = self.buffer.len();
         self.buffer.clear();
         self.trace.rebuild(&self.buffer, &self.databases);
+        self.debug(format!("清空 Trace 缓冲（{frames} 帧）"));
     }
 
     // ---------- 工程 ----------
@@ -550,10 +618,15 @@ impl App {
             PendingFile::OpenProject,
             filer::FileRequest::new("打开工程", filer::FileMode::OpenFile)
                 .filters(vec![
-                    filer::FileFilter::new("BusSpy 工程", &["bsp"]),
+                    filer::FileFilter::new("BusSpy 工程 (*.bsp)", &["bsp"]),
                     filer::FileFilter::all_files(),
                 ])
-                .start_dir(self.project.path.as_ref().and_then(|path| path.parent().map(Path::to_path_buf))),
+                .start_dir(
+                    self.project
+                        .path
+                        .as_ref()
+                        .and_then(|path| path.parent().map(Path::to_path_buf)),
+                ),
         );
     }
 
@@ -583,7 +656,7 @@ impl App {
         match pending {
             PendingFile::OpenProject | PendingFile::OpenProjectFolder => self.open_project(&path),
             PendingFile::SaveProject => self.save_project(Some(&path)),
-            PendingFile::ExportTrace { blf } => self.write_export(&path, blf),
+            PendingFile::ExportTrace { kind } => self.write_export(&path, kind),
         }
     }
 
@@ -625,6 +698,11 @@ impl App {
                     self.tab = Tab::from_index(index as usize);
                 }
                 self.settings.last_project = path.to_string_lossy().into_owned();
+                self.debug(format!(
+                    "工程数据库加载完成：{} 个数据库 / {} 条报文",
+                    self.databases.len(),
+                    self.databases.message_count()
+                ));
                 self.log.info(format!("已打开工程 {}", path.display()));
             }
             Err(error) => self.log.error(error),
@@ -658,9 +736,20 @@ impl App {
         self.collect_project();
         match self.project.save(dir, Some(&self.databases)) {
             Ok(()) => {
+                self.debug(format!(
+                    "工程保存完成：{} 个数据库，发送 {} 项，监视 {} 项，波形 {} 条",
+                    self.project.databases.len(),
+                    self.project.transmit.len(),
+                    self.project.watch.len(),
+                    self.project.graph.len()
+                ));
                 if let Some(path) = &self.project.path {
                     self.settings.last_project = path.to_string_lossy().into_owned();
-                    self.log.info(format!("工程已保存到 {}", path.display()));
+                    let directory = path.parent().unwrap_or(path);
+                    self.log.info(format!(
+                        "工程已保存到 {}（数据库快照在 dbcache；分发时复制整个工程文件夹）",
+                        directory.display()
+                    ));
                 } else {
                     self.log.info("工程已保存");
                 }
@@ -672,8 +761,14 @@ impl App {
     fn save_project_dialog(&mut self) {
         self.request_file(
             PendingFile::SaveProject,
-            filer::FileRequest::new("工程另存为", filer::FileMode::PickFolder)
-                .start_dir(self.project.path.as_ref().and_then(|path| path.parent().map(Path::to_path_buf))),
+            filer::FileRequest::new("工程另存为（选择父目录）", filer::FileMode::SaveFolder)
+                .suggested_name(&self.project.name)
+                .start_dir(
+                    self.project
+                        .path
+                        .as_ref()
+                        .and_then(|path| path.parent().map(Path::to_path_buf)),
+                ),
         );
     }
 
@@ -748,22 +843,25 @@ impl App {
 
     // ---------- 导出 ----------
 
-    fn export_trace(&mut self, blf: bool) {
+    fn export_trace(&mut self, kind: trace::ExportKind) {
         if self.buffer.all_frames().is_empty() {
             self.log.warn("Trace 缓冲是空的，没有可导出的报文");
             return;
         }
-        let (title, extension) = if blf {
-            ("导出 Trace 为 BLF", "blf")
-        } else {
-            ("导出 Trace 为 CSV", "csv")
+        let (title, extension) = match kind {
+            trace::ExportKind::Csv => ("导出 Trace 为 CSV", "csv"),
+            trace::ExportKind::Blf => ("导出 Trace 为 BLF", "blf"),
+            trace::ExportKind::Asc => ("导出 Trace 为 ASC", "asc"),
         };
         let trace_dir = crate::paths::writable_dir().join("trace");
         self.request_file(
-            PendingFile::ExportTrace { blf },
+            PendingFile::ExportTrace { kind },
             filer::FileRequest::new(title, filer::FileMode::SaveFile)
                 .filters(vec![
-                    filer::FileFilter::new(extension, &[extension]),
+                    filer::FileFilter::new(
+                        &format!("{} (*.{})", extension.to_ascii_uppercase(), extension),
+                        &[extension],
+                    ),
                     filer::FileFilter::all_files(),
                 ])
                 .suggested_name(&format!("trace.{extension}"))
@@ -771,20 +869,28 @@ impl App {
         );
     }
 
-    fn write_export(&mut self, path: &Path, blf: bool) {
+    fn write_export(&mut self, path: &Path, kind: trace::ExportKind) {
         let frames = self.buffer.all_frames();
-        let extension = if blf { "blf" } else { "csv" };
+        let extension = match kind {
+            trace::ExportKind::Csv => "csv",
+            trace::ExportKind::Blf => "blf",
+            trace::ExportKind::Asc => "asc",
+        };
         let path = if path.extension().is_some() {
             path.to_path_buf()
         } else {
             path.with_extension(extension)
         };
-        let result = if blf {
-            busspy_core::logfile::export_blf(&frames, &path).map_err(|error| error.to_string())
-        } else {
-            self.write_csv(&frames, &path)
-                .map_err(|error| error.to_string())
-        };
+        let result =
+            match kind {
+                trace::ExportKind::Csv => self
+                    .write_csv(&frames, &path)
+                    .map_err(|error| error.to_string()),
+                trace::ExportKind::Blf => busspy_core::logfile::export_blf(&frames, &path)
+                    .map_err(|error| error.to_string()),
+                trace::ExportKind::Asc => busspy_core::logfile::export_asc(&frames, &path)
+                    .map_err(|error| error.to_string()),
+            };
         match result {
             Ok(count) => self
                 .log
@@ -799,7 +905,11 @@ impl App {
         for frame in frames {
             let name = self
                 .databases
-                .lookup(i64::from(frame.can_id), frame.ide, Some(u32::from(frame.chn)))
+                .lookup(
+                    i64::from(frame.can_id),
+                    frame.ide,
+                    Some(u32::from(frame.chn)),
+                )
                 .map(|info| info.name.as_str())
                 .unwrap_or("");
             let fields = [
@@ -835,6 +945,23 @@ impl App {
     }
 
     fn tick(&mut self, ctx: &Context) {
+        if let Some(receiver) = &self.baseline_reset {
+            if let Ok((device, ok)) = receiver.try_recv() {
+                self.device = Some(device);
+                self.baseline_reset = None;
+                self.status = if ok {
+                    "测试基线已恢复".to_string()
+                } else {
+                    "测试基线恢复失败".to_string()
+                };
+                if ok {
+                    self.log
+                        .info("已恢复测试基线：Normal、Wi-Fi 关闭、周期槽/队列/过滤清零");
+                } else {
+                    self.log.error("恢复测试基线失败，请检查设备连接");
+                }
+            }
+        }
         let (entries, seq) = self.log.since(self.log_seq);
         if !entries.is_empty() {
             self.log_seq = seq;
@@ -845,11 +972,48 @@ impl App {
             }
         }
 
+        if self.settings.debug_logging && self.last_debug_report.elapsed() >= Duration::from_secs(1)
+        {
+            let total = self.buffer.total_received();
+            let delta = total.saturating_sub(self.last_debug_rx);
+            self.last_debug_rx = total;
+            self.last_debug_report = Instant::now();
+            let mut parts = vec![format!(
+                "RX 累计 {total}，本轮 {delta} 帧，缓冲 {}，丢弃 {}，覆盖 {}，待渲染 {}",
+                self.buffer.len(),
+                self.buffer.dropped(),
+                self.buffer.history_overwritten(),
+                self.buffer.pending_count()
+            )];
+            if let Some(device) = &self.device {
+                let stats = device.stats_by_channel();
+                for channel in device.capabilities().available_channels() {
+                    if let Some(stat) = stats.get(&channel) {
+                        let (rx_fps, tx_fps) = device.rates(channel);
+                        parts.push(format!(
+                            "ep{channel} {rx_fps:.1}/{tx_fps:.1} fps，rx={} tx={} drop={}/{} overflow={} tx_fail={} cyc_miss={} link={} clock={}",
+                            stat.rx_frames,
+                            stat.tx_frames,
+                            stat.rx_drop,
+                            stat.rx_queue_drop.unwrap_or(0),
+                            stat.rx_overflow.unwrap_or(0),
+                            stat.tx_fail,
+                            stat.cyc_miss,
+                            stat.link_up,
+                            stat.clock_valid
+                        ));
+                    }
+                }
+            }
+            self.log.debug(parts.join(" | "));
+        }
+
         if self.replay_reset.swap(false, Ordering::SeqCst) {
             self.buffer.clear();
             self.trace.rebuild(&self.buffer, &self.databases);
             self.graph.clear_data();
         }
+        self.replay.begin_pending();
         if self.replay.is_active() && self.device.is_some() {
             self.disconnect();
             self.log.warn("回放期间不允许收发总线报文，已断开设备连接");
@@ -860,6 +1024,10 @@ impl App {
         if let Some(error) = self.replay.take_error() {
             self.log.error(error);
         }
+        for message in self.replay.take_debug() {
+            self.log.debug(message);
+        }
+        self.replay.set_debug(self.settings.debug_logging);
         for event in self.devdlg.take_events() {
             match event {
                 devdlg::DeviceEvent::WifiApplied { enabled, power_dbm } => self.log.info(format!(
@@ -882,13 +1050,13 @@ impl App {
                 send::SendRequest::E2eLoaded { messages } => self
                     .log
                     .info(format!("已手动导入 {messages} 条报文的 E2E 组")),
+                send::SendRequest::Status(text) => self.status = text,
             }
         }
         self.send.background(self.device.as_ref());
 
         let device = self.device.as_ref();
-        self.trace
-            .refresh(&self.buffer, &self.databases, device);
+        self.trace.refresh(&self.buffer, &self.databases, device);
         // 隐藏页也要继续收点，否则切回波形页时窗口是空的。
         self.graph.ingest(&self.databases, &mut self.overrides);
         if self.tab == Tab::Signal {
@@ -948,11 +1116,15 @@ impl App {
                 ui.separator();
                 if ui.button("导出 Trace 为 CSV…").clicked() {
                     ui.close();
-                    self.export_trace(false);
+                    self.export_trace(trace::ExportKind::Csv);
                 }
                 if ui.button("导出 Trace 为 BLF…").clicked() {
                     ui.close();
-                    self.export_trace(true);
+                    self.export_trace(trace::ExportKind::Blf);
+                }
+                if ui.button("导出 Trace 为 ASC…").clicked() {
+                    ui.close();
+                    self.export_trace(trace::ExportKind::Asc);
                 }
                 ui.separator();
                 if ui.button("退出").clicked() {
@@ -993,6 +1165,15 @@ impl App {
                     self.disconnect();
                 }
                 ui.separator();
+                ui.add_enabled(
+                    self.device.is_some() && self.baseline_reset.is_none(),
+                    egui::Button::new("恢复测试基线…"),
+                )
+                .clicked()
+                .then(|| {
+                    ui.close();
+                    self.start_baseline_reset();
+                });
                 if ui.button("CAN-FD · TDC 配置…").clicked() {
                     ui.close();
                     self.devdlg.open_canfd();
@@ -1033,6 +1214,11 @@ impl App {
                 }
             });
             ui.menu_button("视图", |ui| {
+                let mut debug = self.settings.debug_logging;
+                if ui.checkbox(&mut debug, "调试日志").changed() {
+                    self.set_debug_logging(debug);
+                }
+                ui.separator();
                 ui.label(RichText::new("界面缩放").weak());
                 for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
                     if ui.button(format!("{:.0}%", scale * 100.0)).clicked() {
@@ -1101,18 +1287,27 @@ impl App {
                 }
                 ConnMode::Mock => {
                     let mut text = "内置模拟器（无需硬件）".to_string();
-                    ui.add_enabled(false, egui::TextEdit::singleline(&mut text).desired_width(180.0));
+                    ui.add_enabled(
+                        false,
+                        egui::TextEdit::singleline(&mut text).desired_width(180.0),
+                    );
                 }
             }
             if ui.button("刷新").clicked() {
                 self.refresh_ports();
             }
-            ui.separator();
+            ui.add_space(8.0);
             let connected = self.device.is_some();
-            if ui.add_enabled(!connected, egui::Button::new("连接")).clicked() {
+            if ui
+                .add_enabled(!connected, egui::Button::new("连接"))
+                .clicked()
+            {
                 self.connect();
             }
-            if ui.add_enabled(connected, egui::Button::new("断开")).clicked() {
+            if ui
+                .add_enabled(connected, egui::Button::new("断开"))
+                .clicked()
+            {
                 self.disconnect();
             }
             let mut paused = self.paused;
@@ -1147,7 +1342,7 @@ impl App {
                     ui.label(RichText::new(format!("{}  ·  {tail}", self.status)).color(color));
                     let stats = device.stats_by_channel();
                     for channel in capabilities.available_channels() {
-                        ui.separator();
+                        ui.add_space(8.0);
                         let label = capabilities.label(channel);
                         let stale = device.stat_is_stale(channel, Duration::from_secs(5));
                         match stats.get(&channel) {
@@ -1181,7 +1376,7 @@ impl App {
                             }
                         }
                     }
-                    ui.separator();
+                    ui.add_space(8.0);
                     match stats.values().next() {
                         Some(stat) if stat.wifi_up => {
                             ui.label(
@@ -1202,9 +1397,9 @@ impl App {
                 }
                 None => {
                     ui.label(RichText::new(&self.status).weak());
-                    ui.separator();
+                    ui.add_space(8.0);
                     ui.label(RichText::new("CAN -").weak());
-                    ui.separator();
+                    ui.add_space(8.0);
                     ui.label(RichText::new("Wi-Fi -").weak());
                 }
             }
@@ -1227,7 +1422,9 @@ impl App {
             .show(ui, |ui| {
                 let skip = self.log_lines.len().saturating_sub(LOG_DOCK_KEEP);
                 for entry in &self.log_lines[skip..] {
-                    ui.label(entry_rich(ui, entry));
+                    if self.settings.debug_logging || !matches!(entry.level, Level::Debug) {
+                        ui.label(entry_rich(ui, entry));
+                    }
                 }
             });
     }
@@ -1235,6 +1432,10 @@ impl App {
     fn log_page(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.log_auto_scroll, "自动滚动");
+            let mut debug = self.settings.debug_logging;
+            if ui.checkbox(&mut debug, "调试日志").changed() {
+                self.set_debug_logging(debug);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(theme::outline_button("清空", WARNING)).clicked() {
                     self.log.clear();
@@ -1248,7 +1449,9 @@ impl App {
             .stick_to_bottom(self.log_auto_scroll)
             .show(ui, |ui| {
                 for entry in &self.log_lines {
-                    ui.label(entry_rich(ui, entry));
+                    if self.settings.debug_logging || !matches!(entry.level, Level::Debug) {
+                        ui.label(entry_rich(ui, entry));
+                    }
                 }
             });
     }
@@ -1289,12 +1492,14 @@ impl App {
                     self.apply_channel_action(action);
                 }
             }
-            Tab::Graph => self.graph.ui(ui, &self.databases),
+            Tab::Graph => self
+                .graph
+                .ui(ui, &self.databases, &self.buffer, &mut self.overrides),
             Tab::Send => self.send.ui(ui, self.device.as_ref(), &self.databases),
             Tab::Signal => {
-                if let Some(edit) = self
-                    .signal
-                    .ui(ui, &self.buffer, &self.databases, self.device.as_ref())
+                if let Some(edit) =
+                    self.signal
+                        .ui(ui, &self.buffer, &self.databases, self.device.as_ref())
                 {
                     self.apply_signal_edit(edit);
                 }
@@ -1304,7 +1509,7 @@ impl App {
             Tab::Log => self.log_page(ui),
         }
         if let Some(kind) = self.trace.take_export_request() {
-            self.export_trace(matches!(kind, trace::ExportKind::Blf));
+            self.export_trace(kind);
         }
     }
 
@@ -1478,8 +1683,7 @@ impl App {
             let Some(database) = self.databases.database_mut(index) else {
                 continue;
             };
-            if database.network.is_none()
-                || !database.channels().iter().any(|name| name == channel)
+            if database.network.is_none() || !database.channels().iter().any(|name| name == channel)
             {
                 continue;
             }
@@ -1490,7 +1694,8 @@ impl App {
         self.send.clear_current_message();
         self.trace.rebuild(&self.buffer, &self.databases);
         self.project.mark_dirty();
-        self.log.info(format!("切换 ARXML 通道: {old} -> {channel}"));
+        self.log
+            .info(format!("切换 ARXML 通道: {old} -> {channel}"));
     }
 
     // ---------- 工程硬件清单 ----------
@@ -1703,9 +1908,8 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &Context) {
-        let pressed = |key: egui::Key| {
-            ctx.input(|input| input.modifiers.ctrl && input.key_pressed(key))
-        };
+        let pressed =
+            |key: egui::Key| ctx.input(|input| input.modifiers.ctrl && input.key_pressed(key));
         if pressed(egui::Key::S) {
             self.save_project(None);
         }
@@ -1730,8 +1934,30 @@ impl App {
 
     // ---------- 信号改值 ----------
 
+    fn start_baseline_reset(&mut self) {
+        if self.baseline_reset.is_some() {
+            return;
+        }
+        let Some(device) = self.device.take() else {
+            self.log.error("未连接设备，无法恢复测试基线");
+            return;
+        };
+        self.status = "正在恢复测试基线…".to_string();
+        self.log.info("正在恢复测试基线…");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.baseline_reset = Some(receiver);
+        std::thread::spawn(move || {
+            let ok = device.reset_to_baseline();
+            let _ = sender.send((device, ok));
+        });
+    }
+
     /// Trace 页通道右键菜单的下发入口；命令结果只进日志，不打断界面。
     fn apply_channel_action(&mut self, action: trace::ChannelAction) {
+        if let trace::ChannelAction::ResetBaseline = action {
+            self.start_baseline_reset();
+            return;
+        }
         if let trace::ChannelAction::Configure(channel) = action {
             self.devdlg.open_canfd_on(channel);
             return;
@@ -1747,6 +1973,7 @@ impl App {
                 trace::ChannelAction::Reset(channel) => {
                     Some((channel, "复位 CAN 通道", device.reset(channel)))
                 }
+                trace::ChannelAction::ResetBaseline => None,
                 trace::ChannelAction::Configure(_) => None,
             },
             None => None,
@@ -1759,7 +1986,8 @@ impl App {
         if accepted {
             self.log.info(format!("{label} [{channel}] {name}已下发"));
         } else {
-            self.log.error(format!("{label} [{channel}] {name}失败：设备未接受命令"));
+            self.log
+                .error(format!("{label} [{channel}] {name}失败：设备未接受命令"));
         }
     }
 
@@ -2001,7 +2229,13 @@ fn database_entry(database: &CanDatabase) -> Value {
     if !database.simulated_nodes.is_empty() {
         item.insert(
             "nodes".to_string(),
-            Value::from(database.simulated_nodes.iter().cloned().collect::<Vec<String>>()),
+            Value::from(
+                database
+                    .simulated_nodes
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<String>>(),
+            ),
         );
     }
     if !database.monitored_nodes.is_empty() {
@@ -2023,6 +2257,14 @@ fn entry_rich(ui: &Ui, entry: &Entry) -> RichText {
     // 与 Python 版 apply_theme 的取值一致：深浅主题各一套。
     let dark = ui.visuals().dark_mode;
     let (label, color) = match entry.level {
+        Level::Debug => (
+            "DEBUG",
+            Some(if dark {
+                egui::Color32::from_rgb(0x8a, 0xb4, 0xf8)
+            } else {
+                egui::Color32::from_rgb(0x2f, 0x5d, 0xa8)
+            }),
+        ),
         Level::Info => ("INFO", None),
         Level::Warn => (
             "WARNING",
@@ -2041,7 +2283,7 @@ fn entry_rich(ui: &Ui, entry: &Entry) -> RichText {
             }),
         ),
     };
-    let mut rich = RichText::new(format!("{label:<7} {}", entry.text)).monospace();
+    let mut rich = RichText::new(format!("{} {label:<7} {}", entry.stamp, entry.text)).monospace();
     if let Some(color) = color {
         rich = rich.color(color);
     }
@@ -2282,7 +2524,11 @@ impl Markdown {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 for line in lines {
-                    ui.label(RichText::new(*line).font(self.mono.clone()).color(self.text));
+                    ui.label(
+                        RichText::new(*line)
+                            .font(self.mono.clone())
+                            .color(self.text),
+                    );
                 }
             });
     }

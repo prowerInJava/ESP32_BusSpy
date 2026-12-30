@@ -33,16 +33,46 @@ struct Column {
 
 /// 节点列固定宽度（节点名很短）；注释列排在节点后面，吃掉剩下的宽度。
 const COLUMNS: [Column; 10] = [
-    Column { title: "物理通道", width: 100.0 },
-    Column { title: "报文", width: 150.0 },
-    Column { title: "ID", width: 76.0 },
-    Column { title: "方向", width: 46.0 },
-    Column { title: "信号", width: 170.0 },
-    Column { title: "值", width: 110.0 },
-    Column { title: "单位", width: 56.0 },
-    Column { title: "范围", width: 110.0 },
-    Column { title: "更新次数", width: 64.0 },
-    Column { title: "E2E", width: 84.0 },
+    Column {
+        title: "物理通道",
+        width: 100.0,
+    },
+    Column {
+        title: "报文",
+        width: 150.0,
+    },
+    Column {
+        title: "ID",
+        width: 76.0,
+    },
+    Column {
+        title: "方向",
+        width: 46.0,
+    },
+    Column {
+        title: "信号",
+        width: 170.0,
+    },
+    Column {
+        title: "值",
+        width: 110.0,
+    },
+    Column {
+        title: "单位",
+        width: 56.0,
+    },
+    Column {
+        title: "范围",
+        width: 110.0,
+    },
+    Column {
+        title: "更新次数",
+        width: 64.0,
+    },
+    Column {
+        title: "E2E",
+        width: 84.0,
+    },
 ];
 const NODE_WIDTH: f32 = 130.0;
 /// 注释列的最小宽度：窗口再窄也保住这么多，窄到放不下就整表溢出。
@@ -258,7 +288,8 @@ impl SignalPage {
             let Some(chn) = u8::try_from(item.message.chn).ok() else {
                 continue;
             };
-            let Some(frame) = latest.get(&(chn, item.message.frame_id as u32, item.message.is_extended))
+            let Some(frame) =
+                latest.get(&(chn, item.message.frame_id as u32, item.message.is_extended))
             else {
                 continue;
             };
@@ -414,7 +445,8 @@ impl SignalPage {
                 .databases()
                 .iter()
                 .filter(|candidate| {
-                    database.is_none_or(|path| normalise_path(&candidate.path) == normalise_path(path))
+                    database
+                        .is_none_or(|path| normalise_path(&candidate.path) == normalise_path(path))
                 })
                 .flat_map(|candidate| candidate.messages().iter())
                 .filter(|info| {
@@ -514,7 +546,7 @@ impl SignalPage {
             if ui.add(theme::outline_button(&rx_label, INFO)).clicked() {
                 self.open_picker(databases, device, true);
             }
-            ui.separator();
+            ui.add_space(8.0);
             if ui.add(theme::outline_button("删除选中", DANGER)).clicked() {
                 self.remove_selected();
             }
@@ -577,13 +609,9 @@ impl SignalPage {
                 );
                 let response = ui.add_sized(
                     [comment_width, ROW_HEIGHT],
-                    Button::new(
-                        RichText::new(self.comment_heading())
-                            .strong()
-                            .underline(),
-                    )
-                    .frame(false)
-                    .truncate(),
+                    Button::new(RichText::new(self.comment_heading()).strong().underline())
+                        .frame(false)
+                        .truncate(),
                 );
                 if response.clicked() {
                     want_comment_filter = true;
@@ -634,8 +662,10 @@ impl SignalPage {
                     } else {
                         role_background(role, dark).unwrap_or(Color32::TRANSPARENT)
                     };
-                    let (row_rect, row_response) = ui
-                        .allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::click());
+                    let (row_rect, row_response) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), ROW_HEIGHT),
+                        Sense::click(),
+                    );
                     ui.painter().rect_filled(row_rect, 0.0, fill);
                     ui.scope_builder(
                         UiBuilder::new()
@@ -643,7 +673,13 @@ impl SignalPage {
                             .layout(Layout::left_to_right(Align::Center)),
                         |ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
-                            cell(ui, COLUMNS[0].width, &channel_text(item.message.chn), true, false);
+                            cell(
+                                ui,
+                                COLUMNS[0].width,
+                                &channel_text(item.message.chn),
+                                true,
+                                false,
+                            );
                             cell(ui, COLUMNS[1].width, &item.message.name, false, false);
                             cell(ui, COLUMNS[2].width, &item.message.id_text(), true, true);
                             cell(ui, COLUMNS[3].width, item.direction, true, false);
@@ -659,10 +695,8 @@ impl SignalPage {
                                         state.focused = true;
                                     }
                                     let focused = response.has_focus() || response.lost_focus();
-                                    let enter =
-                                        ui.input(|input| input.key_pressed(Key::Enter));
-                                    let escape =
-                                        ui.input(|input| input.key_pressed(Key::Escape));
+                                    let enter = ui.input(|input| input.key_pressed(Key::Enter));
+                                    let escape = ui.input(|input| input.key_pressed(Key::Escape));
                                     if focused && enter {
                                         commit = Some((index, state.text.clone()));
                                     } else if (focused && escape) || response.lost_focus() {
@@ -716,7 +750,10 @@ impl SignalPage {
             let item = &self.items[index];
             match latest_frame(buffer, &item.message) {
                 Some(_) => {
-                    let text = item.value.map(|value| format_g(value, 6)).unwrap_or_default();
+                    let text = item
+                        .value
+                        .map(|value| format_g(value, 6))
+                        .unwrap_or_default();
                     self.editor = Some(Editor {
                         item: index,
                         text,
@@ -810,7 +847,10 @@ impl SignalPage {
                 if kind == FilterKind::Direction {
                     ui.horizontal(|ui| {
                         for filter in [DirFilter::All, DirFilter::Tx, DirFilter::Rx] {
-                            if ui.selectable_label(current == filter, filter.text()).clicked() {
+                            if ui
+                                .selectable_label(current == filter, filter.text())
+                                .clicked()
+                            {
                                 chosen = Some(filter);
                             }
                         }
@@ -903,9 +943,7 @@ impl SignalPage {
             None => true,
             // 能力未知时不筛，否则连上设备后一个信号都挑不出来。
             Some(capabilities) if capabilities.available_channels().is_empty() => true,
-            Some(capabilities) => {
-                u8::try_from(chn).is_ok_and(|chn| capabilities.is_present(chn))
-            }
+            Some(capabilities) => u8::try_from(chn).is_ok_and(|chn| capabilities.is_present(chn)),
         };
 
         let mapped = databases
@@ -915,9 +953,8 @@ impl SignalPage {
             .next()
             .is_some();
         if rx_only && channel.is_none() && !mapped {
-            self.notice = Some(
-                "请先加载 ARXML 并在「数据库 -> 通道映射…」里把通道映射到端点。".to_string(),
-            );
+            self.notice =
+                Some("请先加载 ARXML 并在「数据库 -> 通道映射…」里把通道映射到端点。".to_string());
             return;
         }
 
@@ -928,7 +965,9 @@ impl SignalPage {
             }
             for info in database.messages() {
                 if database.network.is_some()
-                    && database.endpoint_for_channel(info.channel.as_deref()).is_none()
+                    && database
+                        .endpoint_for_channel(info.channel.as_deref())
+                        .is_none()
                 {
                     continue;
                 }
@@ -1059,11 +1098,7 @@ fn e2e_text(config: &E2EConfig, data: &[u8]) -> String {
         .collect();
     profiles.sort_unstable();
     profiles.dedup();
-    format!(
-        "{} {}",
-        profiles.join("/"),
-        if ok { "OK" } else { "FAIL" }
-    )
+    format!("{} {}", profiles.join("/"), if ok { "OK" } else { "FAIL" })
 }
 
 fn join_or_dash(nodes: &BTreeSet<String>) -> String {
@@ -1084,17 +1119,23 @@ fn cell(ui: &mut Ui, width: f32, text: &str, center: bool, monospace: bool) {
             Vec2::new(width, ROW_HEIGHT),
             Layout::top_down(Align::Center),
             |ui| {
-                ui.add(Label::new(rich).truncate());
+                ui.add(Label::new(rich).truncate().selectable(false));
             },
         );
     } else {
-        ui.add_sized([width, ROW_HEIGHT], Label::new(rich).truncate());
+        ui.add_sized(
+            [width, ROW_HEIGHT],
+            Label::new(rich).truncate().selectable(false),
+        );
     }
 }
 
 /// 可截断的注释单元格：悬停给全文。
 fn cell_note(ui: &mut Ui, width: f32, text: &str) {
-    let response = ui.add_sized([width, ROW_HEIGHT], Label::new(RichText::new(text)).truncate());
+    let response = ui.add_sized(
+        [width, ROW_HEIGHT],
+        Label::new(RichText::new(text)).truncate().selectable(false),
+    );
     if !text.is_empty() {
         response.on_hover_text(text.to_string());
     }

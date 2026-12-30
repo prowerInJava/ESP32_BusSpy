@@ -46,7 +46,10 @@ pub struct ProjectDatabase {
 impl ProjectDatabase {
     fn from_value(project: &Project, item: &Value) -> Option<Self> {
         let object = item.as_object()?;
-        let stored = object.get("path").and_then(Value::as_str).unwrap_or_default();
+        let stored = object
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         if stored.is_empty() {
             return None;
         }
@@ -67,13 +70,16 @@ impl ProjectDatabase {
                 .and_then(Value::as_str)
                 .filter(|name| !name.is_empty())
                 .map(str::to_string),
-            channel_map: object.get("channel_map").and_then(Value::as_object).map(|map| {
-                map.iter()
-                    .filter_map(|(channel, endpoint)| {
-                        value_as_u32(endpoint).map(|endpoint| (channel.clone(), endpoint))
-                    })
-                    .collect()
-            }),
+            channel_map: object
+                .get("channel_map")
+                .and_then(Value::as_object)
+                .map(|map| {
+                    map.iter()
+                        .filter_map(|(channel, endpoint)| {
+                            value_as_u32(endpoint).map(|endpoint| (channel.clone(), endpoint))
+                        })
+                        .collect()
+                }),
             nodes: string_array(object.get("nodes")),
             monitored_nodes: string_array(object.get("monitored_nodes")),
             dbc_dir,
@@ -129,7 +135,9 @@ pub fn load_databases_with(
                 snapshot,
                 &entry.to_add_options(use_cache),
             );
-            if let Some(error) = manager.database(index).and_then(|database| database.load_error.clone())
+            if let Some(error) = manager
+                .database(index)
+                .and_then(|database| database.load_error.clone())
             {
                 warnings.push(format!("快照加载失败 {}: {error}", entry.path));
             }
@@ -145,7 +153,9 @@ pub fn load_databases_with(
             &mut progress,
             &entry.to_add_options(use_cache),
         );
-        if let Some(error) = manager.database(index).and_then(|database| database.load_error.clone())
+        if let Some(error) = manager
+            .database(index)
+            .and_then(|database| database.load_error.clone())
         {
             warnings.push(format!("加载失败 {}: {error}", entry.path));
         }
@@ -157,7 +167,11 @@ fn value_as_u32(value: &Value) -> Option<u32> {
     value
         .as_i64()
         .and_then(|number| u32::try_from(number).ok())
-        .or_else(|| value.as_str().and_then(|text| text.trim().parse::<u32>().ok()))
+        .or_else(|| {
+            value
+                .as_str()
+                .and_then(|text| text.trim().parse::<u32>().ok())
+        })
 }
 
 fn string_array(value: Option<&Value>) -> Option<Vec<String>> {
@@ -186,6 +200,7 @@ pub struct Project {
     /// 运行态，不写进文件
     pub path: Option<PathBuf>,
     pub dirty: bool,
+    directory_format: bool,
 }
 
 impl Project {
@@ -258,7 +273,8 @@ impl Project {
                             object.insert("dbc_dir".into(), json!(relative));
                         }
                     }
-                    if let Some(snapshot) = object.get("snapshot").and_then(|value| value.as_str()) {
+                    if let Some(snapshot) = object.get("snapshot").and_then(|value| value.as_str())
+                    {
                         // 写快照时存的就是相对路径，别再按 cwd 解析一遍
                         if Path::new(snapshot).is_absolute() {
                             let relative = self.to_relative(snapshot);
@@ -296,7 +312,7 @@ impl Project {
             "device": Value::Object(self.device.clone()),
             "transmit": with_database(&self.transmit),
             "watch": with_database(&self.watch),
-            "graph": self.graph,
+            "graph": with_database(&self.graph),
             "trace": Value::Object(self.trace.clone()),
             "layout": Value::Object(self.layout.clone()),
         })
@@ -322,6 +338,7 @@ impl Project {
             .map_err(|error| format!("工程序列化失败: {error}"))?;
         fs::write(&file, text)
             .map_err(|error| format!("保存工程失败 {}: {error}", file.display()))?;
+        self.directory_format = true;
         self.dirty = false;
         Ok(())
     }
@@ -338,16 +355,15 @@ impl Project {
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_else(|| self.name.clone());
             // 已经是工程目录（原位更新）还是老的单文件工程（转成同名目录）
-            let in_place = parent.join(SNAPSHOT_DIR).is_dir()
-                || parent
-                    .file_name()
-                    .map(|name| name.to_string_lossy() == stem)
-                    .unwrap_or(false);
+            let in_place = self.directory_format;
             if in_place {
                 return Ok((parent, path));
             }
             let directory = parent.join(&stem);
-            return Ok((directory.clone(), directory.join(format!("{stem}{PROJECT_SUFFIX}"))));
+            return Ok((
+                directory.clone(),
+                directory.join(format!("{stem}{PROJECT_SUFFIX}")),
+            ));
         };
         let directory = absolute_path(dir);
         let name = directory
@@ -393,8 +409,8 @@ impl Project {
         let path = resolve_project_file(path)?;
         let text = fs::read_to_string(&path)
             .map_err(|error| format!("读取工程失败 {}: {error}", path.display()))?;
-        let data: Value = serde_json::from_str(&text)
-            .map_err(|error| format!("工程 JSON 解析失败: {error}"))?;
+        let data: Value =
+            serde_json::from_str(&text).map_err(|error| format!("工程 JSON 解析失败: {error}"))?;
         let Some(object) = data.as_object() else {
             return Err("工程文件格式不对：顶层不是对象".to_string());
         };
@@ -404,9 +420,7 @@ impl Project {
             .and_then(|value| value.as_u64())
             .unwrap_or(0);
         if version > PROJECT_VERSION {
-            eprintln!(
-                "工程版本 {version} 高于本程序支持的 {PROJECT_VERSION}，部分配置可能被忽略"
-            );
+            eprintln!("工程版本 {version} 高于本程序支持的 {PROJECT_VERSION}，部分配置可能被忽略");
         }
         let fallback_name = path
             .file_stem()
@@ -429,6 +443,7 @@ impl Project {
             layout: object_of(object.get("layout")),
             path: Some(absolute_path(&path)),
             dirty: false,
+            directory_format: version >= PROJECT_VERSION,
         };
         // 路径转回绝对，后续各层只跟绝对路径打交道
         let base = project.base_dir();
@@ -454,7 +469,12 @@ impl Project {
                 }
             }
         }
-        for item in project.watch.iter_mut().chain(project.transmit.iter_mut()) {
+        for item in project
+            .graph
+            .iter_mut()
+            .chain(project.watch.iter_mut())
+            .chain(project.transmit.iter_mut())
+        {
             if let Some(entry) = item.as_object_mut() {
                 if let Some(database) = entry.get("database").and_then(|value| value.as_str()) {
                     if !database.is_empty() {
@@ -624,6 +644,11 @@ mod tests {
             "name": "Msg",
             "database": database_path.to_string_lossy(),
         }));
+        project.graph.push(json!({
+            "message": "Msg",
+            "signal": "Sig",
+            "database": database_path.to_string_lossy(),
+        }));
         project.hardware.insert("conn_mode".into(), json!("usb"));
         project.save(Some(&directory), None).unwrap();
 
@@ -643,6 +668,10 @@ mod tests {
             loaded.transmit[0]["database"].as_str().unwrap(),
             database_path.to_string_lossy()
         );
+        assert_eq!(
+            loaded.graph[0]["database"].as_str().unwrap(),
+            database_path.to_string_lossy()
+        );
         assert_eq!(loaded.hardware["conn_mode"], json!("usb"));
         assert!(!loaded.dirty);
     }
@@ -651,7 +680,8 @@ mod tests {
     fn single_file_project_becomes_a_directory_on_save() {
         let root = temp_dir("single-file");
         let file = root.join("demo.bsp");
-        fs::write(&file, r#"{"version": 2, "name": "demo"}"#).unwrap();
+        fs::create_dir_all(root.join(SNAPSHOT_DIR)).unwrap();
+        fs::write(&file, r#"{"name": "demo"}"#).unwrap();
         let mut project = Project::load(&file).unwrap();
         project.save(None, None).unwrap();
         assert_eq!(
@@ -670,7 +700,13 @@ mod tests {
         fs::write(&database_path, DBC_TEXT).unwrap();
 
         let mut manager = DatabaseManager::new();
-        manager.add(database_path.to_string_lossy().to_string(), 0, |_| {}, None, None);
+        manager.add(
+            database_path.to_string_lossy().to_string(),
+            0,
+            |_| {},
+            None,
+            None,
+        );
         assert_eq!(manager.message_count(), 1);
 
         let mut project = Project::new("快照工程");
@@ -836,8 +872,12 @@ BO_ 291 FrameOut: 8 EcuA
             "nodes": ["EcuA"],
             "monitored_nodes": ["EcuB"],
         }));
-        project.databases.push(json!({"path": "missing.dbc", "channel": 0}));
-        project.databases.push(json!({"path": "Broken.kcd", "channel": 0}));
+        project
+            .databases
+            .push(json!({"path": "missing.dbc", "channel": 0}));
+        project
+            .databases
+            .push(json!({"path": "Broken.kcd", "channel": 0}));
 
         let mut manager = DatabaseManager::new();
         let warnings = load_databases_with(&project, &mut manager, false, |_| {});

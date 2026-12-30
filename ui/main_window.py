@@ -32,7 +32,7 @@ from BusSpyTool.config import app_meta
 from BusSpyTool.core.bstp import CHANNEL_NAMES, Chn
 from BusSpyTool.core.database import DatabaseManager
 from BusSpyTool.core.device import Device
-from BusSpyTool.core.logfile import LogFileError, export_blf
+from BusSpyTool.core.logfile import LogFileError, export_asc, export_blf
 from BusSpyTool.core.mock import MockDevice
 from BusSpyTool.core.project import PROJECT_SUFFIX, Project
 from BusSpyTool.core.tracebuf import TraceBuffer
@@ -290,6 +290,7 @@ class MainWindow(tb.Window):
         file_menu.add_separator()
         file_menu.add_command(label="导出 Trace 为 CSV…", command=self._export_csv)
         file_menu.add_command(label="导出 Trace 为 BLF…", command=self._export_blf)
+        file_menu.add_command(label="导出 Trace 为 ASC…", command=self._export_asc)
         file_menu.add_separator()
         file_menu.add_command(label="退出", command=self._on_close)
 
@@ -1849,6 +1850,25 @@ class MainWindow(tb.Window):
 
     def _stop_replay(self):
         self.replay_panel.stop()
+
+    def _export_asc(self):
+        frames = self.buffer.all_frames()
+        if not frames:
+            messagebox.showinfo("没有数据", "Trace 缓冲是空的")
+            return
+        path = filedialog.asksaveasfilename(
+            title="导出 Trace 为 ASC", defaultextension=".asc",
+            initialdir=paths.trace_dir(), parent=self,
+            filetypes=[("ASC", "*.asc")])
+        if not path:
+            return
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            count = export_asc(frames, path)
+        except (LogFileError, OSError) as error:
+            messagebox.showerror("导出失败", str(error))
+            return
+        logger.info("已导出 %d 帧到 %s", count, path)
 
     def _export_blf(self):
         frames = self.buffer.all_frames()

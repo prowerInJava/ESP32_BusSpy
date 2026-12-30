@@ -285,6 +285,9 @@ fn tx_ack_decodes_identically() {
     let fields = &vectors["tx_ack"]["fields"];
     assert_eq!(ack.count_ok, fields["count_ok"].as_u64().unwrap() as u8);
     assert_eq!(ack.count_fail, fields["count_fail"].as_u64().unwrap() as u8);
-    assert_eq!(ack.first_error, fields["first_error"].as_u64().unwrap() as u32);
+    assert_eq!(
+        ack.first_error,
+        fields["first_error"].as_u64().unwrap() as u32
+    );
     assert_eq!(ack.status, fields["status"].as_u64().unwrap() as u32);
 }

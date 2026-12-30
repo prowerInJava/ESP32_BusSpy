@@ -249,11 +249,9 @@ impl TraceBuffer {
             let position = match inner.index.get(&key) {
                 Some(position) => *position,
                 None => {
-                    inner.aggregates.push(Aggregate::new(
-                        frame.chn,
-                        frame.can_id,
-                        frame.ide,
-                    ));
+                    inner
+                        .aggregates
+                        .push(Aggregate::new(frame.chn, frame.can_id, frame.ide));
                     let position = inner.aggregates.len() - 1;
                     inner.index.insert(key, position);
                     position
@@ -321,9 +319,7 @@ impl TraceBuffer {
         inner
             .aggregates
             .iter()
-            .filter(|aggregate| {
-                dirty.contains(&(aggregate.chn, aggregate.can_id, aggregate.ide))
-            })
+            .filter(|aggregate| dirty.contains(&(aggregate.chn, aggregate.can_id, aggregate.ide)))
             .map(|aggregate| aggregate.clone())
             .collect()
     }
@@ -478,7 +474,11 @@ mod tests {
     #[test]
     fn pending_drain_is_limited_and_ordered() {
         let buffer = TraceBuffer::new(16);
-        buffer.extend(&[frame(0, 1, 1, false), frame(0, 2, 2, false), frame(0, 3, 3, false)]);
+        buffer.extend(&[
+            frame(0, 1, 1, false),
+            frame(0, 2, 2, false),
+            frame(0, 3, 3, false),
+        ]);
         let first = buffer.drain_pending(2);
         assert_eq!(first.len(), 2);
         assert_eq!(first[0].can_id, 1);

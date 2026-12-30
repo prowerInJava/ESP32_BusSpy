@@ -90,7 +90,9 @@ fn unknown_mode_disables_send_and_config() {
 fn frames_stream_and_counters_follow() {
     let device = connect(CapabilityMode::Device, 400);
     let frames = collector(&device);
-    assert!(wait_for(&frames, Duration::from_secs(3), |batch| batch.len() > 20));
+    assert!(wait_for(&frames, Duration::from_secs(3), |batch| batch
+        .len()
+        > 20));
     assert!(device.counters().rx_frames > 0);
     assert!(device.counters().rx_packets > 0);
     assert_eq!(device.counters().bad_packets, 0);
@@ -247,7 +249,9 @@ fn software_filter_hides_unlisted_ids() {
         ));
     }
     let frames = collector(&device);
-    assert!(wait_for(&frames, Duration::from_secs(3), |batch| batch.len() > 10));
+    assert!(wait_for(&frames, Duration::from_secs(3), |batch| batch
+        .len()
+        > 10));
     let seen = frames.lock().unwrap();
     assert!(seen.iter().all(|frame| frame.can_id == 0x123));
     assert!(device.filtered_frames() > 0);
@@ -257,7 +261,12 @@ fn software_filter_hides_unlisted_ids() {
 fn wait_for_frame_matches_id_and_endpoint() {
     let device = connect(CapabilityMode::Device, 400);
     let frame = device
-        .wait_for_frame(Some(0x123), Some(false), Some(chn::CANFD_1), Duration::from_secs(3))
+        .wait_for_frame(
+            Some(0x123),
+            Some(false),
+            Some(chn::CANFD_1),
+            Duration::from_secs(3),
+        )
         .expect("应等到 0x123");
     assert_eq!(frame.can_id, 0x123);
     assert_eq!(frame.chn, chn::CANFD_1);

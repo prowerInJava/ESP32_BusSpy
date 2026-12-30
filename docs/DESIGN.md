@@ -7,7 +7,7 @@
 >
 > 另一种树莓派 + SocketCAN 方案尚未实现；本文描述 MCU 固件路线，两者无代码共用。
 
-## 当前状态（固件 0.7.0 / 上位机 1.3.0.5）
+## 当前状态（固件 0.8.6 / 上位机 1.4.0.6）
 
 | 部分 | 状态 |
 |---|---|
@@ -17,10 +17,10 @@
 | DBC / ARXML | ✅ 运行时加载、信号编解码、ARXML 节点方向和 E2E 元数据 |
 | 上位机 GUI / CLI | ✅ 已实现；Windows/Linux GUI 与真实硬件验证有本地测试报告记录（报告与 evidence 截图不入库） |
 | 工程文件 | ✅ `.bsp` 保存/加载已实现；详见 5.4 |
-| **ESP32 产品固件** | ✅ `firmware/VERSION` 为 0.7.0；single/dual 与 sleep/no-sleep 四变体，双路 MCP2518FD、BSTP、独立配置/过滤/统计/复位、周期调度、E2E 与 `DEVICE_INFO` 端点清单已实现；周期发送改为有界流水线（最多 6 帧在途，`CYC_INFLIGHT_MAX`），每通道周期槽位 128，唤醒定时器走中断分发，RX 在临近周期截止 250 µs 内不读帧；新增总线无应答保护（error-passive / bus-off 或探测失败时暂停周期发送并重新对齐），修正第二通道时钟映射偏移 |
+| **ESP32 产品固件** | ✅ `firmware/VERSION` 为 0.8.6；single/dual 与 sleep/no-sleep 四变体，双路 MCP2518FD、BSTP、独立配置/过滤/统计/复位、周期调度、E2E 与 `DEVICE_INFO` 端点清单已实现；周期发送改为有界流水线（最多 6 帧在途，`CYC_INFLIGHT_MAX`），周期槽表按需增长并在清空后释放（每端点仍限 128 槽），唤醒定时器走中断分发，RX 在临近周期截止 250 µs 内不读帧；新增总线无应答保护（error-passive / bus-off 或探测失败时暂停周期发送并重新对齐），修正第二通道时钟映射偏移；新增一个周期槽依次应用多个 Profile 1/11 E2E 组的 16 位掩码，更新组表时保留相同配置的 counter；RGB 在任一通道有近期收发时优先显示活动色，未接通道的 `NO ACK` 不再压住另一通道的收发指示 |
 | **多物理 CAN 控制器** | ✅ 双路 CAN-FD 已实现端点 0/3；双路内部 Loopback 通过，外部链路与并发长时验收仍待完成 |
 | W5500 裸 UDP / SOME-IP | ❌ 固件侧尚未实现；上位机页面/协议规划不代表设备端可用 |
-| **正式验收目标** | 🧪 双路内部 Loopback 与软件回归已执行。0.7.0 实测为**内部回环**（Linux 真实硬件，硬件过滤挡掉自收帧，各 20 s）：单槽 1 ms ep0 / ep3 miss 均为 0（p99 667 / 523 µs）；1 ms + 4×100 ms 多槽丢帧 ep0 0.056%、ep3 0.009%（判据 ≤ 0.1%）；单槽 500 µs 交付率 0.67，只记录不作验收项；同通道 12 槽（约 2200 帧/秒）交付率中位数 ep0 0.9966 / ep3 0.9997。不加硬件过滤时同一批用例会变差（单槽 1 ms ep0 miss 12、ep3 miss 2），属已知限制。外部总线侧最近一次实测是 0.6.0（同星 TC1034 对端，500 kbps 仲裁 / 2 Mbps 数据）：单槽 1 ms、2 ms 零丢帧，1 ms + 4×100 ms 掉槽 20 / 20800；0.7.0 在外部总线上尚未重测，长时精度与并发负载也未验收完成 |
+| **正式验收目标** | 🧪 0.8.6 四个变体构建与打包通过；实机 RGB、周期与外部总线回归尚未执行，不计入通过。以下为历史 0.8.4 双路**内部回环**结果（Linux 真实硬件，周期回归使用硬件过滤挡掉自收帧，每例 10 s）：最终打包版本首次周期回归 4/6（ep0、ep3 单槽 1 ms 分别 miss 65 / 1），完整回归复跑 6/6；ep0 单槽 1 ms 额外 10 轮均零 miss、零发送失败、零 RX 丢帧。最终包 65 槽自收突发 3/3 轮零 RX 丢帧/溢出、零 miss，完整冒烟 30/30 通过，末次基线复位成功。首次偶发 miss 未复现、根因未定，不能按稳定通过交付。历史 0.7.0 内部回环（各 20 s）单槽 1 ms ep0 / ep3 miss 0（p99 667 / 523 µs），1 ms + 4×100 ms 多槽丢帧 0.056% / 0.009%；不加硬件过滤时单槽 1 ms ep0 miss 12、ep3 miss 2，属已知限制。外部总线侧最近一次实测是 0.6.0（同星 TC1034 对端，500 kbps 仲裁 / 2 Mbps 数据）：单槽 1 ms、2 ms 零丢帧，1 ms + 4×100 ms 掉槽 20 / 20800；0.8.4 与当前 0.8.6 尚未重测外部总线，长时精度与并发负载仍未验收完成 |
 
 > **CAN-FD 能力对齐基线（同星 TOSUN）**：见 [`TOSUN_PARITY.md`](TOSUN_PARITY.md)。
 > 该文列出设备层/控制器层/工具层全部 CAN-FD 能力、IniMap 反编译证据
@@ -32,7 +32,7 @@
 > 详见 [`LINUX_WORKSTATION.md`](LINUX_WORKSTATION.md)。
 
 固件版本由 `firmware/VERSION` 管理，并由设备在 `HELLO_ACK` 与 `DEVICE_INFO` 上报；上位机版本独立管理，
-当前源码版本为固件 `0.7.0`、上位机 `1.3.0.5`。历史报告中的旧版本结果不替代
+当前源码版本为固件 `0.8.6`、上位机 `1.4.0.6`。历史报告中的旧版本结果不替代
 当前版本回归，也不能把版本号本身当成测试通过证明。
 
 ## 命名规范
@@ -87,7 +87,7 @@ python -m BusSpyTool.tools.uitest --seconds 8 # UI 冒烟，无需硬件
 | SOME/IP | 固件侧**本期不做**，先做裸 UDP 帧 | 界面与流程先行 |
 | 目标平台 | 无 FlexRay 的区域架构（如 `PlatformA`） | 含 FlexRay 的旧平台不在本期范围 |
 | 固件开发 | **ESP-IDF v6.1.1（Linux 工作站）** | 烧录/调试使用 USB Serial/JTAG 或 USB-UART 串口 |
-| 上位机 | **Python + ttkbootstrap**，Windows / Linux 双平台 |
+| 上位机 | **Rust + egui/eframe**，Windows / Linux 双平台 |
 | 数据库来源 | 用户提供且有权使用的测试库（ARXML / DBC），不随仓库分发 |
 
 **核心取舍**：把「周期发送调度 + E2E 计算 + 硬件时间戳」全部下放固件，
@@ -357,7 +357,8 @@ PC → 设备                          设备 → PC
 原始 NBTCFG/DBTCFG。旧固件按 `payload_len` 忽略扩展。
 
 `CYC_SET` 记录末尾的两个保留字节改为 `mode_flags` 与 `op`：
-`mode_flags` bit0 = 无补偿；`op` 0=SET / 1=DELETE / 2=PAUSE / 3=RESUME。
+`mode_flags` bit0 = 无补偿，bit1 = `e2e_cfg_idx` 按 16 位 E2E 组掩码解释；
+`op` 0=SET / 1=DELETE / 2=PAUSE / 3=RESUME。
 暂停保留相位，恢复时按原相位网格推进到下一个未来时刻。
 
 `CTRL` 子命令：`START` / `STOP` / `RESET` / `BUS_ON` / `BUS_OFF` / `WIFI_ON` / `WIFI_OFF` /
@@ -394,7 +395,7 @@ typedef struct __attribute__((packed)) {
     uint32_t period_us;    // 0 = 删除该槽（兼容旧语义）
     uint16_t e2e_cfg_idx;  // 0xFFFF = 无 E2E；否则引用 E2E_SET 组
     uint8_t  precise;      // 精确周期模式，提前进入忙等
-    uint8_t  mode_flags;   // bit0 = no_compensation
+    uint8_t  mode_flags;   // bit0 = no_compensation, bit1 = E2E 组掩码
     uint8_t  op;           // 0=SET 1=DELETE 2=PAUSE 3=RESUME
     uint8_t  reserved;
     bstp_frame_t frame;
@@ -781,8 +782,11 @@ crc8_calc / profile11_crc8 / profile4_crc32
 ```
 
 固件侧 `e2e_apply()` 在**每次硬件发送前**回填 CRC 与 rolling counter：
-周期槽通过 `E2E_SET` 注册组配置，`CYC_SET.e2e_cfg_idx` 选择组号。
-固件实现 Profile 1/11 的字节布局；旧式 G 依赖 DBC 信号表，仍由上位机计算。
+周期槽通过 `E2E_SET` 注册组配置，`CYC_SET.e2e_cfg_idx` 选择组号；
+`mode_flags` bit1 置位时按 16 位掩码依次应用多个组，用于同一报文包含多组
+CRC/counter 的场景。固件实现 Profile 1/11 的字节布局；旧式 G 依赖 DBC 信号表，
+仍由上位机计算。更新 E2E 表时，配置完全相同的组保留当前 counter，避免重建表
+造成计数回退。
 故障注入通过 `E2EConfig.fault = crc|counter` 提供（旧式 G 写 CRC=0xFF /
 RC=0x0F 哨兵）。各 Profile 的位布局、CRC 参数与参考向量见
 [`E2E_PROFILES.md`](E2E_PROFILES.md)。
@@ -1267,7 +1271,7 @@ SD 需要多播 `224.244.224.245:30490`（lwIP 的 IGMP 支持，W5500 可用）
 ### 固件（P 阶段；双路 CAN-FD 主干已实现）
 
 独立的 OLED / Wi-Fi 配网 / BLE demo 位于 `demo/fireware/`，不包含 BSTP 或总线功能。
-产品固件工程位于 `firmware/`；当前 `VERSION` 为 0.7.0，提供 single/dual MCP2518FD
+产品固件工程位于 `firmware/`；当前 `VERSION` 为 0.8.6，提供 single/dual MCP2518FD
 与 sleep/no-sleep 四个变体。历史报告记录了单路
 MCP2518FD、BSTP over UART0 + 原生 USB CDC、TDC 配置/扫参、周期引擎、OLED 状态页
 和 P01/P11 pre-TX E2E 的实现及测试；当前版本已扩展为双路 MCP2518FD、双 CDC、
@@ -1280,7 +1284,7 @@ MCP2518FD、BSTP over UART0 + 原生 USB CDC、TDC 配置/扫参、周期引擎�
 |---|---|---|
 | **P0** 硬件打通 | SPI 通 MCP2518FD，回环自收自发 | 已有单/双路产品固件；用 `tools/hw_acceptance_031.py` 复验 500k/2M 与异常恢复 |
 | **P1** CAN-FD + BSTP over USB | 2.2 节协议 + TinyUSB CDC | 已实现；用 `tools/hw_acceptance_031.py` 与 `tools/cli_session_test.py` 验证帧、时间戳、批量与错误处理 |
-| **P2** 周期引擎 + E2E | 4.3 / 4.5 节 | 已实现；验收判据为单槽 1 ms 要求 miss 为 0、同通道多槽允许丢帧率 ≤ 0.1%、500 µs 只记录。0.7.0 内部回环实测达标（单槽 1 ms ep0 / ep3 miss 0，1 ms + 4×100 ms 丢帧 0.056% / 0.009%）；外部总线长时精度与并发负载需继续正式记录，不能只凭历史报告判定 |
+| **P2** 周期引擎 + E2E | 4.3 / 4.5 节 | 已实现；验收判据为单槽 1 ms 要求 miss 为 0、同通道多槽允许丢帧率 ≤ 0.1%、500 µs 只记录。0.8.4 最终包内部回环首次回归 4/6、复跑 6/6；ep0 单槽 1 ms 额外 10/10 轮零 miss；65 槽突发 3/3 轮零 RX 丢帧/溢出。首次偶发 miss 未复现、根因未定；外部总线长时精度与并发负载需继续正式记录，不能只凭历史报告判定 |
 | **P3** CAN2.0B #1（TWAI） | `BUSSPY_CH_CAN_CLASSIC_1` | 尚未实现 |
 | **P4** W5500 + 裸 UDP 帧 | 6.4 节，复用周期引擎 | 尚未实现 |
 | **P5** 其余 CAN2.0B 控制器 | CAN2.0B #2/#3 的既有 ID 和接口 | 尚未实现；多通道并发和端点隔离须实机验证 |
@@ -1293,6 +1297,14 @@ MCP2518FD、BSTP over UART0 + 原生 USB CDC、TDC 配置/扫参、周期引擎�
 
 > **P2 的判据是周期引擎的关键验收项** —— 如果周期抖动达不到，
 > 这个工具就只剩「廉价 CAN 分析仪」，失去了「把调度下放固件」的全部意义。
+
+#### 0.8.4 内部回环实测记录（2026-12-29）
+
+- 设备为 Linux 工作站上的双路真实硬件，CAN-FD internal loopback，500 kbps 仲裁 / 2 Mbps 数据，采样点 80%，TDC 关闭；周期回归安装非匹配硬件过滤 `0x7FF` / `0x1FFFFFFF` 挡掉自收帧，每例预热 2 s、测量 10 s。
+- 最终打包版本首次回归 **4/6**：ep0、ep3 单槽 1 ms 分别 miss 65 / 1，其余四例通过；这两例 `tx_fail` 与 RX 丢帧计数均为 0。
+- 完整回归复跑 **6/6**；ep0 单槽 1 ms 额外连续 10 轮均 miss 0、`tx_fail` 0、RX 丢帧 0，p99 为 492～676 µs。首次偶发 miss 未复现，根因未定，保留为已知风险。
+- 最终包 65 槽自收突发 3/3 轮均 miss 0，`rx_drop` / `rx_queue_drop` / `rx_overflow` / `tx_echo_drop` 均为 0；p99 为 6447 / 9962 / 10919 µs。
+- 完整冒烟 **30/30** 通过，末次 `reset_to_baseline()` 成功。0.8.4 外部总线、长时精度与并发负载尚未重测，状态为 **NOT RUN**，不计入通过率。
 
 ---
 
@@ -1352,8 +1364,8 @@ MCP2518FD、BSTP over UART0 + 原生 USB CDC、TDC 配置/扫参、周期引擎�
 | 数据库 | **运行时**加载 DBC / ARXML（cantools），非预生成类 |
 | SOME/IP | 固件侧本期不做，先做裸 UDP 帧 |
 | 固件开发 | **ESP-IDF v6.1.1；Linux 工作站** |
-| 上位机 | **Python + ttkbootstrap**，Windows / Linux 双平台实测通过 |
-| 版本号 | **上位机与固件分开管理**：固件 `firmware/VERSION`（当前 0.7.0），上位机根目录 `HOST_VERSION`（当前 1.3.0.5） |
+| 上位机 | **Rust + egui/eframe**，Windows / Linux 双平台实测通过 |
+| 版本号 | **上位机与固件分开管理**：固件 `firmware/VERSION`（当前 0.8.6），上位机根目录 `HOST_VERSION`（当前 1.4.0.6） |
 | 目标平台 | 无 FlexRay 的区域架构；含 FlexRay 的平台不在本期范围 |
 
 ### 剩余待核对（需实物 / 需实测）

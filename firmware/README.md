@@ -99,8 +99,9 @@ shown immediately before deep sleep, and the WS2812 is switched off.
 
 Blue is not an OLED state. It is a WS2812 activity overlay: a recent RX frame
 turns the LED blue, alternating with green when RX is the only activity, or
-with amber when RX and TX are both active. Fault, no-ACK, and `WAIT BUS` states
-suppress this activity overlay.
+with amber when RX and TX are both active. Red faults suppress this activity
+overlay; `NO ACK` and `WAIT BUS` show their colors only when no channel has
+recent activity.
 
 `NO ACK` is normally raised after three consecutive failed `0x7F0` probes. It
 can also be selected earlier when a controller fault exists and the channel has
@@ -120,12 +121,12 @@ WS2812 priority and activity colors:
 | 1 | Indicator disabled or deep sleep | Off | Solid |
 | 2 | All channels `OFFLINE` | Off | Solid |
 | 3 | Any channel `BUS FAIL` or `BUS FAULT` | Red | Solid |
-| 4 | No red fault, and any channel `NO ACK` | Magenta | Solid |
-| 5 | No fault/no-ACK, and any channel `WAIT BUS` | Cyan | Solid |
-| 6 | No fault/no-ACK/wait, RX and TX recently active | Blue / amber | Alternates every `interval_ms` |
-| 7 | No fault/no-ACK/wait, only RX recently active | Blue / green | Alternates every `interval_ms` |
-| 8 | No fault/no-ACK/wait, only TX recently active | Amber / green | Alternates every `interval_ms` |
-| 9 | No fault/no-ACK/wait and no recent activity | Green | Solid |
+| 4 | No red fault, RX and TX recently active on any channel | Blue / amber | Alternates every `interval_ms` |
+| 5 | No red fault, only RX recently active | Blue / green | Alternates every `interval_ms` |
+| 6 | No red fault, only TX recently active | Amber / green | Alternates every `interval_ms` |
+| 7 | No recent activity, and any channel `NO ACK` | Magenta | Solid |
+| 8 | No recent activity/fault/no-ACK, and any channel `WAIT BUS` | Cyan | Solid |
+| 9 | No recent activity/fault/no-ACK/wait | Green | Solid |
 
 `LISTEN` has no dedicated WS2812 color and follows the normal ready/activity
 colors. A single `OFFLINE` channel also has no dedicated color: the LED follows

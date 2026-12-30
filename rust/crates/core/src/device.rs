@@ -12,10 +12,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::bstp::{
-    self, chn, ctrl, cyc_op, endpoint_bus, endpoint_feature, endpoint_mode, filter_action,
-    filter_target, hello_flags, msg_type, CanFdConfig, ConfigAck, CfgInfo, CycSlot, DeviceInfo,
-    E2EEntry, EndpointInfo, FilterEntry, Frame, Packet, Stat, TxAck, CYC_FLAG_NO_COMPENSATION,
-    HDR_FLAG_ACK_REQ,
+    self, chn, ctrl, ctrl_mode, cyc_op, endpoint_bus, endpoint_feature, endpoint_mode,
+    filter_action, filter_target, hello_flags, msg_type, CanFdConfig, CfgInfo, ConfigAck, CycSlot,
+    DeviceInfo, E2EEntry, EndpointInfo, FilterEntry, Frame, Packet, Stat, TxAck, CYC_FLAG_E2E_MASK,
+    CYC_FLAG_NO_COMPENSATION, HDR_FLAG_ACK_REQ,
 };
 use crate::transport::{SerialTransport, Transport, UdpTransport};
 
@@ -109,6 +109,21 @@ impl DeviceCapabilities {
 
     pub fn can_configure(&self, channel: u8) -> bool {
         self.can_tx(channel)
+    }
+
+    pub fn supports_e2e_mask(&self, channel: u8) -> bool {
+        match self.source {
+            CapabilitySource::Legacy => false,
+            CapabilitySource::Device => self
+                .info
+                .as_ref()
+                .and_then(|info| info.endpoint(channel))
+                .map(|endpoint| {
+                    endpoint.present && endpoint.feature_bits & endpoint_feature::E2E_MASK != 0
+                })
+                .unwrap_or(false),
+            CapabilitySource::Unknown => false,
+        }
     }
 
     pub fn label(&self, channel: u8) -> String {
@@ -497,7 +512,11 @@ impl Shared {
             channels.sort_unstable();
             channels.dedup();
             for channel in channels {
-                state.channel_counters.entry(channel).or_default().rx_packets += 1;
+                state
+                    .channel_counters
+                    .entry(channel)
+                    .or_default()
+                    .rx_packets += 1;
             }
             let tx_echo = state.tx_echo_capable;
             for frame in &frames {
@@ -673,7 +692,8 @@ impl Shared {
             self.note_bad_packet();
             return;
         };
-        let Some(channel) = self.accept_reply(&packet, Response::CfgInfo(info.clone()), None) else {
+        let Some(channel) = self.accept_reply(&packet, Response::CfgInfo(info.clone()), None)
+        else {
             return;
         };
         if let Some(channel) = channel {
@@ -699,12 +719,29 @@ impl Shared {
 
     fn reset_channel_state(&self, channel: u8) {
         let mut state = self.state();
-        state.cyc_slots.retain(|_, slot| slot.frame.chn != channel);
-        let previous = state.channel_counters.get(&channel).cloned().unwrap_or_default();
+        let removed: Vec<u16> = state
+            .cyc_slots
+            .iter()
+            .filter(|(_, slot)| slot.frame.chn == channel)
+            .map(|(slot_id, _)| *slot_id)
+            .collect();
+        for slot_id in removed {
+            state.cyc_slots.remove(&slot_id);
+            state.paused_cyc.remove(&slot_id);
+        }
+        let previous = state
+            .channel_counters
+            .get(&channel)
+            .cloned()
+            .unwrap_or_default();
         state.counters.rx_frames = state.counters.rx_frames.saturating_sub(previous.rx_frames);
         state.counters.tx_frames = state.counters.tx_frames.saturating_sub(previous.tx_frames);
         state.channel_counters.insert(channel, Counters::default());
-        let old = state.stats_by_channel.get(&channel).cloned().unwrap_or_default();
+        let old = state
+            .stats_by_channel
+            .get(&channel)
+            .cloned()
+            .unwrap_or_default();
         state.stats_by_channel.insert(
             channel,
             Stat {
@@ -831,9 +868,7 @@ enum Link {
 impl Link {
     fn build(&mut self) -> Result<Box<dyn Transport>, String> {
         match self {
-            Link::Usb { port, baudrate } => {
-                Ok(Box::new(SerialTransport::new(port, *baudrate)))
-            }
+            Link::Usb { port, baudrate } => Ok(Box::new(SerialTransport::new(port, *baudrate))),
             Link::Udp { host, port } => Ok(Box::new(UdpTransport::new(host, *port, None))),
             Link::Custom(slot) => slot
                 .take()
@@ -1007,9 +1042,7 @@ impl Device {
                     endpoint_id: chn::CANFD_1,
                     bus_type: endpoint_bus::CAN,
                     present: true,
-                    mode_bits: endpoint_mode::CLASSIC
-                        | endpoint_mode::FD
-                        | endpoint_mode::BRS,
+                    mode_bits: endpoint_mode::CLASSIC | endpoint_mode::FD | endpoint_mode::BRS,
                     max_arb_kbps: 1000,
                     max_data_kbps: 8000,
                     feature_bits: endpoint_feature::HW_FILTER | endpoint_feature::TIMESTAMP,
@@ -1040,10 +1073,13 @@ impl Device {
                 for channel in capabilities.available_channels() {
                     if capabilities.is_can(channel) {
                         state.channel_counters.entry(channel).or_default();
-                        state.stats_by_channel.entry(channel).or_insert_with(|| Stat {
-                            channel,
-                            ..Stat::default()
-                        });
+                        state
+                            .stats_by_channel
+                            .entry(channel)
+                            .or_insert_with(|| Stat {
+                                channel,
+                                ..Stat::default()
+                            });
                         state.rates_by_channel.entry(channel).or_insert((0.0, 0.0));
                     }
                 }
@@ -1182,6 +1218,14 @@ impl Device {
             .take()
     }
 
+    fn set_error(&self, text: impl Into<String>) {
+        *self.shared.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.into());
+    }
+
+    fn clear_error(&self) {
+        *self.shared.error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     // ---------- CAN-FD / TDC 配置 ----------
 
     pub fn set_canfd_config(&self, config: &CanFdConfig, timeout: Duration) -> Option<ConfigAck> {
@@ -1265,13 +1309,9 @@ impl Device {
         if !self.shared.endpoint_allowed(channel) {
             return None;
         }
-        match self.request_with(
-            msg_type::CFG_INFO,
-            timeout,
-            Some(channel),
-            None,
-            |seq| bstp::cfg_get_packet(channel, seq),
-        ) {
+        match self.request_with(msg_type::CFG_INFO, timeout, Some(channel), None, |seq| {
+            bstp::cfg_get_packet(channel, seq)
+        }) {
             Some(Response::CfgInfo(info)) => Some(info),
             _ => None,
         }
@@ -1289,8 +1329,22 @@ impl Device {
         if frames.is_empty() {
             return true;
         }
+        self.clear_error();
         for frame in frames {
-            if !Self::valid_can_id(frame) || !self.shared.endpoint_allowed(frame.chn) {
+            if !Self::valid_can_id(frame) {
+                self.set_error(format!(
+                    "CAN ID 0x{:X} 超出{}帧范围",
+                    frame.can_id,
+                    if frame.ide { "扩展" } else { "标准" }
+                ));
+                return false;
+            }
+            if !self.shared.endpoint_allowed(frame.chn) {
+                self.set_error(format!(
+                    "通道 {}（{}）未装配或不可发送",
+                    frame.chn,
+                    bstp::channel_name(frame.chn)
+                ));
                 return false;
             }
         }
@@ -1300,6 +1354,7 @@ impl Device {
             0,
             if sync { HDR_FLAG_ACK_REQ } else { 0 },
         ) else {
+            self.set_error("TX_FRAME 打包失败：帧数据或批量长度不合法");
             return false;
         };
         let deadline = Instant::now() + timeout;
@@ -1307,9 +1362,9 @@ impl Device {
         let mut reservations: Vec<(u16, Receiver<Response>)> = Vec::new();
         for packet in packets.iter_mut() {
             let (tx, rx) = channel();
-            let seq = self
-                .shared
-                .new_pending(msg_type::TX_ACK, None, None, Some(deadline), Some(tx));
+            let seq =
+                self.shared
+                    .new_pending(msg_type::TX_ACK, None, None, Some(deadline), Some(tx));
             packet.seq = seq;
             reservations.push((seq, rx));
         }
@@ -1319,6 +1374,15 @@ impl Device {
                 ok = self.send_packet(packet) && ok;
             }
             if !ok {
+                let has_error = self
+                    .shared
+                    .error
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_some();
+                if !has_error {
+                    self.set_error("TX_FRAME 下发失败：串口/网络写入未完成");
+                }
                 return false;
             }
             if sync {
@@ -1326,7 +1390,14 @@ impl Device {
                     let remaining = deadline.saturating_duration_since(Instant::now());
                     match rx.recv_timeout(remaining) {
                         Ok(Response::TxAck(ack)) if ack.ok() => {}
-                        _ => return false,
+                        Ok(Response::TxAck(ack)) => {
+                            self.set_error(format!("设备拒绝发送，TX_ACK status={}", ack.status));
+                            return false;
+                        }
+                        _ => {
+                            self.set_error("等待设备 TX_ACK 超时");
+                            return false;
+                        }
                     }
                 }
             }
@@ -1343,7 +1414,11 @@ impl Device {
         if !state.tx_echo_capable {
             state.counters.tx_frames += frames.len() as u64;
             for frame in frames {
-                state.channel_counters.entry(frame.chn).or_default().tx_frames += 1;
+                state
+                    .channel_counters
+                    .entry(frame.chn)
+                    .or_default()
+                    .tx_frames += 1;
             }
         }
         true
@@ -1402,6 +1477,38 @@ impl Device {
         e2e_cfg_idx: u16,
         no_compensation: bool,
     ) -> Option<u16> {
+        let mode_flags = if no_compensation {
+            CYC_FLAG_NO_COMPENSATION
+        } else {
+            0
+        };
+        self.add_cyc_mode(frame, period_us, precise, e2e_cfg_idx, mode_flags)
+    }
+
+    pub fn add_cyc_e2e_mask(
+        &self,
+        frame: Frame,
+        period_us: u32,
+        e2e_mask: u16,
+        no_compensation: bool,
+    ) -> Option<u16> {
+        let mode_flags = CYC_FLAG_E2E_MASK
+            | if no_compensation {
+                CYC_FLAG_NO_COMPENSATION
+            } else {
+                0
+            };
+        self.add_cyc_mode(frame, period_us, false, e2e_mask, mode_flags)
+    }
+
+    fn add_cyc_mode(
+        &self,
+        frame: Frame,
+        period_us: u32,
+        precise: bool,
+        e2e_cfg_idx: u16,
+        mode_flags: u8,
+    ) -> Option<u16> {
         if !Self::valid_can_id(&frame) || !self.shared.endpoint_allowed(frame.chn) {
             return None;
         }
@@ -1417,11 +1524,7 @@ impl Device {
             period_us,
             e2e_cfg_idx,
             precise,
-            mode_flags: if no_compensation {
-                CYC_FLAG_NO_COMPENSATION
-            } else {
-                0
-            },
+            mode_flags,
             op: cyc_op::SET,
         };
         if !self.push_cyc(&[slot.clone()]) {
@@ -1451,6 +1554,30 @@ impl Device {
         let updated = CycSlot {
             frame: replacement,
             period_us: period_us.unwrap_or(slot.period_us),
+            ..slot
+        };
+        if paused {
+            self.shared.state().cyc_slots.insert(slot_id, updated);
+            return true;
+        }
+        if !self.push_cyc(&[updated.clone()]) {
+            return false;
+        }
+        self.shared.state().cyc_slots.insert(slot_id, updated);
+        true
+    }
+
+    pub fn update_cyc_e2e_mask(&self, slot_id: u16, e2e_mask: u16) -> bool {
+        let (slot, paused) = {
+            let state = self.shared.state();
+            let Some(slot) = state.cyc_slots.get(&slot_id).cloned() else {
+                return false;
+            };
+            (slot, state.paused_cyc.contains(&slot_id))
+        };
+        let updated = CycSlot {
+            e2e_cfg_idx: e2e_mask,
+            mode_flags: (slot.mode_flags & !CYC_FLAG_E2E_MASK) | CYC_FLAG_E2E_MASK,
             ..slot
         };
         if paused {
@@ -1709,20 +1836,149 @@ impl Device {
     }
 
     fn ctrl_request(&self, command: u8, arg: u16, timeout: Duration) -> bool {
+        match self.request_with(msg_type::CTRL_ACK, timeout, None, Some(command), |seq| {
+            bstp::ctrl_packet(command, arg, seq, 0)
+        }) {
+            Some(Response::Ctrl(_, status)) => status == 0,
+            _ => false,
+        }
+    }
+
+    fn ctrl_request_channel(&self, command: u8, channel: u8, timeout: Duration) -> bool {
         match self.request_with(
             msg_type::CTRL_ACK,
             timeout,
-            None,
+            Some(channel),
             Some(command),
-            |seq| bstp::ctrl_packet(command, arg, seq, 0),
+            |seq| bstp::ctrl_packet(command, 0, seq, channel),
         ) {
             Some(Response::Ctrl(_, status)) => status == 0,
             _ => false,
         }
     }
 
+    /// 恢复测试基线：Normal、Wi-Fi 关闭，清空周期槽、队列与过滤，保留位时序。
+    pub fn reset_to_baseline(&self) -> bool {
+        if !self.is_connected() {
+            return false;
+        }
+        let channels: Vec<u8> = self
+            .capabilities()
+            .available_channels()
+            .into_iter()
+            .filter(|channel| self.capabilities().is_can(*channel))
+            .collect();
+        if channels.is_empty() {
+            return false;
+        }
+        let timeout = Duration::from_secs(3);
+        let mut ok = true;
+        for channel in &channels {
+            ok = self.ctrl_request_channel(ctrl::BUS_OFF, *channel, timeout) && ok;
+            let reset = self.ctrl_request_channel(ctrl::RESET, *channel, timeout);
+            ok = reset && ok;
+            if reset {
+                // IO 线程先应答 RESET，再清理主机周期槽。
+                let deadline = Instant::now() + timeout;
+                loop {
+                    if !self
+                        .shared
+                        .state()
+                        .cyc_slots
+                        .values()
+                        .any(|slot| slot.frame.chn == *channel)
+                    {
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        ok = false;
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+            // RESET 会重新启用控制器；校验前再次离线，避免活跃总线重新填满队列。
+            ok = self.ctrl_request_channel(ctrl::BUS_OFF, *channel, timeout) && ok;
+            ok = self.clear_filters(*channel) && ok;
+            ok = self.clear_software_filters(*channel) && ok;
+            let Some(info) = self.get_config(*channel, timeout) else {
+                ok = false;
+                continue;
+            };
+            let config = CanFdConfig {
+                channel: *channel,
+                tdc_mode: info.tdc_mode,
+                tdc_offset: info.tdc_offset,
+                sample_point: info.sample_point,
+                arb_kbps: info.arb_kbps,
+                data_kbps: info.data_kbps,
+                ctrl_type: info.ctrl_type,
+                ctrl_mode: ctrl_mode::NORMAL,
+                timing_mode: info.timing_mode,
+                opt_flags: info.opt_flags,
+                arb_nbcfg: info.arb_nbcfg,
+                data_nbcfg: info.data_nbcfg,
+                ..CanFdConfig::default()
+            };
+            ok = self
+                .set_canfd_config(&config, timeout)
+                .is_some_and(|ack| ack.ok())
+                && ok;
+            let config_ok = self.get_config(*channel, timeout).is_some_and(|verified| {
+                verified.ctrl_mode == ctrl_mode::NORMAL && verified.filter_count == 0
+            });
+            ok = config_ok && ok;
+
+            let requested_at = Instant::now();
+            if self.request_stat(*channel) {
+                let deadline = requested_at + timeout;
+                loop {
+                    let state = self.shared.state();
+                    let verified = state
+                        .stat_received_at
+                        .get(channel)
+                        .is_some_and(|received| *received >= requested_at)
+                        && state.stats_by_channel.get(channel).is_some_and(|stat| {
+                            stat.uptime_us > 0
+                                && stat.cyc_slots_active == 0
+                                && stat.rx_queue_depth == Some(0)
+                                && stat.tx_echo_queue_depth == Some(0)
+                        });
+                    drop(state);
+                    if verified {
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        ok = false;
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+            } else {
+                ok = false;
+            }
+        }
+
+        // UDP 在线才能执行最后的 Wi-Fi 关闭命令。
+        let wifi_link = matches!(self.link, Link::Udp { .. });
+        if !wifi_link {
+            ok = self.set_wifi_enabled(false) && ok;
+        }
+        for channel in &channels {
+            ok = self.ctrl_request_channel(ctrl::BUS_ON, *channel, timeout) && ok;
+        }
+        if wifi_link {
+            ok = self.set_wifi_enabled(false) && ok;
+        }
+        ok
+    }
+
     pub fn set_wifi_enabled(&self, enabled: bool) -> bool {
-        let command = if enabled { ctrl::WIFI_ON } else { ctrl::WIFI_OFF };
+        let command = if enabled {
+            ctrl::WIFI_ON
+        } else {
+            ctrl::WIFI_OFF
+        };
         self.ctrl_request(command, 0, Duration::from_secs(3))
     }
 
@@ -1741,8 +1997,7 @@ impl Device {
     pub fn request_stat(&self, channel: u8) -> bool {
         let state = self.shared.state();
         let allowed = state.capabilities.can_tx(channel)
-            || (state.capabilities.source == CapabilitySource::Unknown
-                && channel == chn::CANFD_1);
+            || (state.capabilities.source == CapabilitySource::Unknown && channel == chn::CANFD_1);
         drop(state);
         if !allowed {
             return false;

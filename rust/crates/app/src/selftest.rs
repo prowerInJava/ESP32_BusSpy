@@ -16,15 +16,14 @@ use std::time::{Duration, Instant};
 use busspy_core::arxml;
 use busspy_core::bstp::{
     self, chn, ctrl, ctrl_mode, ctrl_type, cyc_op, endpoint_bus, endpoint_feature, endpoint_mode,
-    filter_action, filter_target, hello_flags, msg_type, tdc_mode, CanFdConfig, CfgInfo,
-    ConfigAck, CycSlot, DeviceInfo, E2EEntry, EndpointInfo, FilterEntry, Frame, Packet, Stat,
-    TxAck,
+    filter_action, filter_target, hello_flags, msg_type, tdc_mode, CanFdConfig, CfgInfo, ConfigAck,
+    CycSlot, DeviceInfo, E2EEntry, EndpointInfo, FilterEntry, Frame, Packet, Stat, TxAck,
 };
 use busspy_core::database::{CanDatabase, DatabaseManager};
 use busspy_core::dbc_align;
 use busspy_core::device::{CapabilitySource, Device, DeviceCapabilities, TdcCalibration};
 use busspy_core::e2e::{E2EConfig, E2EGroup, E2ESignal};
-use busspy_core::logfile::{export_blf, read_log};
+use busspy_core::logfile::{export_asc, export_blf, read_log};
 use busspy_core::mock::{CapabilityMode, MockTransport};
 use busspy_core::project::{Project, PROJECT_VERSION};
 use busspy_core::tracebuf::{Aggregate, TraceBuffer};
@@ -318,7 +317,11 @@ fn header(report: &mut Report) {
     }
     let mut bad = raw.clone();
     bad[0] = b'X';
-    report.check("bad magic rejected", Packet::decode(&bad).is_err(), "no error");
+    report.check(
+        "bad magic rejected",
+        Packet::decode(&bad).is_err(),
+        "no error",
+    );
 }
 
 fn channel_ids(report: &mut Report) {
@@ -372,7 +375,11 @@ fn dlc(report: &mut Report) {
         matches!(bstp::len_to_dlc(64), Ok(15)),
         "mismatch",
     );
-    report.check("65 bytes rejected", bstp::len_to_dlc(65).is_err(), "no error");
+    report.check(
+        "65 bytes rejected",
+        bstp::len_to_dlc(65).is_err(),
+        "no error",
+    );
     report.check(
         "round up length",
         matches!(bstp::round_up_len(9), Ok(12)),
@@ -687,7 +694,8 @@ fn mock_device(report: &mut Report) {
         None => report.check("configuration reads back", false, "no CFG_INFO"),
     }
 
-    let received: Arc<(Mutex<Option<Stat>>, Condvar)> = Arc::new((Mutex::new(None), Condvar::new()));
+    let received: Arc<(Mutex<Option<Stat>>, Condvar)> =
+        Arc::new((Mutex::new(None), Condvar::new()));
     let sink = Arc::clone(&received);
     device.add_stat_listener(move |stat| {
         *sink.0.lock().unwrap() = Some(stat.clone());
@@ -863,7 +871,9 @@ fn logfile_round_trip(report: &mut Report, dir: &Path) {
     );
     report.check(
         "remote frames carry no payload",
-        log.frames.iter().all(|frame| !frame.rtr || frame.data.is_empty()),
+        log.frames
+            .iter()
+            .all(|frame| !frame.rtr || frame.data.is_empty()),
         "remote frame has data",
     );
 
@@ -913,6 +923,54 @@ fn logfile_round_trip(report: &mut Report, dir: &Path) {
             );
         }
         Err(error) => report.check("BLF import", false, &error.0),
+    }
+
+    let exported_asc = dir.join("selftest-export.asc");
+    match export_asc(&log.frames, &exported_asc) {
+        Ok(count) => report.check(
+            "ASC export writes every frame",
+            count == log.frames.len(),
+            &format!("got {count}"),
+        ),
+        Err(error) => {
+            report.check("ASC export", false, &error.0);
+            return;
+        }
+    }
+    match read_log(&exported_asc) {
+        Ok(back) => {
+            report.check(
+                "ASC round-trips frame content",
+                back.frames.len() == log.frames.len()
+                    && back.frames.iter().zip(&log.frames).all(|(a, b)| {
+                        a.can_id == b.can_id
+                            && a.data == b.data
+                            && a.chn == b.chn
+                            && a.fd == b.fd
+                            && a.brs == b.brs
+                            && a.esi == b.esi
+                            && a.tx == b.tx
+                            && a.ide == b.ide
+                            && a.rtr == b.rtr
+                            && a.err == b.err
+                    }),
+                "frames differ",
+            );
+            report.check(
+                "ASC round-trips channels",
+                back.channels == log.channels,
+                &format!("got {:?}", back.channels),
+            );
+            report.check(
+                "ASC keeps the relative timing",
+                back.frames
+                    .iter()
+                    .zip(&log.frames)
+                    .all(|(a, b)| a.ts_us - back.frames[0].ts_us == b.ts_us - log.frames[0].ts_us),
+                "intervals differ",
+            );
+        }
+        Err(error) => report.check("ASC export import", false, &error.0),
     }
 
     let unknown = dir.join("selftest.txt");
@@ -1073,7 +1131,10 @@ fn protocol_extensions(report: &mut Report) {
             report.check(
                 "CFG_INFO TDC and timing mode round-trip",
                 back.tdc_mode == tdc_mode::MANUAL && back.tdc_offset == -3 && back.timing_mode == 1,
-                &format!("got {} / {} / {}", back.tdc_mode, back.tdc_offset, back.timing_mode),
+                &format!(
+                    "got {} / {} / {}",
+                    back.tdc_mode, back.tdc_offset, back.timing_mode
+                ),
             );
         }
         Err(error) => report.check("CFG_INFO decodes", false, &error.to_string()),
@@ -1248,9 +1309,9 @@ fn protocol_extensions(report: &mut Report) {
             );
             report.check(
                 "legacy STAT ignores the extension block",
-                Stat::decode(&blob[..43]).is_ok_and(|legacy| legacy.rx_frames == 2
-                    && legacy.peak_load_permille == 0
-                    && !legacy.rx_pending),
+                Stat::decode(&blob[..43]).is_ok_and(|legacy| {
+                    legacy.rx_frames == 2 && legacy.peak_load_permille == 0 && !legacy.rx_pending
+                }),
                 "extension leaked into the legacy form",
             );
         }
@@ -1348,8 +1409,7 @@ fn dual_wire_compat(report: &mut Report) {
     let full = queued.encode();
     report.check(
         "zero queue diagnostics stay distinguishable from absent",
-        full.len() == 97
-            && Stat::decode(&full).is_ok_and(|back| back.tx_echo_drop == Some(0)),
+        full.len() == 97 && Stat::decode(&full).is_ok_and(|back| back.tx_echo_drop == Some(0)),
         "zero diagnostics collapsed",
     );
     report.check(
@@ -1380,9 +1440,7 @@ fn dual_wire_compat(report: &mut Report) {
     let encoded = info.encode();
     report.check(
         "CFG_INFO endpoint borrows the reserved byte 28",
-        encoded.len() == 32
-            && encoded[28] == chn::CANFD_2
-            && encoded[29..] == [0x56, 0x34, 0x12],
+        encoded.len() == 32 && encoded[28] == chn::CANFD_2 && encoded[29..] == [0x56, 0x34, 0x12],
         &format!("got {:?}", &encoded[28..]),
     );
     report.check(
@@ -1416,7 +1474,10 @@ fn dual_wire_compat(report: &mut Report) {
 
     let scoped: Vec<bool> = [ctrl::BUS_ON, ctrl::BUS_OFF, ctrl::RESET]
         .iter()
-        .map(|command| bstp::ctrl_packet(*command, 7, 3, chn::CANFD_2).payload == vec![*command, chn::CANFD_2, 7, 0])
+        .map(|command| {
+            bstp::ctrl_packet(*command, 7, 3, chn::CANFD_2).payload
+                == vec![*command, chn::CANFD_2, 7, 0]
+        })
         .collect();
     report.check(
         "bus control stays endpoint scoped",
@@ -1687,7 +1748,12 @@ fn packet_boundaries(report: &mut Report) {
         "accepted",
     );
 
-    let oversized = Packet::new(msg_type::RX_FRAME, 1, 0, vec![0u8; bstp::MAX_BATCH_PAYLOAD + 1]);
+    let oversized = Packet::new(
+        msg_type::RX_FRAME,
+        1,
+        0,
+        vec![0u8; bstp::MAX_BATCH_PAYLOAD + 1],
+    );
     report.check(
         "batch payload above the MTU cannot be sent",
         oversized.encode().len() > bstp::MTU_PAYLOAD,
@@ -1710,9 +1776,7 @@ fn endpoint_writes_blocked(device: &Device, channel: u8) -> bool {
         ..CanFdConfig::default()
     };
     !device.send_frame(&frame, false, Duration::ZERO)
-        && device
-            .add_cyc(frame, 1000, false, 0xFFFF, false)
-            .is_none()
+        && device.add_cyc(frame, 1000, false, 0xFFFF, false).is_none()
         && device.set_canfd_config(&config, Duration::ZERO).is_none()
         && device.get_config(channel, Duration::ZERO).is_none()
         && device.calibrate_tdc(&config, Duration::ZERO).is_none()
@@ -1825,7 +1889,11 @@ fn dual_endpoint_state(report: &mut Report) {
         },
         Duration::from_secs(3),
     );
-    report.check("each endpoint answers its own STAT", both, "no STAT for both");
+    report.check(
+        "each endpoint answers its own STAT",
+        both,
+        "no STAT for both",
+    );
     report.check(
         "per-endpoint stats keep their own channel",
         device
@@ -1879,7 +1947,10 @@ fn dual_endpoint_state(report: &mut Report) {
     // 两次快照之间可能又收进新帧：全局计数先累加，因此只要求全局不落后于分端点之和。
     let per_channel = device.channel_counters();
     let global = device.counters();
-    let channel_rx: u64 = per_channel.values().map(|counters| counters.rx_frames).sum();
+    let channel_rx: u64 = per_channel
+        .values()
+        .map(|counters| counters.rx_frames)
+        .sum();
     report.check(
         "host counters are split per endpoint",
         per_channel
@@ -1982,10 +2053,20 @@ fn dual_endpoint_state(report: &mut Report) {
     report.check(
         "wait_for_frame does not borrow frames from another endpoint",
         device
-            .wait_for_frame(Some(0x123), None, Some(chn::CANFD_2), Duration::from_millis(300))
+            .wait_for_frame(
+                Some(0x123),
+                None,
+                Some(chn::CANFD_2),
+                Duration::from_millis(300),
+            )
             .is_none()
             && device
-                .wait_for_frame(Some(0x123), None, Some(chn::CANFD_1), Duration::from_secs(3))
+                .wait_for_frame(
+                    Some(0x123),
+                    None,
+                    Some(chn::CANFD_1),
+                    Duration::from_secs(3),
+                )
                 .is_some_and(|frame| frame.chn == chn::CANFD_1),
         "endpoint scoping lost",
     );
@@ -1996,7 +2077,8 @@ fn dual_endpoint_state(report: &mut Report) {
                 batch
                     .iter()
                     .any(|frame| !frame.tx && frame.chn == chn::CANFD_1 && frame.can_id != 0x123)
-            }) && frames
+            })
+            && frames
                 .lock()
                 .unwrap()
                 .iter()
@@ -2079,8 +2161,7 @@ fn dual_endpoint_isolation(report: &mut Report) {
         "each endpoint reads back its own configuration",
         first.is_some_and(|info| {
             info.channel == chn::CANFD_1 && info.arb_kbps == CanFdConfig::default().arb_kbps
-        }) && second
-            .is_some_and(|info| info.channel == chn::CANFD_2 && info.arb_kbps == 250),
+        }) && second.is_some_and(|info| info.channel == chn::CANFD_2 && info.arb_kbps == 250),
         "configuration leaked across endpoints",
     );
 
@@ -2211,6 +2292,52 @@ fn dual_endpoint_isolation(report: &mut Report) {
         "endpoint availability is unaffected by a reset",
         device.capabilities().available_channels() == vec![chn::CANFD_1, chn::CANFD_2],
         &format!("got {:?}", device.capabilities().available_channels()),
+    );
+
+    let listen = CanFdConfig {
+        channel: chn::CANFD_1,
+        ctrl_mode: ctrl_mode::LISTEN_ONLY,
+        ..CanFdConfig::default()
+    };
+    device.set_config(&listen, Duration::from_secs(2));
+    device.set_filters(
+        &[FilterEntry {
+            can_id: 0x111,
+            mask: 0x7FF,
+            ..FilterEntry::default()
+        }],
+        filter_target::SOFTWARE,
+        filter_action::ADD,
+        chn::CANFD_1,
+    );
+    if let Some(slot) = slot_a {
+        device.pause_cyc(slot);
+    }
+    report.check(
+        "baseline reset succeeds on both endpoints",
+        device.reset_to_baseline(),
+        "reset failed",
+    );
+    report.check(
+        "baseline reset removes active and paused cyclic slots",
+        device.cyc_slots().is_empty(),
+        "cyclic slots remain",
+    );
+    report.check(
+        "baseline reset restores Normal without changing timing",
+        [chn::CANFD_1, chn::CANFD_2].into_iter().all(|channel| {
+            device
+                .get_config(channel, Duration::from_secs(2))
+                .is_some_and(|info| info.ctrl_mode == ctrl_mode::NORMAL && info.filter_count == 0)
+        }),
+        "configuration was not restored",
+    );
+    report.check(
+        "baseline reset preserves second endpoint timing",
+        device
+            .get_config(chn::CANFD_2, Duration::from_secs(2))
+            .is_some_and(|info| info.arb_kbps == 250 && info.data_kbps == 1000),
+        "timing changed",
     );
 }
 
@@ -2354,7 +2481,10 @@ impl Transport for ScriptTransport {
             msg_type::TX_FRAME
                 if state.auto_tx_ack && packet.flags & bstp::HDR_FLAG_ACK_REQ != 0 =>
             {
-                let count = packet.frames().map(|frames| frames.len() as u8).unwrap_or(0);
+                let count = packet
+                    .frames()
+                    .map(|frames| frames.len() as u8)
+                    .unwrap_or(0);
                 let ack = TxAck {
                     count_ok: count,
                     count_fail: 0,
@@ -2441,7 +2571,11 @@ fn reply_correlation(report: &mut Report) {
     let held_a = device.start_calibrate_tdc(&config_a, Duration::from_secs(30));
     let held_b = device.start_calibrate_tdc(&config_b, Duration::from_secs(30));
     let (Some(held_a), Some(held_b)) = (held_a, held_b) else {
-        report.check("both calibration requests can be in flight", false, "rejected");
+        report.check(
+            "both calibration requests can be in flight",
+            false,
+            "rejected",
+        );
         return;
     };
     if !link.wait_sent(msg_type::CFG_CALIBRATE, 2, Duration::from_secs(3)) {
@@ -2462,7 +2596,11 @@ fn reply_correlation(report: &mut Report) {
             .map(|packet| packet.seq)
     };
     let (Some(seq_a), Some(seq_b)) = (seq_of(chn::CANFD_1), seq_of(chn::CANFD_2)) else {
-        report.check("each endpoint gets its own sequence", false, "missing request");
+        report.check(
+            "each endpoint gets its own sequence",
+            false,
+            "missing request",
+        );
         return;
     };
     report.check(
@@ -2573,6 +2711,7 @@ fn reply_correlation(report: &mut Report) {
         &format!("got {after_dupes:?}"),
     );
 
+    let info_count_before = infos.lock().unwrap().len();
     report.check(
         "configuration request reads back through the link",
         device
@@ -2580,7 +2719,17 @@ fn reply_correlation(report: &mut Report) {
             .is_some_and(|info| info.channel == chn::CANFD_2 && info.arb_kbps == 250),
         "no CFG_INFO",
     );
-    let info_count = infos.lock().unwrap().len();
+    let info_count = wait_until(
+        || infos.lock().unwrap().len() > info_count_before,
+        Duration::from_secs(2),
+    )
+    .then(|| infos.lock().unwrap().len())
+    .unwrap_or(info_count_before);
+    report.check(
+        "configuration reads notify listeners",
+        info_count > info_count_before,
+        "listener was not called",
+    );
 
     link.set_auto_cfg(false);
     let timed_out = device.get_config(chn::CANFD_2, Duration::ZERO);
@@ -2846,9 +2995,9 @@ fn channel_databases(report: &mut Report, dir: &Path) {
     );
 
     let path_b_text = path_b.to_string_lossy().to_string();
-    let owned = manager.messages_for_identity("Duplicate", 546, false, Some(1), None, Some(&path_b_text));
-    let ambiguous =
-        manager.messages_for_identity("Duplicate", 546, false, Some(1), None, None);
+    let owned =
+        manager.messages_for_identity("Duplicate", 546, false, Some(1), None, Some(&path_b_text));
+    let ambiguous = manager.messages_for_identity("Duplicate", 546, false, Some(1), None, None);
     report.check(
         "database path disambiguates duplicate identities",
         owned.len() == 1 && ambiguous.len() == 2,
@@ -2942,9 +3091,13 @@ fn trace_ownership(report: &mut Report) {
     );
     report.check(
         "mixed direction keeps both counters",
-        aggregates.get(&(chn::CANFD_1, 0x100)).is_some_and(|aggregate| {
-            aggregate.rx_count == 1 && aggregate.tx_count == 1 && aggregate.direction() == "Tx/Rx"
-        }),
+        aggregates
+            .get(&(chn::CANFD_1, 0x100))
+            .is_some_and(|aggregate| {
+                aggregate.rx_count == 1
+                    && aggregate.tx_count == 1
+                    && aggregate.direction() == "Tx/Rx"
+            }),
         "direction collapsed",
     );
 
@@ -2991,11 +3144,7 @@ fn arxml_network(report: &mut Report) {
     );
     report.check(
         "both frames are routed to the channel",
-        network.frames.len() == 2
-            && network
-                .frames
-                .iter()
-                .all(|frame| frame.channel == "ChanA"),
+        network.frames.len() == 2 && network.frames.iter().all(|frame| frame.channel == "ChanA"),
         &format!("got {} frames", network.frames.len()),
     );
     let outgoing = network.frames.iter().find(|frame| frame.name == "FrameOut");
@@ -3090,12 +3239,7 @@ fn dbc_alignment(report: &mut Report, dir: &Path) {
             return;
         }
     };
-    let aligned = dbc_align::align_network(
-        &mut network,
-        &dbc_dir,
-        &["ChanB".to_string()],
-        |_| {},
-    );
+    let aligned = dbc_align::align_network(&mut network, &dbc_dir, &["ChanB".to_string()], |_| {});
     report.check(
         "both buses are aligned",
         aligned.buses.contains_key("ChanA") && aligned.buses.contains_key("ChanB"),
@@ -3206,14 +3350,15 @@ fn project_errors(report: &mut Report, dir: &Path) {
                 serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
             report.check(
                 "saving writes the current project version",
-                value.get("version").and_then(serde_json::Value::as_u64)
-                    == Some(PROJECT_VERSION),
+                value.get("version").and_then(serde_json::Value::as_u64) == Some(PROJECT_VERSION),
                 &format!("got {:?}", value.get("version")),
             );
             match Project::load(&target) {
                 Ok(back) => report.check(
                     "hardware section survives the round-trip",
-                    back.hardware.get("profile").and_then(serde_json::Value::as_str)
+                    back.hardware
+                        .get("profile")
+                        .and_then(serde_json::Value::as_str)
                         == Some("HW-0.2.0")
                         && back
                             .hardware

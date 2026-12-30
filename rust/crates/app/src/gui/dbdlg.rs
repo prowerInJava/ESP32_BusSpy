@@ -64,13 +64,16 @@ impl LoadMode {
     fn request(self) -> FileRequest {
         let filters = match self {
             LoadMode::Dbc => vec![
-                FileFilter::new("DBC / KCD / SYM", &["dbc", "kcd", "sym"]),
-                FileFilter::new("ARXML", &["arxml"]),
+                FileFilter::new(
+                    "DBC / KCD / SYM (*.dbc;*.kcd;*.sym)",
+                    &["dbc", "kcd", "sym"],
+                ),
+                FileFilter::new("ARXML (*.arxml)", &["arxml"]),
                 FileFilter::all_files(),
             ],
             _ => vec![
-                FileFilter::new("ARXML", &["arxml"]),
-                FileFilter::new("DBC", &["dbc"]),
+                FileFilter::new("ARXML (*.arxml)", &["arxml"]),
+                FileFilter::new("DBC (*.dbc)", &["dbc"]),
                 FileFilter::all_files(),
             ],
         };
@@ -145,14 +148,18 @@ impl ModeDialog {
                 }
                 ui.add_space(6.0);
                 let button_row = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
-                ui.allocate_ui_with_layout(button_row, Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(theme::primary_button("确定")).clicked() {
-                        chosen = self.mode;
-                    }
-                    if ui.button("取消").clicked() {
-                        cancel = true;
-                    }
-                });
+                ui.allocate_ui_with_layout(
+                    button_row,
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        if ui.add(theme::primary_button("确定")).clicked() {
+                            chosen = self.mode;
+                        }
+                        if ui.button("取消").clicked() {
+                            cancel = true;
+                        }
+                    },
+                );
             });
         if cancel || !open {
             self.open = false;
@@ -214,17 +221,21 @@ impl AlignDialog {
                 );
                 ui.add_space(10.0);
                 let button_row = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
-                ui.allocate_ui_with_layout(button_row, Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(theme::primary_button("确定")).clicked() {
-                        answer = Some(Some((self.dbc_dir.trim().to_string(), self.buses())));
-                    }
-                    if ui.button("跳过").clicked() {
-                        answer = Some(Some((String::new(), Vec::new())));
-                    }
-                    if ui.button("取消").clicked() {
-                        answer = Some(None);
-                    }
-                });
+                ui.allocate_ui_with_layout(
+                    button_row,
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        if ui.add(theme::primary_button("确定")).clicked() {
+                            answer = Some(Some((self.dbc_dir.trim().to_string(), self.buses())));
+                        }
+                        if ui.button("跳过").clicked() {
+                            answer = Some(Some((String::new(), Vec::new())));
+                        }
+                        if ui.button("取消").clicked() {
+                            answer = Some(None);
+                        }
+                    },
+                );
             });
         if !open && answer.is_none() {
             answer = Some(None);
@@ -312,10 +323,8 @@ impl DbLoader {
                     None => {
                         if std::mem::take(&mut dialog.browse_requested) {
                             self.pending_browse = true;
-                            self.picker.open(FileRequest::new(
-                                "选择 DBC 目录",
-                                FileMode::PickFolder,
-                            ));
+                            self.picker
+                                .open(FileRequest::new("选择 DBC 目录", FileMode::PickFolder));
                         }
                         self.align_dialog = Some(dialog);
                     }

@@ -4,20 +4,20 @@
 
 ## 1. 验收规则在哪
 
-当前版本以 `firmware/VERSION` 为准（现为 0.7.0）。文档里写的版本号可能滞后，引用前先核对。
+当前版本以 `firmware/VERSION` 为准（现为 0.8.6）。文档里写的版本号可能滞后，引用前先核对。固件每次修复或优化都递增 patch 版本，并在 `CHANGELOG.md` 记录改动与实测结果。
 
 | 内容 | 位置 | 状态 |
 |---|---|---|
 | 里程碑与验收判据（P0~P6） | `docs/DESIGN.md` 第 7 节 | **现行判据** |
 | 与同星的能力基线 | `docs/TOSUN_PARITY.md` | **现行** |
-| 周期引擎设计目标 | `docs/DESIGN.md` 4.3 | 现行 |
+| 周期引擎设计目标 | `docs/DESIGN.md` 4.3 | 已过期（见第 6 节） |
 | 硬件验收执行脚本 | `tools/hw_acceptance_031.py` | 现行（DESIGN 第 7 节 P0/P1 引用） |
 | 长稳脚本 | `tools/overnight_test.py` | 现行 |
 | 判定状态四档、记录要求 | `docs/TEST_PLAN_0.3.1.md` 第 1 节 | 已归档，仅方法可参考 |
 | HW-01~HW-18 / REC-01~07 / MC-01~06 用例 | `docs/TEST_PLAN_0.3.1.md` 第 5~7 节 | 已归档，0.3.1 专属条目不代表当前状态 |
 
 - `docs/TEST_PLAN_0.3.1.md` 开头自述「0.3.1 时代的历史计划，已归档」，**不要把它当当前权威**。
-- `docs/DESIGN.md` 第 7 节的固件版本已同步到 0.7.0；仍以 `firmware/VERSION` 与源码为准。
+- `docs/DESIGN.md` 第 7 节包含 0.8.4 的实测记录；当前源码为 0.8.6，仍以 `firmware/VERSION` 与源码为准。
 - 仓库内没有名为 benchmark 的文档；「测试 BenchMark」指 DESIGN 第 7 节 + TOSUN_PARITY.md 这套。
 
 ## 2. 判定状态（不得混用）
@@ -80,7 +80,18 @@
 
 - **硬件验收前必须关闭设备 Wi-Fi**（Wi-Fi AP 开启时 2.4 GHz 射频压制 CAN 总线）。
 
-## 8. 仓库内容约束
+## 8. 测试后的基线复位
+
+- 每次真实设备测试结束（包括失败、异常、中断）都必须执行 `reset_to_baseline()`，并在报告中记录结果；恢复失败不得写成 PASS。
+- 基线状态：CAN 控制模式 Normal、Wi-Fi 关闭、周期槽清空、RX 与 TX echo 队列清空、硬件与软件过滤清空；保留当前位速率、采样点、控制器类型和原始位时序。
+- 复位会先离线清空并读取新鲜 STAT 校验，再恢复总线；不要在队列仍有积压时开始下一轮测试。
+- 手动操作：
+  - Python CLI：`python cli.py reset-baseline --usb <BusSpy CDC0 串口>`。
+  - Rust CLI：`busspy reset-baseline --usb <BusSpy CDC0 串口>`；UDP 链路使用 `--host` / `--port`。
+  - Rust 桌面应用：连接设备后选「设备 → 恢复测试基线…」，或在 Trace 页通道列右键选择「恢复测试基线…」。
+- `reset` / `bus reset` 仅复位对应 CAN 控制器并清周期槽/队列，**不等于**测试基线复位；设备重启也不会清除 NVS 中保存的配置。
+
+## 9. 仓库内容约束
 
 - 仓库内不得出现具体项目名、节点名、真实 ARXML/DBC 文件名或真实信号名
   （例外：必须匹配真实数据库节点名/信号组名的功能标识符）。
@@ -89,7 +100,7 @@
 - 不把 `build/single-mcp` 或 `build/dual-mcp` 合并到 `main`；只有 `developRD` 合并到 `main`。
 - 基线要求 `cargo build -p busspy-app` 零警告；不新增 crate 依赖；缺陷修复优先最小改动。
 
-## 9. 操作约束
+## 10. 操作约束
 
 - 未经明确要求，不 commit、不 push。
 - 不执行 `erase-flash`，必须保留 NVS。

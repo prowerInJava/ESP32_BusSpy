@@ -4,7 +4,7 @@
 @File         :logfile.py
 @Description  :ASC / BLF 导入导出与离线回放
 
-导出只写 BLF（CSV 由主窗口自己写）。导入支持 ASC 与 BLF：把文件里的帧还原成
+导出支持 ASC 与 BLF（CSV 由主窗口自己写）。导入支持 ASC 与 BLF：把文件里的帧还原成
 core.bstp.Frame，再由 ReplayPlayer 按原始时间间隔喂给 Trace 缓冲和帧监听。
 
 回放**不创建 Device，也不打开任何串口 / UDP** —— 回放期间既不会向总线发一个
@@ -55,6 +55,17 @@ def frame_to_message(frame: Frame, channel: Optional[int] = None):
         channel=frame.chn if channel is None else channel,
         timestamp=frame.ts_us / 1e6,
     )
+
+
+def export_asc(frames: List[Frame], path: str) -> int:
+    """把帧写成 ASC，返回写出的帧数。"""
+    can = _can()
+    count = 0
+    with can.ASCWriter(path, append=False) as writer:
+        for frame in frames:
+            writer.on_message_received(frame_to_message(frame))
+            count += 1
+    return count
 
 
 def export_blf(frames: List[Frame], path: str) -> int:
