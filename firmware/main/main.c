@@ -233,6 +233,7 @@ static const uint8_t s_channels[MCP2518FD_COUNT] = {
 #endif
 };
 static bool s_configured[MCP2518FD_COUNT];
+static esp_err_t init_controller(unsigned index);
 
 static void status_task(void *arg)
 {
@@ -242,6 +243,7 @@ static void status_task(void *arg)
     int64_t no_ack_since_us = 0;
 #endif
     while (true) {
+        bstp_link_poll_bus_health();
         bool ready[MCP2518FD_COUNT];
         bool offline[MCP2518FD_COUNT];
         bool listen[MCP2518FD_COUNT];
@@ -257,6 +259,11 @@ static void status_task(void *arg)
 #endif
         for (unsigned i = 0; i < MCP2518FD_COUNT; i++) {
             mcp2518fd_t *dev = mcp2518fd_get(i);
+            if (!s_configured[i] || !mcp2518fd_is_ready(dev)) {
+                if (init_controller(i) == ESP_OK) {
+                    ESP_LOGI(TAG, "CAN-FD %u recovered", i + 1);
+                }
+            }
             bstp_link_get_counters(s_channels[i], &rx[i], &tx[i], &fail[i]);
             ready[i] = mcp2518fd_is_ready(dev);
             offline[i] = ready[i] && mcp2518fd_is_offline(dev);
@@ -371,20 +378,6 @@ static esp_err_t init_controller(unsigned index)
     return err;
 }
 
-static void mcp_monitor_task(void *arg)
-{
-    const unsigned index = (unsigned)(uintptr_t)arg;
-    mcp2518fd_t *dev = mcp2518fd_get(index);
-    while (true) {
-        if (!s_configured[index] || !mcp2518fd_is_ready(dev)) {
-            if (init_controller(index) == ESP_OK) {
-                ESP_LOGI(TAG, "CAN-FD %u recovered", index + 1);
-            }
-        }
-        vTaskDelay(pdMS_TO_TICKS(1000));
-    }
-}
-
 static void boot_button_task(void *arg)
 {
     (void)arg;
@@ -441,7 +434,7 @@ static void start_boot_button_task(void)
                  esp_err_to_name(err));
         return;
     }
-    if (xTaskCreate(boot_button_task, "boot_button", 3072, NULL, 3,
+    if (xTaskCreate(boot_button_task, "boot_button", 2048, NULL, 3,
                     NULL) != pdPASS) {
         ESP_LOGE(TAG, "Could not create BOOT button task");
     }
@@ -557,15 +550,7 @@ void app_main(void)
     (void)clock_ref_start();
     boot_step("USB", usb_ok ? "OK" : "WARN");
     show_status("BusSpy", CHANNEL_SUMMARY, "STARTING", "");
-    for (unsigned i = 0; i < MCP2518FD_COUNT; i++) {
-        char monitor_name[16];
-        snprintf(monitor_name, sizeof(monitor_name), "can%u_mon", i + 1);
-        if (xTaskCreate(mcp_monitor_task, monitor_name, 3072,
-                        (void *)(uintptr_t)i, 3, NULL) != pdPASS) {
-            ESP_LOGE(TAG, "Could not start CAN-FD %u monitor task", i + 1);
-        }
-    }
-    if (xTaskCreate(status_task, "status", 4096, NULL, 4, NULL) != pdPASS) {
+    if (xTaskCreate(status_task, "status", 3584, NULL, 4, NULL) != pdPASS) {
         ESP_LOGE(TAG, "Could not start status task");
     }
 

@@ -11,7 +11,7 @@ Runs a host-side BSTP session against the ESP32 and a USBCANFD peer:
 - writes samples.csv, host.log, peer.log and SUMMARY.md/json.
 
 Usage:
-    python tools/overnight_test.py --until 09:30 --esp /dev/ttyACM1 \
+    python tools/overnight_test.py --until 09:30 --esp /dev/ttyACM0 \
         --peer /dev/ttyACM0
 """
 from __future__ import annotations
@@ -114,7 +114,7 @@ def write_summary(out: Path, started: datetime, ended: datetime,
                   max_cyc_miss: int, seq_gaps: int, bad_packets: int,
                   link_lost: bool, peer_restarts: int,
                   peer_period_ms: float, peer_id: str,
-                  peer_name: str) -> dict:
+                  peer_name: str, baseline_ok: bool) -> dict:
     seconds = max((ended - started).total_seconds(), 1)
     expected_rx = int(seconds * 1000.0 / max(peer_period_ms, 1.0) * 0.98)
     checks = {
@@ -125,6 +125,7 @@ def write_summary(out: Path, started: datetime, ended: datetime,
         "tec_rec_ok": max_tec <= 96 and max_rec <= 96,
         "host_link_clean": seq_gaps == 0 and bad_packets == 0,
         "rx_progress_ok": host_rx >= expected_rx,
+        "baseline_restored": baseline_ok,
     }
     passed = all(checks.values())
     summary = {
@@ -159,6 +160,7 @@ def write_summary(out: Path, started: datetime, ended: datetime,
         "bad_packets": bad_packets,
         "link_lost": link_lost,
         "peer_restarts": peer_restarts,
+        "baseline_ok": baseline_ok,
         "checks": checks,
         "passed": passed,
     }
@@ -198,6 +200,7 @@ def write_summary(out: Path, started: datetime, ended: datetime,
         f"- TEC/REC ≤96：{mark('tec_rec_ok')}",
         f"- 主机 seq/坏包为 0：{mark('host_link_clean')}",
         f"- RX 进度 ≥98%：{mark('rx_progress_ok')}",
+        f"- 测试后基线已恢复：{mark('baseline_restored')}",
         "",
         "日志：`samples.csv`（1 Hz）、`host.log`、`peer.log`。",
     ]
@@ -208,7 +211,7 @@ def write_summary(out: Path, started: datetime, ended: datetime,
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--esp", default="/dev/ttyACM1")
+    parser.add_argument("--esp", default="/dev/ttyACM0")
     parser.add_argument("--peer", default="/dev/ttyACM0")
     parser.add_argument("--peer-backend", default="zqwl",
                         choices=("zqwl", "tosun"),
@@ -274,6 +277,7 @@ def main() -> int:
     max_tec = max_rec = max_tx_fail = max_cyc_miss = 0
     seq_gaps = bad_packets = 0
     link_lost = False
+    baseline_ok = False
     final_stat = None
 
     try:
@@ -283,6 +287,9 @@ def main() -> int:
         device = Device.over_usb(args.esp, 115200)
         if not device.connect():
             raise RuntimeError("BSTP connect failed")
+        if not device.reset_to_baseline():
+            raise RuntimeError("initial baseline reset failed")
+        baseline_ok = True
 
         rx_count = [0]
 
@@ -364,12 +371,6 @@ def main() -> int:
         log.exception("test aborted: %s", error)
         link_lost = True
     finally:
-        try:
-            if device is not None:
-                device.clear_cyc()
-                device.disconnect()
-        except Exception:
-            log.exception("cleanup device failed")
         if peer is not None:
             peer.terminate()
             try:
@@ -378,13 +379,23 @@ def main() -> int:
                 peer.kill()
         if peer_handle is not None:
             peer_handle.close()
+        if device is not None:
+            try:
+                baseline_ok = device.reset_to_baseline()
+                if not baseline_ok:
+                    log.error("final baseline reset failed")
+            except Exception:
+                baseline_ok = False
+                log.exception("cleanup baseline reset failed")
+            finally:
+                device.disconnect()
 
         ended = datetime.now()
         summary = write_summary(
             out, started, ended, samples, host_rx, host_tx, final_stat,
             max_tec, max_rec, max_tx_fail, max_cyc_miss, seq_gaps,
             bad_packets, link_lost, peer_restarts,
-            args.peer_period_ms, args.peer_id, peer_name)
+            args.peer_period_ms, args.peer_id, peer_name, baseline_ok)
         log.info("summary=%s passed=%s", out / "SUMMARY.md",
                  summary["passed"])
     return 0

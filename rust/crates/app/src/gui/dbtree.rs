@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use busspy_core::database::{CanDatabase, DatabaseManager, MessageInfo};
 use egui::{
     collapsing_header::CollapsingState, Align, Button, CollapsingHeader, Color32, ComboBox, Label,
-    Layout, RichText, Response, ScrollArea, Sense, TextEdit, Ui, UiBuilder, Vec2,
+    Layout, Response, RichText, ScrollArea, Sense, TextEdit, Ui, UiBuilder, Vec2,
 };
 
 use super::graph::role_background;
@@ -183,9 +183,7 @@ impl DbTree {
                 match networks.len() {
                     0 => return Err("当前没有已加载的 ARXML 数据库。"),
                     1 => networks[0],
-                    _ => {
-                        return Err("已加载多个 ARXML，请先在数据库树里选中要改映射的那一个。")
-                    }
+                    _ => return Err("已加载多个 ARXML，请先在数据库树里选中要改映射的那一个。"),
                 }
             }
         };
@@ -419,7 +417,8 @@ fn database_node(
                 if !filtering && messages.len() > MESSAGE_LIMIT {
                     let _ = leaf_row(
                         ui,
-                        RichText::new(format!("…另有 {} 条", messages.len() - MESSAGE_LIMIT)).weak(),
+                        RichText::new(format!("…另有 {} 条", messages.len() - MESSAGE_LIMIT))
+                            .weak(),
                         None,
                     );
                 }
@@ -446,10 +445,7 @@ fn node_row(
     events: &mut Vec<TreeEvent>,
 ) {
     let role = NodeRole::of(database, node);
-    let text = format!(
-        "{} {node:<name_width$} TX {tx:>3} RX {rx:>3}",
-        role.label()
-    );
+    let text = format!("{} {node:<name_width$} TX {tx:>3} RX {rx:>3}", role.label());
     // 等宽才谈得上按字符数补齐：比例字体下 TX / RX 列会随节点名字形宽度左右漂。
     let response = leaf_row(
         ui,
@@ -471,7 +467,10 @@ fn node_row(
     response.context_menu(|ui| {
         for candidate in [NodeRole::Simulated, NodeRole::Monitored, NodeRole::Ignored] {
             if ui
-                .add(Button::selectable(role == candidate, candidate.menu_label()))
+                .add(Button::selectable(
+                    role == candidate,
+                    candidate.menu_label(),
+                ))
                 .clicked()
             {
                 events.push(TreeEvent::SetNodeRole {
@@ -519,7 +518,9 @@ fn message_row(
         if let Some(channel) = &info.channel {
             text.push_str(&format!("  [{channel}]"));
         }
-        unmapped = database.endpoint_for_channel(info.channel.as_deref()).is_none();
+        unmapped = database
+            .endpoint_for_channel(info.channel.as_deref())
+            .is_none();
         if unmapped {
             text.push_str("  未映射");
         }
@@ -585,7 +586,11 @@ fn message_row(
         }
         let extra = hits.len().saturating_sub(limit);
         if extra > 0 {
-            let _ = leaf_row(ui, RichText::new(format!("…另有 {extra} 个信号")).weak(), None);
+            let _ = leaf_row(
+                ui,
+                RichText::new(format!("…另有 {extra} 个信号")).weak(),
+                None,
+            );
         }
     });
     pick_menu(&header_response.inner, reference, pairs, events);
@@ -652,9 +657,13 @@ fn leaf_row_note(ui: &mut Ui, text: RichText, note: &str, fill: Option<Color32>)
             .layout(Layout::left_to_right(Align::Center)),
         |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            ui.add(Label::new(text).truncate());
+            ui.add(Label::new(text).truncate().selectable(false));
             if !note.is_empty() {
-                ui.add(Label::new(RichText::new(summarize(note)).weak()).truncate());
+                ui.add(
+                    Label::new(RichText::new(summarize(note)).weak())
+                        .truncate()
+                        .selectable(false),
+                );
             }
         },
     );
@@ -691,7 +700,10 @@ fn root_label(database: &CanDatabase, endpoints: &[(u32, String)]) -> String {
     if database.network.is_some() {
         label
     } else {
-        format!("{} | {label}", endpoint_label(endpoints, Some(database.chn)))
+        format!(
+            "{} | {label}",
+            endpoint_label(endpoints, Some(database.chn))
+        )
     }
 }
 

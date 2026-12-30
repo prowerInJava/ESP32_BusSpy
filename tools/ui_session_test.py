@@ -13,7 +13,7 @@
 
     # Linux：真实硬件
     DISPLAY=:1 XAUTHORITY=/run/user/1000/gdm/Xauthority \
-        python tools/ui_session_test.py --conn usb --port /dev/ttyACM1 \
+        python tools/ui_session_test.py --conn usb --port /dev/ttyACM0 \
         --db ~/arxml/ADCU12.arxml --out ~/busspy_overnight/run/ui
 """
 from __future__ import annotations
@@ -605,10 +605,10 @@ def main(argv=None) -> int:
 
     # ---------- 收尾 ----------
     if window.device is not None:
-        try:
-            window.device.clear_cyc()  # 别把周期帧留在台架总线上
-        except Exception:
-            pass
+        if args.conn == "usb":
+            ok = window.device.reset_to_baseline()
+            check("测试后恢复基线", ok,
+                  "" if ok else "复位失败，设备可能未处于测试基线")
         try:
             window.disconnect()
         except Exception:

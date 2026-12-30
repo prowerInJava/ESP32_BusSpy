@@ -188,8 +188,8 @@ impl SerialTransport {
             if self.pending().len() < HDR_SIZE {
                 break;
             }
-            let plen = u16::from_le_bytes([self.buf[self.start + 8], self.buf[self.start + 9]])
-                as usize;
+            let plen =
+                u16::from_le_bytes([self.buf[self.start + 8], self.buf[self.start + 9]]) as usize;
             if plen > MAX_PAYLOAD {
                 // 明显不合理的长度：这个 magic 是假的，跳过 4 字节继续找
                 self.bad_packets += 1;
@@ -320,6 +320,8 @@ pub fn list_candidates() -> Vec<(String, String)> {
 /// Windows 下从注册表枚举 USB 串口：设备键名自带 VID/PID 与 MI_xx 接口号。
 #[cfg(windows)]
 mod windows_ports {
+    use std::collections::HashSet;
+
     use winreg::enums::HKEY_LOCAL_MACHINE;
     use winreg::RegKey;
 
@@ -388,10 +390,38 @@ mod windows_ports {
         out
     }
 
+    fn short_port_name(port_name: &str) -> String {
+        port_name
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(port_name)
+            .to_uppercase()
+    }
+
+    fn native_busspy_keeps_port(vid: u16, pid: u16, interface: Option<u32>) -> bool {
+        vid != 0x303A || !matches!(pid, 0x4001 | 0x4002) || interface == Some(0)
+    }
+
+    fn present_ports() -> HashSet<String> {
+        serialport::available_ports()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|port| short_port_name(&port.port_name))
+            .collect()
+    }
+
     pub fn list_candidates() -> Vec<(String, String)> {
+        let present = present_ports();
         let mut espressif = Vec::new();
         let mut others = Vec::new();
+        let mut seen = HashSet::new();
         for port in collect() {
+            if !present.contains(&short_port_name(&port.port_name))
+                || !native_busspy_keeps_port(port.vid, port.pid, port.interface)
+                || !seen.insert(short_port_name(&port.port_name))
+            {
+                continue;
+            }
             let short = port
                 .port_name
                 .rsplit(['\\', '/'])
@@ -399,14 +429,11 @@ mod windows_ports {
                 .unwrap_or(&port.port_name)
                 .to_string();
             let display = if port.vid == 0x303A {
-                // 复合设备的日志口（接口号已知且非 0）不是 BSTP 数据口；
-                // 接口号未知时保留，注册表键缺 MI_xx 也能连上
-                if matches!(port.pid, 0x4001 | 0x4002)
-                    && !matches!(port.interface, None | Some(0))
-                {
-                    continue;
-                }
-                let suffix = if port.interface == Some(0) { " CDC0" } else { "" };
+                let suffix = if port.interface == Some(0) {
+                    " CDC0"
+                } else {
+                    ""
+                };
                 format!("BusSpy USB{suffix} ({short})")
             } else if port.vid == 0x1A86 && port.pid == 0x55D3 {
                 format!("BusSpy UART ({short})")
@@ -421,6 +448,33 @@ mod windows_ports {
         }
         espressif.extend(others);
         espressif
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn native_busspy_only_keeps_cdc0() {
+            assert!(native_busspy_keeps_port(0x303A, 0x4001, Some(0)));
+            assert!(native_busspy_keeps_port(0x303A, 0x4002, Some(0)));
+            assert!(!native_busspy_keeps_port(0x303A, 0x4001, Some(2)));
+            assert!(!native_busspy_keeps_port(0x303A, 0x4002, None));
+            assert!(native_busspy_keeps_port(0x303A, 0x1001, Some(2)));
+        }
+
+        #[test]
+        fn stale_and_duplicate_registry_ports_are_removed() {
+            let present = HashSet::from(["COM8".to_string()]);
+            let names = ["COM6", "COM7", "COM8", "COM8"];
+            let kept: Vec<_> = names
+                .into_iter()
+                .filter(|name| present.contains(&short_port_name(name)))
+                .collect();
+            assert_eq!(kept, vec!["COM8", "COM8"]);
+            let unique: HashSet<_> = kept.into_iter().map(short_port_name).collect();
+            assert_eq!(unique, HashSet::from(["COM8".to_string()]));
+        }
     }
 }
 

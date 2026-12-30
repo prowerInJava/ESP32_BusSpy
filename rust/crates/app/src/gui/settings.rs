@@ -16,6 +16,7 @@ pub struct Settings {
     pub window_pos: Option<[f32; 2]>,
     pub last_project: String,
     pub auto_open_project: bool,
+    pub debug_logging: bool,
 }
 
 impl Default for Settings {
@@ -31,6 +32,7 @@ impl Default for Settings {
             window_pos: None,
             last_project: String::new(),
             auto_open_project: true,
+            debug_logging: false,
         }
     }
 }
@@ -52,5 +54,17 @@ impl Settings {
         if let Err(error) = std::fs::write(&path, text) {
             eprintln!("保存设置失败 {}: {error}", path.display());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_logging_defaults_off() {
+        assert!(!Settings::default().debug_logging);
+        let settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!settings.debug_logging);
     }
 }

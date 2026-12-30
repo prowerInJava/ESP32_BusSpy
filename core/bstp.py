@@ -41,6 +41,8 @@ STAT_QUEUE_FMT = "<IIIII"
 # UDP payload 上限：MTU 1500 - 20(IP) - 8(UDP)
 MTU_PAYLOAD = 1472
 MAX_BATCH_PAYLOAD = MTU_PAYLOAD - HDR_SIZE
+# 固件 BSTP_MAX_PAYLOAD：下发包超过该值会被整包拒绝。
+DEVICE_MAX_PAYLOAD = 512
 
 # CAN-FD 合法数据长度。索引即 DLC code，值为字节数。
 DLC_TO_LEN = (0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64)
@@ -111,9 +113,10 @@ class EndpointFeature:
     E2E_PRETX = 1 << 3
     CYC_PAUSE = 1 << 4
     NO_COMPENSATION = 1 << 5
+    E2E_MASK = 1 << 6
 
     NAMES = ("filter", "timestamp", "tx-ack", "e2e-pretx",
-             "cyc-pause", "no-comp")
+             "cyc-pause", "no-comp", "e2e-mask")
 
     @classmethod
     def describe(cls, bits: int) -> str:
@@ -138,6 +141,7 @@ class Capability:
     TYPED_STATS = 1 << 11
     TX_ACK = 1 << 12
     CFG_GET = 1 << 13
+    E2E_MASK = 1 << 14
 
 
 class CtrlType:
@@ -175,6 +179,7 @@ class CycOp:
 
 
 CYC_FLAG_NO_COMPENSATION = 0x01
+CYC_FLAG_E2E_MASK = 0x02
 HDR_FLAG_ACK_REQ = 0x01
 
 
@@ -894,19 +899,18 @@ class Packet:
 
 def pack_frames(frames: List[Frame], msg_type: int = MsgType.TX_FRAME,
                 seq: int = 0, flags: int = 0) -> List[Packet]:
-    """把帧列表按 MTU 切成多个批量包。
+    """把帧列表切成多个批量包。
 
-    批量可显著降低高负载下的包率：8 字节帧 @500k 满载约 4000 帧/s，
-    批量后约 67 pps。
-    带宽只省 ~4.8 倍，但每个 UDP 包在 lwIP + W5500 SPI 上都有固定开销，
-    包率才是真瓶颈。
+    下行 TX_FRAME 按固件 512 字节负载上限切分；上行 RX_FRAME 按 UDP MTU
+    对应的 1460 字节负载上限切分。
     """
     packets: List[Packet] = []
     chunk: List[bytes] = []
     used = 0
+    limit = DEVICE_MAX_PAYLOAD if msg_type == MsgType.TX_FRAME else MAX_BATCH_PAYLOAD
     for frame in frames:
         blob = frame.encode()
-        if chunk and used + len(blob) > MAX_BATCH_PAYLOAD:
+        if chunk and used + len(blob) > limit:
             packets.append(Packet(msg_type, seq, flags, payload=b"".join(chunk)))
             seq = (seq + 1) & 0xFFFF
             chunk, used = [], 0

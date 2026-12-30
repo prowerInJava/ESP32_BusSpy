@@ -134,12 +134,18 @@ impl StatPage {
         let width = ((ui.available_width() - GROUP_GAP) / 2.0).max(0.0);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = GROUP_GAP;
-            group(ui, width, &format!("设备侧 · {title}（{state}）"), |ui| {
-                rows(ui, &device_rows(stat.as_ref()))
-            });
-            group(ui, width, "上位机侧（所选通道帧 / 全局链路）", |ui| {
-                rows(ui, &host_rows(device, channel, buffer))
-            });
+            group(
+                ui,
+                width,
+                &format!("设备侧 · {title}（{state}）"),
+                |ui| rows(ui, &device_rows(stat.as_ref())),
+            );
+            group(
+                ui,
+                width,
+                "上位机侧（所选通道帧 / 全局链路）",
+                |ui| rows(ui, &host_rows(device, channel, buffer)),
+            );
         });
 
         ui.add_space(8.0);
@@ -281,13 +287,17 @@ fn device_rows(stat: Option<&Stat>) -> Vec<Row> {
             },
         )
         .with_color(if stat.clock_valid { SUCCESS } else { WARNING }),
-        Row::new("总线负载(估算)", format!("{:.1} %", stat.bus_load_percent())),
-        Row::new("错误状态", stat.err_name()).with_color(if stat.err_state == bstp::err_state::ACTIVE
-        {
-            SUCCESS
-        } else {
-            DANGER
-        }),
+        Row::new(
+            "总线负载(估算)",
+            format!("{:.1} %", stat.bus_load_percent()),
+        ),
+        Row::new("错误状态", stat.err_name()).with_color(
+            if stat.err_state == bstp::err_state::ACTIVE {
+                SUCCESS
+            } else {
+                DANGER
+            },
+        ),
         Row::new("TEC / REC", format!("{} / {}", stat.tec, stat.rec)),
         Row::new(
             "设备收 / 发",

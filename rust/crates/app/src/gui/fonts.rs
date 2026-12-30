@@ -67,7 +67,11 @@ fn install_cjk(ctx: &Context) -> bool {
             priority: FontPriority::Lowest,
         })
         .collect();
-    ctx.add_font(FontInsert::new("cjk", FontData::from_owned(bytes), families));
+    ctx.add_font(FontInsert::new(
+        "cjk",
+        FontData::from_owned(bytes),
+        families,
+    ));
     true
 }
 

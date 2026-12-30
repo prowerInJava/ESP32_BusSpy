@@ -118,9 +118,7 @@ impl Element {
     }
 
     fn children_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Element> + 'a {
-        self.children
-            .iter()
-            .filter(move |child| child.name == name)
+        self.children.iter().filter(move |child| child.name == name)
     }
 
     /// 与 ElementTree 的 `itertext()` 等价：自身文本 + 各子树的文本 + 子元素尾部文本。
@@ -156,10 +154,9 @@ fn build(text: &str, warnings: &mut Vec<String>) -> Result<Element, String> {
             }
             Ok(Event::Text(text)) => match text.unescape() {
                 Ok(value) => push_text(stack.last_mut(), &value),
-                Err(error) => push_warning(
-                    warnings,
-                    format!("KCD 文本实体无法解析，已跳过：{error}"),
-                ),
+                Err(error) => {
+                    push_warning(warnings, format!("KCD 文本实体无法解析，已跳过：{error}"))
+                }
             },
             Ok(Event::CData(text)) => {
                 push_text(stack.last_mut(), &String::from_utf8_lossy(text.as_ref()))
@@ -351,16 +348,17 @@ fn build_signal(
     warnings: &mut Vec<String>,
     is_multiplexer: bool,
 ) -> Option<DbcSignal> {
-    let what = if is_multiplexer { "Multiplex" } else { "Signal" };
+    let what = if is_multiplexer {
+        "Multiplex"
+    } else {
+        "Signal"
+    };
     let Some(name) = element.attr("name") else {
         push_warning(warnings, format!("{what} 缺少 name 属性，已跳过"));
         return None;
     };
     let Some(offset_text) = element.attr("offset") else {
-        push_warning(
-            warnings,
-            format!("{what} {name} 缺少 offset 属性，已跳过"),
-        );
+        push_warning(warnings, format!("{what} {name} 缺少 offset 属性，已跳过"));
         return None;
     };
     let Some(offset) = parse_int(offset_text) else {
@@ -417,9 +415,7 @@ fn build_signal(
                 "min" => minimum = num(text),
                 "max" => maximum = num(text),
                 "slope" => scale = num_or(text, 1.0, name, "slope", warnings),
-                "intercept" => {
-                    offset_value = num_or(text, 0.0, name, "intercept", warnings)
-                }
+                "intercept" => offset_value = num_or(text, 0.0, name, "intercept", warnings),
                 "unit" => unit = Some(text.clone()),
                 "type" => {
                     is_signed = text == "signed";
@@ -544,13 +540,7 @@ fn num(text: &str) -> Option<f64> {
         .or_else(|| cleaned.parse::<f64>().ok())
 }
 
-fn num_or(
-    text: &str,
-    fallback: f64,
-    name: &str,
-    what: &str,
-    warnings: &mut Vec<String>,
-) -> f64 {
+fn num_or(text: &str, fallback: f64, name: &str, what: &str, warnings: &mut Vec<String>) -> f64 {
     match num(text) {
         Some(value) => value,
         None => {
@@ -575,24 +565,16 @@ fn parse_int_auto(text: &str) -> Option<i64> {
         Some(rest) => (true, rest),
         None => (false, cleaned.strip_prefix('+').unwrap_or(&cleaned)),
     };
-    let (radix, digits) = if let Some(digits) = rest
-        .strip_prefix("0x")
-        .or_else(|| rest.strip_prefix("0X"))
-    {
-        (16, digits)
-    } else if let Some(digits) = rest
-        .strip_prefix("0b")
-        .or_else(|| rest.strip_prefix("0B"))
-    {
-        (2, digits)
-    } else if let Some(digits) = rest
-        .strip_prefix("0o")
-        .or_else(|| rest.strip_prefix("0O"))
-    {
-        (8, digits)
-    } else {
-        (10, rest)
-    };
+    let (radix, digits) =
+        if let Some(digits) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
+            (16, digits)
+        } else if let Some(digits) = rest.strip_prefix("0b").or_else(|| rest.strip_prefix("0B")) {
+            (2, digits)
+        } else if let Some(digits) = rest.strip_prefix("0o").or_else(|| rest.strip_prefix("0O")) {
+            (8, digits)
+        } else {
+            (10, rest)
+        };
     if digits.is_empty() {
         return None;
     }
@@ -762,7 +744,11 @@ line two</Notes>
         )
         .expect("应能解析");
 
-        assert_eq!(dbc.messages.len(), 2, "只丢掉缺 id 的报文，缺信号的报文保留");
+        assert_eq!(
+            dbc.messages.len(),
+            2,
+            "只丢掉缺 id 的报文，缺信号的报文保留"
+        );
         assert_eq!(dbc.messages[0].name, "Broken");
         assert!(dbc.messages[0].signals.is_empty());
         assert_eq!(dbc.messages[0].length, 0, "没有信号时 auto 长度为 0");
@@ -797,7 +783,11 @@ line two</Notes>
         assert_eq!(signal.offset, 2.0);
         assert_eq!(signal.unit, None, "空单位按没有处理");
         assert!(signal.receivers.is_empty());
-        assert_eq!(dbc.warnings.len(), 4, "interval、两处悬空 NodeRef、非法 slope");
+        assert_eq!(
+            dbc.warnings.len(),
+            4,
+            "interval、两处悬空 NodeRef、非法 slope"
+        );
     }
 
     #[test]

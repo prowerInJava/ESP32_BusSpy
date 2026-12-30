@@ -335,7 +335,10 @@ BA_ "GenMsgCycleTime" BO_ 291 20;
         apply_nodes(&mut incoming, bus.find("FrameIn", 1024, false), "EcuA");
         assert_eq!(incoming.sender, "ECU_B");
         assert_eq!(incoming.direction, "rx");
-        assert_eq!(incoming.receivers, vec!["ECU_A".to_string(), "EcuA".to_string()]);
+        assert_eq!(
+            incoming.receivers,
+            vec!["ECU_A".to_string(), "EcuA".to_string()]
+        );
 
         let mut outgoing = frame("FrameOut", 291, "EcuA", &[]);
         apply_nodes(&mut outgoing, bus.find("FrameOut", 291, false), "ECU_A");
@@ -427,15 +430,13 @@ BO_ 291 AliasFrame: 8 ASDM
             frames: vec![frame("FrameOut", 291, "ECU_A", &[])],
             e2e: Vec::new(),
         };
-        let aligned = align_network(
-            &mut network,
-            &dir,
-            &["ChanB".to_string()],
-            |_| {},
-        );
+        let aligned = align_network(&mut network, &dir, &["ChanB".to_string()], |_| {});
         assert_eq!(aligned.warnings.len(), 2);
         assert!(aligned.buses.is_empty());
-        assert_eq!(network.channels, vec!["ChanA".to_string(), "ChanB".to_string()]);
+        assert_eq!(
+            network.channels,
+            vec!["ChanA".to_string(), "ChanB".to_string()]
+        );
         assert_eq!(network.frames.len(), 1);
 
         std::fs::remove_dir_all(&dir).unwrap();

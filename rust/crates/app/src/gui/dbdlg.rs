@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -64,13 +64,16 @@ impl LoadMode {
     fn request(self) -> FileRequest {
         let filters = match self {
             LoadMode::Dbc => vec![
-                FileFilter::new("DBC / KCD / SYM", &["dbc", "kcd", "sym"]),
-                FileFilter::new("ARXML", &["arxml"]),
+                FileFilter::new(
+                    "DBC / KCD / SYM (*.dbc;*.kcd;*.sym)",
+                    &["dbc", "kcd", "sym"],
+                ),
+                FileFilter::new("ARXML (*.arxml)", &["arxml"]),
                 FileFilter::all_files(),
             ],
             _ => vec![
-                FileFilter::new("ARXML", &["arxml"]),
-                FileFilter::new("DBC", &["dbc"]),
+                FileFilter::new("ARXML (*.arxml)", &["arxml"]),
+                FileFilter::new("DBC (*.dbc)", &["dbc"]),
                 FileFilter::all_files(),
             ],
         };
@@ -145,14 +148,18 @@ impl ModeDialog {
                 }
                 ui.add_space(6.0);
                 let button_row = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
-                ui.allocate_ui_with_layout(button_row, Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(theme::primary_button("确定")).clicked() {
-                        chosen = self.mode;
-                    }
-                    if ui.button("取消").clicked() {
-                        cancel = true;
-                    }
-                });
+                ui.allocate_ui_with_layout(
+                    button_row,
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        if ui.add(theme::primary_button("确定")).clicked() {
+                            chosen = self.mode;
+                        }
+                        if ui.button("取消").clicked() {
+                            cancel = true;
+                        }
+                    },
+                );
             });
         if cancel || !open {
             self.open = false;
@@ -214,17 +221,21 @@ impl AlignDialog {
                 );
                 ui.add_space(10.0);
                 let button_row = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
-                ui.allocate_ui_with_layout(button_row, Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(theme::primary_button("确定")).clicked() {
-                        answer = Some(Some((self.dbc_dir.trim().to_string(), self.buses())));
-                    }
-                    if ui.button("跳过").clicked() {
-                        answer = Some(Some((String::new(), Vec::new())));
-                    }
-                    if ui.button("取消").clicked() {
-                        answer = Some(None);
-                    }
-                });
+                ui.allocate_ui_with_layout(
+                    button_row,
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        if ui.add(theme::primary_button("确定")).clicked() {
+                            answer = Some(Some((self.dbc_dir.trim().to_string(), self.buses())));
+                        }
+                        if ui.button("跳过").clicked() {
+                            answer = Some(Some((String::new(), Vec::new())));
+                        }
+                        if ui.button("取消").clicked() {
+                            answer = Some(None);
+                        }
+                    },
+                );
             });
         if !open && answer.is_none() {
             answer = Some(None);
@@ -312,10 +323,8 @@ impl DbLoader {
                     None => {
                         if std::mem::take(&mut dialog.browse_requested) {
                             self.pending_browse = true;
-                            self.picker.open(FileRequest::new(
-                                "选择 DBC 目录",
-                                FileMode::PickFolder,
-                            ));
+                            self.picker
+                                .open(FileRequest::new("选择 DBC 目录", FileMode::PickFolder));
                         }
                         self.align_dialog = Some(dialog);
                     }
@@ -447,6 +456,7 @@ impl DbLoader {
             return;
         };
         let mut finished = None;
+        let mut disconnected = false;
         loop {
             match job.receiver.try_recv() {
                 Ok(LoadMessage::Progress(text)) => {
@@ -458,10 +468,24 @@ impl DbLoader {
                     finished = Some(database);
                     break;
                 }
-                Err(_) => break,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
             }
         }
         let path = job.path.clone();
+        if disconnected {
+            if let Some(handle) = self.job.take().and_then(|job| job.handle) {
+                let _ = handle.join();
+            }
+            events.push(DbEvent::Failed {
+                path: path.display().to_string(),
+                error: "后台解析线程异常退出，请重新加载".to_string(),
+            });
+            return;
+        }
         if let Some(database) = finished {
             if let Some(handle) = self.job.take().and_then(|job| job.handle) {
                 let _ = handle.join();
@@ -501,4 +525,28 @@ fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_panic_reports_failure_and_clears_job() {
+        let (sender, receiver) = mpsc::channel::<LoadMessage>();
+        drop(sender);
+        let mut loader = DbLoader::new();
+        loader.job = Some(Job {
+            path: PathBuf::from("capture.arxml"),
+            receiver,
+            handle: Some(thread::spawn(|| panic!("解析线程崩溃"))),
+        });
+        let mut events = Vec::new();
+        loader.poll(&egui::Context::default(), &mut events);
+        assert!(loader.job.is_none(), "线程退出后应清掉 job");
+        assert!(
+            matches!(events.as_slice(), [DbEvent::Failed { error, .. }] if error.contains("异常退出")),
+            "应上报后台线程异常退出"
+        );
+    }
 }

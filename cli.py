@@ -58,7 +58,7 @@ def _build_device(args) -> Optional[Device]:
         return Device.over_udp(args.host, args.port)
     ports = SerialTransport.list_candidates()
     if not ports:
-        print("没有找到串口设备，用 --usb COM3 或 --host 192.168.1.50 指定", file=sys.stderr)
+        print("没有找到串口设备，用 --usb <BusSpy CDC0 串口> 或 --host <设备 IP> 指定", file=sys.stderr)
         return None
     print(f"自动选用 {ports[0][1]}")
     return Device.over_usb(ports[0][0])
@@ -415,6 +415,19 @@ def cmd_bus(args) -> int:
         device.disconnect()
 
 
+def cmd_reset_baseline(args) -> int:
+    device = _build_device(args)
+    if device is None or not device.connect():
+        return 1
+    try:
+        ok = device.reset_to_baseline()
+        print("已恢复测试基线：Normal、Wi-Fi 关闭、周期槽/队列/过滤清零"
+              if ok else "恢复测试基线失败，请查看日志")
+        return 0 if ok else 1
+    finally:
+        device.disconnect()
+
+
 def cmd_selftest(_args) -> int:
     from BusSpyTool.tools.selftest import main as selftest_main
     return selftest_main()
@@ -430,7 +443,7 @@ def build_parser() -> argparse.ArgumentParser:
                                 f"(协议 {app_meta.PROTOCOL_NAME} "
                                 f"v{app_meta.PROTOCOL_VERSION})")
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--usb", help="串口，如 COM3 或 /dev/ttyACM0")
+    common.add_argument("--usb", help="BusSpy CDC0 串口，如 COM5 或 /dev/ttyACM0")
     common.add_argument("--host", help="设备 IP（走 UDP 时用）")
     common.add_argument("--port", type=int, default=8000, help="UDP 端口，默认 8000")
 
@@ -514,6 +527,11 @@ def build_parser() -> argparse.ArgumentParser:
     bus.add_argument("action", choices=["on", "off", "reset"])
     bus.add_argument("--channel", type=int, default=0, help="物理端点 ID，默认 0")
     bus.set_defaults(func=cmd_bus)
+
+    reset_baseline = subs.add_parser(
+        "reset-baseline", parents=[common],
+        help="恢复测试基线（Normal、Wi-Fi 关闭、清空周期槽/队列/过滤）")
+    reset_baseline.set_defaults(func=cmd_reset_baseline)
 
     wifi = subs.add_parser("wifi", parents=[common], help="开/关设备 Wi-Fi 射频")
     wifi.add_argument("--off", action="store_true", help="关闭 Wi-Fi（默认）")

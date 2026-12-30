@@ -110,9 +110,9 @@ static void snapshot_state(rgb_state_t *snapshot)
  * 1. disabled/deep sleep: off
  * 2. all channels OFFLINE: off
  * 3. any BUS FAIL/BUS FAULT: red
- * 4. any NO ACK: magenta
- * 5. any WAIT BUS: cyan
- * 6. RX+TX: blue/amber, RX only: blue/green, TX only: amber/green
+ * 4. recent RX/TX on any channel: blue/amber, RX only: blue/green, TX only: amber/green
+ * 5. idle with any NO ACK: magenta
+ * 6. idle with any WAIT BUS: cyan
  * 7. idle ready: green
  */
 static rgb_color_t current_color(const rgb_state_t *state, int64_t now_us)
@@ -138,12 +138,6 @@ static rgb_color_t current_color(const rgb_state_t *state, int64_t now_us)
     if (state->fault || !state->ready) {
         return (rgb_color_t){.red = level, .green = 0, .blue = 0};
     }
-    if (state->no_ack) {
-        return no_ack;
-    }
-    if (state->wait_bus) {
-        return wait_bus;
-    }
 
     const int64_t interval_us = (int64_t)state->interval_ms * 1000;
     const int64_t active_window_us = interval_us * 2;
@@ -161,6 +155,12 @@ static rgb_color_t current_color(const rgb_state_t *state, int64_t now_us)
     }
     if (tx_active) {
         return first_phase ? tx : ready;
+    }
+    if (state->no_ack) {
+        return no_ack;
+    }
+    if (state->wait_bus) {
+        return wait_bus;
     }
     return ready;
 }
@@ -222,6 +222,10 @@ static void rgb_status_task(void *arg)
             (void)apply_color(color);
             last_color = color;
         }
+        if (!state.enabled) {
+            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+            continue;
+        }
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20));
     }
 }
@@ -261,7 +265,7 @@ esp_err_t rgb_status_init(void)
         }
     }
 
-    if (xTaskCreate(rgb_status_task, "rgb_status", 2048, NULL, 4,
+    if (xTaskCreate(rgb_status_task, "rgb_status", 1536, NULL, 4,
                     &s_led_task) != pdPASS) {
         s_led_ready = false;
         ESP_LOGE(TAG, "Could not create RGB status task");

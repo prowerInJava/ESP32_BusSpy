@@ -277,6 +277,9 @@ def main(argv=None) -> int:
                      timeout=600.0)
     finally:
         stop_peers(peers)
+        run_step("测试后恢复基线",
+                 ["reset-baseline", *usb],
+                 expect=["已恢复测试基线"])
 
     meta = {
         "started": started,

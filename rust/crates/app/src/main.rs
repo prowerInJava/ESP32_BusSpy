@@ -6,13 +6,20 @@ mod selftest;
 use std::path::PathBuf;
 
 fn main() {
-    cli::enable_utf8_console();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // 无参数或带界面开关就开界面，其余交给命令行。
     let project = project_argument(&args);
     let mock = args.iter().any(|arg| arg == "--mock");
     let tab = tab_argument(&args);
-    let code = if project.is_some() || mock || tab.is_some() || args.is_empty() {
+    let gui = project.is_some() || mock || tab.is_some() || args.is_empty();
+    #[cfg(windows)]
+    if gui {
+        // GUI 与 CLI 共用 console subsystem；仅 GUI 释放双击时创建的控制台。
+        unsafe {
+            windows_sys::Win32::System::Console::FreeConsole();
+        }
+    }
+    cli::enable_utf8_console();
+    let code = if gui {
         gui::run(project, mock, tab)
     } else {
         cli::run()

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import os
 import sys
@@ -48,7 +49,7 @@ def main(argv=None):
     parser.add_argument("--arxml", default="/tmp/busspy_test.arxml")
     parser.add_argument("--channel", default="ZCU_CANFD1")
     parser.add_argument("--node", default="BCM")
-    parser.add_argument("--usb", default="/dev/ttyACM1")
+    parser.add_argument("--usb", default="/dev/ttyACM0")
     parser.add_argument("--mock", action="store_true",
                         help="use the mock device instead of real hardware")
     parser.add_argument("--out", default="docs/images/test-2026-12-04-arxml-real")
@@ -90,6 +91,19 @@ def main(argv=None):
         device = Device.over_usb(args.usb)
         if not device.connect():
             raise SystemExit(f"cannot connect {args.usb}")
+        baseline_pending = True
+
+        def restore_baseline():
+            nonlocal baseline_pending
+            if not baseline_pending:
+                return True
+            ok = device.reset_to_baseline()
+            print(f"BASELINE {ok}", flush=True)
+            if ok:
+                baseline_pending = False
+            return ok
+
+        atexit.register(restore_baseline)
     device.add_listener(window.buffer.extend)
     for callback in window._frame_listeners:
         device.add_listener(callback)
@@ -168,6 +182,8 @@ def main(argv=None):
     pump(window, 0.3)
     shot(window, outdir, "05_arxml_tree.png")
 
+    if not args.mock:
+        check("final baseline reset", restore_baseline())
     result = {
         "arxml": args.arxml,
         "channel": args.channel,

@@ -103,6 +103,8 @@ uint8_t mcp2518fd_sample_point(mcp2518fd_t *dev);
 
 /* RX FIFO still holds at least one frame. */
 bool mcp2518fd_rx_pending(mcp2518fd_t *dev);
+/* RX FIFO has reached at least half of its configured depth. */
+bool mcp2518fd_rx_fifo_half_full(mcp2518fd_t *dev);
 
 /* Per-type RX counters since init/reset. */
 void mcp2518fd_get_rx_stats(mcp2518fd_t *dev, uint32_t *standard, uint32_t *extended,
@@ -167,6 +169,7 @@ uint32_t mcp2518fd_txq_flush_count(mcp2518fd_t *dev);
 uint32_t mcp2518fd_txq_dropped_frames(mcp2518fd_t *dev);
 /* Number of extra TXQ status polls spent waiting for a free object. */
 uint32_t mcp2518fd_txq_spin_count(mcp2518fd_t *dev);
+uint32_t mcp2518fd_txq_last_dead_status(mcp2518fd_t *dev);
 /* Poll the RX FIFO. Returns ESP_ERR_NOT_FOUND when no frame is pending. */
 esp_err_t mcp2518fd_receive(mcp2518fd_t *dev, mcp2518fd_frame_t *frame);
 

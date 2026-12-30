@@ -176,7 +176,8 @@ pub fn decode_cp1252(bytes: &[u8]) -> String {
 
 /// 读文件并解析。
 pub fn load(path: &Path) -> Result<Dbc, String> {
-    let bytes = std::fs::read(path).map_err(|err| format!("读取 {} 失败: {err}", path.display()))?;
+    let bytes =
+        std::fs::read(path).map_err(|err| format!("读取 {} 失败: {err}", path.display()))?;
     Ok(parse(&decode(&bytes)))
 }
 
@@ -208,7 +209,8 @@ pub fn parse(text: &str) -> Dbc {
     if dbc.warnings.len() > MAX_WARNINGS {
         let dropped = dbc.warnings.len() - MAX_WARNINGS;
         dbc.warnings.truncate(MAX_WARNINGS);
-        dbc.warnings.push(format!("（另有 {dropped} 条告警被省略）"));
+        dbc.warnings
+            .push(format!("（另有 {dropped} 条告警被省略）"));
     }
     dbc
 }
@@ -398,7 +400,9 @@ fn tokenize(text: &str) -> (Vec<Token>, Vec<String>) {
             }
             value.push_str(&text[chunk..cursor]);
             if !terminated {
-                warnings.push(format!("第 {line} 行：字符串缺少结束引号，已按文件末尾截断"));
+                warnings.push(format!(
+                    "第 {line} 行：字符串缺少结束引号，已按文件末尾截断"
+                ));
             }
             tokens.push(Token {
                 kind: Tok::Str,
@@ -410,8 +414,10 @@ fn tokenize(text: &str) -> (Vec<Token>, Vec<String>) {
         }
 
         // 标点
-        if matches!(byte, b'(' | b')' | b'[' | b']' | b',' | b'|' | b'@' | b';' | b':' | b'+' | b'-')
-        {
+        if matches!(
+            byte,
+            b'(' | b')' | b'[' | b']' | b',' | b'|' | b'@' | b';' | b':' | b'+' | b'-'
+        ) {
             tokens.push(Token {
                 kind: Tok::Punct,
                 text: (byte as char).to_string(),
@@ -720,7 +726,8 @@ impl Parser {
             {
                 break;
             }
-            if self.is_kw("BO_") && matches!(self.peek_at(1), Some(token) if token.kind == Tok::Number)
+            if self.is_kw("BO_")
+                && matches!(self.peek_at(1), Some(token) if token.kind == Tok::Number)
             {
                 break;
             }
@@ -761,14 +768,15 @@ impl Parser {
 
     fn stmt_message(&mut self, statements: &mut Statements) -> Result<(), String> {
         self.pos += 1;
-        let frame_id_dbc = parse_int(&self.expect_number("帧 ID")?)
-            .ok_or_else(|| "帧 ID 不是整数".to_string())?;
+        let frame_id_dbc =
+            parse_int(&self.expect_number("帧 ID")?).ok_or_else(|| "帧 ID 不是整数".to_string())?;
         let name = self.expect_word("报文名")?;
         self.expect_punct(":")?;
         let length_text = self.expect_number("报文长度")?;
         let length = parse_int_auto(&length_text)
             .filter(|value| *value >= 0)
-            .ok_or_else(|| format!("报文长度 {length_text:?} 无法解析"))? as usize;
+            .ok_or_else(|| format!("报文长度 {length_text:?} 无法解析"))?
+            as usize;
         let sender = self.expect_word("发送节点")?;
 
         let mut signals = Vec::new();
@@ -1036,8 +1044,8 @@ impl Parser {
 
         let mut pairs: Vec<(i64, String)> = Vec::new();
         while let Some(value_text) = self.take_number() {
-            let value = parse_int(&value_text)
-                .ok_or_else(|| format!("值表项 {value_text:?} 不是整数"))?;
+            let value =
+                parse_int(&value_text).ok_or_else(|| format!("值表项 {value_text:?} 不是整数"))?;
             let text = self.expect_string("值文本")?;
             match pairs.iter_mut().find(|(existing, _)| *existing == value) {
                 Some(slot) => slot.1 = text,
@@ -1058,8 +1066,8 @@ impl Parser {
 
     fn stmt_signal_type(&mut self, statements: &mut Statements) -> Result<(), String> {
         self.pos += 1;
-        let frame_id = parse_int(&self.expect_number("帧 ID")?)
-            .ok_or_else(|| "帧 ID 不是整数".to_string())?;
+        let frame_id =
+            parse_int(&self.expect_number("帧 ID")?).ok_or_else(|| "帧 ID 不是整数".to_string())?;
         let name = self.expect_word("信号名")?;
         self.expect_punct(":")?;
         let signal_type = parse_int(&self.expect_number("信号类型")?)
@@ -1075,8 +1083,8 @@ impl Parser {
 
     fn stmt_mux_values(&mut self, statements: &mut Statements) -> Result<(), String> {
         self.pos += 1;
-        let frame_id = parse_int(&self.expect_number("帧 ID")?)
-            .ok_or_else(|| "帧 ID 不是整数".to_string())?;
+        let frame_id =
+            parse_int(&self.expect_number("帧 ID")?).ok_or_else(|| "帧 ID 不是整数".to_string())?;
         let signal_name = self.expect_word("信号名")?;
         let multiplexer_name = self.expect_word("复用器信号名")?;
 
@@ -1120,8 +1128,8 @@ impl Parser {
 
     fn stmt_extra_senders(&mut self, statements: &mut Statements) -> Result<(), String> {
         self.pos += 1;
-        let frame_id = parse_int(&self.expect_number("帧 ID")?)
-            .ok_or_else(|| "帧 ID 不是整数".to_string())?;
+        let frame_id =
+            parse_int(&self.expect_number("帧 ID")?).ok_or_else(|| "帧 ID 不是整数".to_string())?;
         self.expect_punct(":")?;
         let entry = statements.extra_senders.entry(frame_id).or_default();
         entry.push(self.expect_word("发送节点")?);
@@ -1202,7 +1210,12 @@ fn resolve(statements: Statements) -> Dbc {
         .map(|(frame_id, attrs)| {
             (
                 *frame_id,
-                convert_attributes(attrs, &definitions, &format!("帧 {frame_id:#X}"), &mut warnings),
+                convert_attributes(
+                    attrs,
+                    &definitions,
+                    &format!("帧 {frame_id:#X}"),
+                    &mut warnings,
+                ),
             )
         })
         .collect();
@@ -1301,8 +1314,7 @@ fn resolve(statements: Statements) -> Dbc {
         if let Some(by_multiplexer) = frame_mux_values {
             for (multiplexer_name, signals) in by_multiplexer {
                 for signal_name in signals.keys() {
-                    multiplexer_of_signal
-                        .insert(signal_name.as_str(), multiplexer_name.as_str());
+                    multiplexer_of_signal.insert(signal_name.as_str(), multiplexer_name.as_str());
                 }
             }
         }
@@ -1321,10 +1333,7 @@ fn resolve(statements: Statements) -> Dbc {
             let (minimum, maximum) = if raw_signal.minimum == "0" && raw_signal.maximum == "0" {
                 (None, None)
             } else {
-                (
-                    num(&raw_signal.minimum),
-                    num(&raw_signal.maximum),
-                )
+                (num(&raw_signal.minimum), num(&raw_signal.maximum))
             };
 
             let receivers = if raw_signal.receivers == ["Vector__XXX"] {
@@ -1354,8 +1363,9 @@ fn resolve(statements: Statements) -> Dbc {
             let scale = num(&raw_signal.scale).unwrap_or(1.0);
             let offset = num(&raw_signal.offset).unwrap_or(0.0);
 
-            let raw_initial = signal_attrs.and_then(|attrs| attrs.get("GenSigStartValue")).and_then(
-                |value| match value {
+            let raw_initial = signal_attrs
+                .and_then(|attrs| attrs.get("GenSigStartValue"))
+                .and_then(|value| match value {
                     AttrValue::Str(_) => {
                         warnings.push(format!(
                             "信号 {}/{} 的 GenSigStartValue 不是数值，已忽略",
@@ -1364,8 +1374,7 @@ fn resolve(statements: Statements) -> Dbc {
                         None
                     }
                     other => other.as_float(),
-                },
-            );
+                });
             let initial = raw_initial.and_then(|raw_value| {
                 let key = raw_value.trunc() as i64;
                 if choices.iter().any(|(value, _)| *value == key) {
@@ -1481,7 +1490,11 @@ fn resolve(statements: Statements) -> Dbc {
         });
     }
 
-    let nodes = statements.nodes.iter().map(|node| node_long(node)).collect();
+    let nodes = statements
+        .nodes
+        .iter()
+        .map(|node| node_long(node))
+        .collect();
 
     Dbc {
         version: statements.version,
@@ -1510,8 +1523,12 @@ fn convert_attributes(
 /// 属性值按定义类型转换：INT/HEX/ENUM 取整，FLOAT 取浮点，其余保留原文。
 fn convert_attribute(type_name: &str, text: &str) -> AttrValue {
     match type_name {
-        "INT" | "HEX" | "ENUM" => to_int(text).map(AttrValue::Int).unwrap_or_else(|| AttrValue::Str(text.to_string())),
-        "FLOAT" => to_float(text).map(AttrValue::Float).unwrap_or_else(|| AttrValue::Str(text.to_string())),
+        "INT" | "HEX" | "ENUM" => to_int(text)
+            .map(AttrValue::Int)
+            .unwrap_or_else(|| AttrValue::Str(text.to_string())),
+        "FLOAT" => to_float(text)
+            .map(AttrValue::Float)
+            .unwrap_or_else(|| AttrValue::Str(text.to_string())),
         _ => AttrValue::Str(text.to_string()),
     }
 }
@@ -1519,8 +1536,12 @@ fn convert_attribute(type_name: &str, text: &str) -> AttrValue {
 /// 默认值只对 INT/HEX/FLOAT 转换，ENUM/STRING 保留原文。
 fn convert_default(type_name: &str, text: &str) -> AttrValue {
     match type_name {
-        "INT" | "HEX" => to_int(text).map(AttrValue::Int).unwrap_or_else(|| AttrValue::Str(text.to_string())),
-        "FLOAT" => to_float(text).map(AttrValue::Float).unwrap_or_else(|| AttrValue::Str(text.to_string())),
+        "INT" | "HEX" => to_int(text)
+            .map(AttrValue::Int)
+            .unwrap_or_else(|| AttrValue::Str(text.to_string())),
+        "FLOAT" => to_float(text)
+            .map(AttrValue::Float)
+            .unwrap_or_else(|| AttrValue::Str(text.to_string())),
         _ => AttrValue::Str(text.to_string()),
     }
 }
@@ -1926,7 +1947,8 @@ BO_ 2 Good: 8 ECU
 
     #[test]
     fn tokenizes_like_cantools() {
-        let (tokens, warnings) = tokenize("BO_ 1 Msg: 8 ECU // 注释\n SG_ A : 0|8@1+ (1,0) [0|0] \"\" ECU\n");
+        let (tokens, warnings) =
+            tokenize("BO_ 1 Msg: 8 ECU // 注释\n SG_ A : 0|8@1+ (1,0) [0|0] \"\" ECU\n");
         assert!(warnings.is_empty());
         let texts: Vec<(&Tok, &str)> = tokens
             .iter()

@@ -100,8 +100,14 @@ fn to_text(lit: &Lit) -> String {
 /// `int(text, 0)`：认 0x / 0b / 0o 前缀。
 fn parse_int_auto(text: &str) -> Option<i64> {
     let cleaned = text.trim().replace('_', "");
-    for (prefix, radix) in [("0x", 16u32), ("0X", 16), ("0b", 2), ("0B", 2), ("0o", 8), ("0O", 8)]
-    {
+    for (prefix, radix) in [
+        ("0x", 16u32),
+        ("0X", 16),
+        ("0b", 2),
+        ("0B", 2),
+        ("0o", 8),
+        ("0O", 8),
+    ] {
         if let Some(rest) = cleaned.strip_prefix(prefix) {
             return i64::from_str_radix(rest, radix).ok();
         }
@@ -293,7 +299,11 @@ const TWO_CHAR_OPS: [&str; 18] = [
 ];
 
 fn tokenize(source: &str) -> Result<Vec<Tok>, String> {
-    let chars: Vec<char> = source.replace("\r\n", "\n").replace('\r', "\n").chars().collect();
+    let chars: Vec<char> = source
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .collect();
     let mut tokens = Vec::new();
     let mut indents = vec![0usize];
     let mut depth = 0usize;
@@ -366,7 +376,10 @@ fn tokenize(source: &str) -> Result<Vec<Tok>, String> {
                 index = next;
             }
             _ if c.is_ascii_digit()
-                || (c == '.' && chars.get(index + 1).is_some_and(|next| next.is_ascii_digit())) =>
+                || (c == '.'
+                    && chars
+                        .get(index + 1)
+                        .is_some_and(|next| next.is_ascii_digit())) =>
             {
                 let start = index;
                 while index < chars.len() {
@@ -823,10 +836,7 @@ fn parse_number(text: &str) -> Lit {
     if let Ok(value) = cleaned.parse::<i64>() {
         return Lit::Int(value);
     }
-    cleaned
-        .parse::<f64>()
-        .map(Lit::Float)
-        .unwrap_or(Lit::Other)
+    cleaned.parse::<f64>().map(Lit::Float).unwrap_or(Lit::Other)
 }
 
 #[cfg(test)]
@@ -900,7 +910,10 @@ class FrameLegacy:
         assert_eq!(group.data_id_list[15], 15);
 
         let names: Vec<&str> = group.signals.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, vec!["isGuardChks_0_Chks", "isGuardCntr_0_Cntr", "isGuardValue_0"]);
+        assert_eq!(
+            names,
+            vec!["isGuardChks_0_Chks", "isGuardCntr_0_Cntr", "isGuardValue_0"]
+        );
         assert!(group.signals[1].is_counter);
         assert!(!group.signals[0].is_counter);
         assert_eq!(
@@ -908,7 +921,10 @@ class FrameLegacy:
             Some("isGuardChks_0_Chks")
         );
         assert_eq!(
-            group.counter_signal.as_ref().map(|signal| signal.name.as_str()),
+            group
+                .counter_signal
+                .as_ref()
+                .map(|signal| signal.name.as_str()),
             Some("isGuardCntr_0_Cntr")
         );
         assert_eq!(group.signals[2].start_bit, 12);

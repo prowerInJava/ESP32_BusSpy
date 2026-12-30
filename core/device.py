@@ -446,6 +446,10 @@ class Device:
             self._release_seq(seq, pending)
 
     def _send(self, packet: Packet) -> bool:
+        if len(packet.payload) > bstp.DEVICE_MAX_PAYLOAD:
+            logger.warning("下发包 0x%02X 的负载 %d 字节超过固件上限 %d 字节，已拒绝发送",
+                           packet.msg_type, len(packet.payload), bstp.DEVICE_MAX_PAYLOAD)
+            return False
         with self._send_lock:
             return self.transport.send(packet)
 
@@ -460,7 +464,7 @@ class Device:
 
     def send_frames(self, frames: List[Frame], sync: bool = False,
                     timeout: float = 1.0) -> bool:
-        """批量发帧。按 MTU 自动切包。
+        """批量发帧。按固件负载上限自动切包。
 
         ``sync=True`` 时置包头 ACK_REQ 位并等待固件 TX_ACK（TOSUN
         ``transmit_canfd_sync`` 语义）。返回 True 表示所有帧都已进总线。
@@ -626,7 +630,7 @@ class Device:
         payload = b""
         for slot in slots:
             blob = slot.encode()
-            if payload and len(payload) + len(blob) > bstp.MAX_BATCH_PAYLOAD:
+            if payload and len(payload) + len(blob) > bstp.DEVICE_MAX_PAYLOAD:
                 if not self._send(Packet(MsgType.CYC_SET, self._take_seq(), payload=payload)):
                     return False
                 payload = b""
@@ -726,6 +730,126 @@ class Device:
 
     def reset(self, channel: int = 0):
         return self.control(Ctrl.RESET, channel=channel)
+
+    def reset_to_baseline(self, timeout: float = 3.0) -> bool:
+        if not self.connected:
+            return False
+        channels = [channel for channel in self.capabilities.available_channels
+                    if self.capabilities.is_can(channel)]
+        if not channels:
+            return False
+
+        def scoped_control(command, channel):
+            return self._request(
+                MsgType.CTRL, bstp.ctrl_packet(command, channel=channel).payload,
+                MsgType.CTRL_ACK, timeout, channel=channel, command=command)
+
+        ok = True
+        for channel in channels:
+            reply = scoped_control(Ctrl.BUS_OFF, channel)
+            if reply is None or reply[1] != 0:
+                logger.warning("baseline BUS_OFF failed channel=%d: %r", channel, reply)
+                ok = False
+
+            reply = scoped_control(Ctrl.RESET, channel)
+            if reply is None or reply[1] != 0:
+                logger.warning("baseline RESET failed channel=%d: %r", channel, reply)
+                ok = False
+            else:
+                deadline = time.monotonic() + timeout
+                while any(slot.frame.chn == channel
+                          for slot in self._cyc_slots.values()):
+                    if time.monotonic() >= deadline:
+                        logger.warning(
+                            "baseline host cyclic slots not cleared channel=%d",
+                            channel)
+                        ok = False
+                        break
+                    time.sleep(0.01)
+
+            # RESET re-enables the controller; take it offline again so an
+            # active bus cannot refill the queues while they are verified.
+            reply = scoped_control(Ctrl.BUS_OFF, channel)
+            if reply is None or reply[1] != 0:
+                logger.warning("baseline BUS_OFF after reset failed channel=%d: %r",
+                               channel, reply)
+                ok = False
+
+            if not self.clear_filters(channel):
+                logger.warning("baseline filter clear failed channel=%d", channel)
+                ok = False
+            if not self.clear_software_filters(channel):
+                logger.warning("baseline software filter clear failed channel=%d",
+                               channel)
+                ok = False
+            info = self.get_config(channel, timeout)
+            if info is None:
+                logger.warning("baseline config read failed channel=%d", channel)
+                ok = False
+            else:
+                config = bstp.CanFdConfig(
+                    channel=channel, tdc_mode=info.tdc_mode,
+                    tdc_offset=info.tdc_offset, sample_point=info.sample_point,
+                    arb_kbps=info.arb_kbps, data_kbps=info.data_kbps,
+                    ctrl_type=info.ctrl_type, ctrl_mode=bstp.CtrlMode.NORMAL,
+                    timing_mode=info.timing_mode, opt_flags=info.opt_flags,
+                    arb_nbcfg=info.arb_nbcfg, data_nbcfg=info.data_nbcfg)
+                ack = self.set_config(config, timeout)
+                if ack is None or ack.status != 0:
+                    logger.warning("baseline Normal config failed channel=%d: %r",
+                                   channel, ack)
+                    ok = False
+                else:
+                    verified = self.get_config(channel, timeout)
+                    if (verified is None or
+                            verified.ctrl_mode != bstp.CtrlMode.NORMAL or
+                            verified.filter_count != 0):
+                        logger.warning("baseline config verify failed channel=%d: %r",
+                                       channel, verified)
+                        ok = False
+
+            requested_at = time.monotonic()
+            if not self.request_stat(channel):
+                logger.warning("baseline STAT request failed channel=%d", channel)
+                ok = False
+            else:
+                deadline = requested_at + timeout
+                verified = False
+                while time.monotonic() < deadline:
+                    stat = self.stats_by_channel.get(channel)
+                    received_at = self.stat_received_at.get(channel)
+                    if (stat is not None and received_at is not None and
+                            received_at >= requested_at and stat.uptime_us > 0 and
+                            stat.cyc_slots_active == 0 and
+                            stat.rx_queue_depth == 0 and
+                            stat.tx_echo_queue_depth == 0):
+                        verified = True
+                        break
+                    time.sleep(0.02)
+                if not verified:
+                    logger.warning("baseline STAT verify failed channel=%d: %r",
+                                   channel, self.stats_by_channel.get(channel))
+                    ok = False
+
+        wifi_link = isinstance(self.transport, UdpTransport)
+        wifi_ok = True
+        if not wifi_link:
+            wifi_ok = self.set_wifi_enabled(False)
+            if not wifi_ok:
+                logger.warning("baseline Wi-Fi off failed")
+
+        for channel in channels:
+            reply = scoped_control(Ctrl.BUS_ON, channel)
+            if reply is None or reply[1] != 0:
+                logger.warning("baseline BUS_ON failed channel=%d: %r", channel,
+                               reply)
+                ok = False
+
+        if wifi_link:
+            wifi_ok = self.set_wifi_enabled(False)
+            if not wifi_ok:
+                logger.warning("baseline Wi-Fi off failed")
+        return ok and wifi_ok
 
     def _reset_channel_state(self, channel: int):
         for slot_id, slot in list(self._cyc_slots.items()):

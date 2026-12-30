@@ -17,6 +17,7 @@ Example:
 from __future__ import annotations
 
 import argparse
+import atexit
 import signal
 import statistics
 import subprocess
@@ -81,7 +82,7 @@ def stop_peer(proc: subprocess.Popen) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--esp", default="/dev/ttyACM1")
+    parser.add_argument("--esp", default="/dev/ttyACM0")
     parser.add_argument("--peer", default="/dev/ttyACM0")
     args = parser.parse_args()
 
@@ -89,6 +90,19 @@ def main() -> int:
     batches: List[int] = []
     device = Device.over_usb(args.esp)
     check("connect", device.connect(), device.description)
+    baseline_pending = True
+
+    def restore_baseline():
+        nonlocal baseline_pending
+        if not baseline_pending:
+            return True
+        ok = device.reset_to_baseline()
+        print(f"BASELINE {ok}", flush=True)
+        if ok:
+            baseline_pending = False
+        return ok
+
+    atexit.register(restore_baseline)
 
     def on_frames(frames: List[Frame]) -> None:
         matching = [f for f in frames
@@ -185,6 +199,7 @@ def main() -> int:
     check("burst keeps RX sequence clean", device.counters.seq_gaps == 0,
           str(device.counters.seq_gaps))
 
+    check("final baseline reset", restore_baseline())
     device.disconnect()
     print()
     if FAILS:

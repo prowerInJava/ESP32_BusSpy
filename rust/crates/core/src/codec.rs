@@ -45,7 +45,9 @@ impl SignalValues {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, f64)> {
-        self.entries.iter().map(|(key, value)| (key.as_str(), *value))
+        self.entries
+            .iter()
+            .map(|(key, value)| (key.as_str(), *value))
     }
 
     pub fn len(&self) -> usize {
@@ -182,11 +184,15 @@ impl MessageCodec {
                 // 截断帧里这一段是补出来的 0xFF，整条丢弃
                 continue;
             }
-            decoded.push((index, extract_raw(data, signal)? * signal.scale + signal.offset));
+            decoded.push((
+                index,
+                extract_raw(data, signal)? * signal.scale + signal.offset,
+            ));
         }
 
         for (index, value) in &decoded {
-            out.entries.push((self.signals[*index].name.clone(), *value));
+            out.entries
+                .push((self.signals[*index].name.clone(), *value));
         }
 
         for (multiplexer_index, branches) in &node.multiplexers {
@@ -295,7 +301,12 @@ fn build_node(
             for id in children_ids {
                 branches.insert(
                     id,
-                    build_node(message, by_parent, Some(signal.short_name.as_str()), Some(id)),
+                    build_node(
+                        message,
+                        by_parent,
+                        Some(signal.short_name.as_str()),
+                        Some(id),
+                    ),
                 );
             }
             node.multiplexers.push((index, branches));
@@ -425,7 +436,11 @@ fn place_signal(
                 "信号 {} 的原始值 {raw} 超出 {} 位{}范围",
                 signal.name,
                 length,
-                if signal.is_signed { "有符号" } else { "无符号" }
+                if signal.is_signed {
+                    "有符号"
+                } else {
+                    "无符号"
+                }
             ));
         }
         if signal.is_signed {
@@ -629,7 +644,11 @@ fn place_wide(
             "信号 {} 的原始值 {raw} 超出 {} 位{}范围",
             signal.name,
             length,
-            if signal.is_signed { "有符号" } else { "无符号" }
+            if signal.is_signed {
+                "有符号"
+            } else {
+                "无符号"
+            }
         ));
     }
 
@@ -932,6 +951,9 @@ BO_ 1 Empty: 3 ECU
             "Empty",
         );
         assert!(codec.decode(&[1, 2, 3]).unwrap().is_empty());
-        assert_eq!(codec.encode(&HashMap::new()).unwrap(), vec![0xFF, 0xFF, 0xFF]);
+        assert_eq!(
+            codec.encode(&HashMap::new()).unwrap(),
+            vec![0xFF, 0xFF, 0xFF]
+        );
     }
 }

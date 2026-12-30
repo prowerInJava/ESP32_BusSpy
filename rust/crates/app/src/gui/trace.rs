@@ -11,8 +11,8 @@ use busspy_core::database::{DatabaseManager, MessageInfo};
 use busspy_core::device::Device;
 use busspy_core::tracebuf::{Aggregate, Key, TraceBuffer};
 use egui::{
-    Align, Align2, Button, Color32, Label, Layout, Rect, Response, RichText, ScrollArea, Sense, Shape,
-    TextEdit, Ui, UiBuilder, Vec2,
+    Align, Align2, Button, Color32, Label, Layout, Rect, Response, RichText, ScrollArea, Sense,
+    Shape, TextEdit, Ui, UiBuilder, Vec2,
 };
 use serde_json::{json, Value};
 
@@ -41,16 +41,66 @@ struct Column {
 
 /// 数据列不设宽度，吃掉剩余空间。
 const COLUMNS: [Column; 10] = [
-    Column { title: "时间", width: 100.0, monospace: true, left: false },
-    Column { title: "通道", width: 150.0, monospace: false, left: false },
-    Column { title: "方向", width: 60.0, monospace: false, left: false },
-    Column { title: "ID", width: 86.0, monospace: true, left: false },
-    Column { title: "报文名", width: 180.0, monospace: false, left: true },
-    Column { title: "节点", width: 90.0, monospace: false, left: false },
-    Column { title: "长度", width: 60.0, monospace: true, left: false },
-    Column { title: "类型", width: 100.0, monospace: false, left: false },
-    Column { title: "周期ms Rx/Tx", width: 96.0, monospace: true, left: false },
-    Column { title: "计数", width: 70.0, monospace: true, left: false },
+    Column {
+        title: "时间",
+        width: 100.0,
+        monospace: true,
+        left: false,
+    },
+    Column {
+        title: "通道",
+        width: 150.0,
+        monospace: false,
+        left: false,
+    },
+    Column {
+        title: "方向",
+        width: 60.0,
+        monospace: false,
+        left: false,
+    },
+    Column {
+        title: "ID",
+        width: 86.0,
+        monospace: true,
+        left: false,
+    },
+    Column {
+        title: "报文名",
+        width: 180.0,
+        monospace: false,
+        left: true,
+    },
+    Column {
+        title: "节点",
+        width: 90.0,
+        monospace: false,
+        left: false,
+    },
+    Column {
+        title: "长度",
+        width: 60.0,
+        monospace: true,
+        left: false,
+    },
+    Column {
+        title: "类型",
+        width: 100.0,
+        monospace: false,
+        left: false,
+    },
+    Column {
+        title: "周期ms Rx/Tx",
+        width: 96.0,
+        monospace: true,
+        left: false,
+    },
+    Column {
+        title: "计数",
+        width: 70.0,
+        monospace: true,
+        left: false,
+    },
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -89,6 +139,7 @@ impl DirFilter {
 pub enum ExportKind {
     Csv,
     Blf,
+    Asc,
 }
 
 /// 通道列右键菜单里能做的事；真正下发命令归主会话。
@@ -97,6 +148,7 @@ pub enum ChannelAction {
     BusOn(u8),
     BusOff(u8),
     Reset(u8),
+    ResetBaseline,
     Configure(u8),
 }
 
@@ -258,7 +310,12 @@ impl TracePage {
         }
     }
 
-    pub fn refresh(&mut self, buffer: &TraceBuffer, databases: &DatabaseManager, device: Option<&Device>) {
+    pub fn refresh(
+        &mut self,
+        buffer: &TraceBuffer,
+        databases: &DatabaseManager,
+        device: Option<&Device>,
+    ) {
         if !self.visible {
             return;
         }
@@ -299,12 +356,21 @@ impl TracePage {
         })
     }
 
-    pub fn from_config(&mut self, value: &Value, buffer: &TraceBuffer, databases: &DatabaseManager) {
+    pub fn from_config(
+        &mut self,
+        value: &Value,
+        buffer: &TraceBuffer,
+        databases: &DatabaseManager,
+    ) {
         let Some(object) = value.as_object() else {
             return;
         };
         if let Some(mode) = object.get("mode").and_then(Value::as_str) {
-            self.mode = if mode == "scroll" { Mode::Scroll } else { Mode::Fixed };
+            self.mode = if mode == "scroll" {
+                Mode::Scroll
+            } else {
+                Mode::Fixed
+            };
         }
         if let Some(text) = object.get("filter_id").and_then(Value::as_str) {
             self.filter_id = text.to_string();
@@ -328,7 +394,12 @@ impl TracePage {
         self.next_id
     }
 
-    fn passes(&self, frame: &Frame, info: Option<&MessageInfo>, aggregate: Option<&Aggregate>) -> bool {
+    fn passes(
+        &self,
+        frame: &Frame,
+        info: Option<&MessageInfo>,
+        aggregate: Option<&Aggregate>,
+    ) -> bool {
         let text = self.filter_id.trim();
         if !text.is_empty() {
             let wanted = u32::from_str_radix(text.trim_start_matches("0x"), 16).ok();
@@ -382,7 +453,11 @@ impl TracePage {
         }
     }
 
-    fn display_items(&self, databases: &DatabaseManager, overrides: &mut Overrides) -> Vec<Item<'_>> {
+    fn display_items(
+        &self,
+        databases: &DatabaseManager,
+        overrides: &mut Overrides,
+    ) -> Vec<Item<'_>> {
         match self.mode {
             Mode::Fixed => {
                 let mut items = Vec::with_capacity(self.rows.len());
@@ -415,7 +490,11 @@ impl TracePage {
                 }
                 items
             }
-            Mode::Scroll => self.scroll.iter().map(|row| Item::Frame(row, false)).collect(),
+            Mode::Scroll => self
+                .scroll
+                .iter()
+                .map(|row| Item::Frame(row, false))
+                .collect(),
         }
     }
 
@@ -513,13 +592,16 @@ impl TracePage {
                 self.mode = Mode::Fixed;
                 self.rebuild(buffer, databases);
             }
-            if ui.selectable_label(self.mode == Mode::Scroll, "滚动").clicked() {
+            if ui
+                .selectable_label(self.mode == Mode::Scroll, "滚动")
+                .clicked()
+            {
                 self.mode = Mode::Scroll;
                 self.rebuild(buffer, databases);
             }
-            ui.separator();
+            ui.add_space(8.0);
             ui.checkbox(&mut self.autoscroll, "自动滚动");
-            ui.separator();
+            ui.add_space(8.0);
             ui.menu_button("导出…", |ui| {
                 if ui.button("导出为 CSV…").clicked() {
                     self.export_request = Some(ExportKind::Csv);
@@ -529,8 +611,12 @@ impl TracePage {
                     self.export_request = Some(ExportKind::Blf);
                     ui.close();
                 }
+                if ui.button("导出为 ASC…").clicked() {
+                    self.export_request = Some(ExportKind::Asc);
+                    ui.close();
+                }
             });
-            ui.separator();
+            ui.add_space(8.0);
             ui.label(&self.info);
         });
     }
@@ -639,8 +725,7 @@ impl TracePage {
         editor: &mut Option<SignalEditor>,
         out: &mut TableOutput,
     ) {
-        let fixed_width =
-            ARROW_WIDTH + COLUMNS.iter().map(|column| column.width).sum::<f32>();
+        let fixed_width = ARROW_WIDTH + COLUMNS.iter().map(|column| column.width).sum::<f32>();
         let data_width = (ui.available_width() - fixed_width).max(120.0);
         let row_width = fixed_width + data_width;
         let dark = ui.visuals().dark_mode;
@@ -670,7 +755,10 @@ impl TracePage {
                         }
                     }
                 }
-                ui.add_sized([data_width, ROW_HEIGHT], Label::new(RichText::new("数据").strong()));
+                ui.add_sized(
+                    [data_width, ROW_HEIGHT],
+                    Label::new(RichText::new("数据").strong()),
+                );
             });
         });
         ui.separator();
@@ -696,11 +784,12 @@ impl TracePage {
                         } else {
                             None
                         };
-                        let (rect, response) =
-                            ui.allocate_exact_size(Vec2::new(row_width, ROW_HEIGHT), Sense::click());
+                        let (rect, response) = ui
+                            .allocate_exact_size(Vec2::new(row_width, ROW_HEIGHT), Sense::click());
                         ui.painter().rect_filled(rect, 0.0, fill);
                         let mut arrow_clicked = false;
                         let mut channel_clicked = false;
+                        let mut cell_clicked = false;
                         // 通道列单独接右键；编号要在外层算，子作用域的 id 未必跨帧稳定。
                         let channel_id = ui.make_persistent_id(("trace-chn", row.row_id));
                         let channel = row.frame.chn;
@@ -737,32 +826,56 @@ impl TracePage {
                                         _ => count_text.as_str(),
                                     };
                                     if index != 1 {
-                                        cell(ui, column.width, text, column.monospace, column.left, color);
+                                        cell_clicked |= cell(
+                                            ui,
+                                            column.width,
+                                            text,
+                                            column.monospace,
+                                            column.left,
+                                            color,
+                                        )
+                                        .clicked();
                                         continue;
                                     }
                                     let position = ui.next_widget_position();
-                                    cell(ui, column.width, text, column.monospace, column.left, color);
+                                    cell(
+                                        ui,
+                                        column.width,
+                                        text,
+                                        column.monospace,
+                                        column.left,
+                                        color,
+                                    );
                                     let rect = Rect::from_min_size(
                                         position,
                                         Vec2::new(column.width, ROW_HEIGHT),
                                     );
-                                    let response =
-                                        ui.interact(rect, channel_id, Sense::click());
+                                    let response = ui.interact(rect, channel_id, Sense::click());
                                     if response.clicked() {
                                         channel_clicked = true;
                                     }
                                     response.context_menu(|ui| {
+                                        if ui.button("复制通道").clicked() {
+                                            ui.ctx().copy_text(row.chn.clone());
+                                            ui.close();
+                                        }
+                                        ui.separator();
                                         if ui.button("开启通道").clicked() {
                                             out.channel_actions.push(ChannelAction::BusOn(channel));
                                             ui.close();
                                         }
                                         if ui.button("关闭通道").clicked() {
-                                            out.channel_actions.push(ChannelAction::BusOff(channel));
+                                            out.channel_actions
+                                                .push(ChannelAction::BusOff(channel));
                                             ui.close();
                                         }
                                         ui.separator();
                                         if ui.button("复位 CAN 通道").clicked() {
                                             out.channel_actions.push(ChannelAction::Reset(channel));
+                                            ui.close();
+                                        }
+                                        if ui.button("恢复测试基线…").clicked() {
+                                            out.channel_actions.push(ChannelAction::ResetBaseline);
                                             ui.close();
                                         }
                                         if ui.button("CAN-FD / TDC 配置…").clicked() {
@@ -772,10 +885,12 @@ impl TracePage {
                                         }
                                     });
                                 }
-                                cell(ui, data_width, &row.data, true, true, color);
+                                cell_clicked |=
+                                    cell(ui, data_width, &row.data, true, true, color).clicked();
                             },
                         );
-                        if (response.clicked() || channel_clicked) && !arrow_clicked {
+                        if (response.clicked() || channel_clicked || cell_clicked) && !arrow_clicked
+                        {
                             out.clicks.push(id);
                         }
                     }
@@ -792,12 +907,11 @@ impl TracePage {
                         } else {
                             Color32::TRANSPARENT
                         };
-                        let (rect, response) =
-                            ui.allocate_exact_size(Vec2::new(row_width, ROW_HEIGHT), Sense::click());
+                        let (rect, response) = ui
+                            .allocate_exact_size(Vec2::new(row_width, ROW_HEIGHT), Sense::click());
                         ui.painter().rect_filled(rect, 0.0, fill);
                         let mut value_clicked = false;
-                        let value_id =
-                            ui.make_persistent_id(("trace-signal-value", *parent, *index));
+                        let mut cell_clicked = false;
                         let editing = editor
                             .as_ref()
                             .is_some_and(|state| state.parent == *parent && state.index == *index);
@@ -815,15 +929,19 @@ impl TracePage {
                                     + COLUMNS[1].width
                                     + COLUMNS[2].width
                                     + COLUMNS[3].width;
-                                ui.allocate_exact_size(Vec2::new(blank, ROW_HEIGHT), Sense::hover());
-                                cell(
+                                ui.allocate_exact_size(
+                                    Vec2::new(blank, ROW_HEIGHT),
+                                    Sense::hover(),
+                                );
+                                cell_clicked |= cell(
                                     ui,
                                     COLUMNS[4].width,
                                     name,
                                     false,
                                     true,
                                     Some(SIGNAL_COLOR),
-                                );
+                                )
+                                .clicked();
                                 let rest = COLUMNS[5].width
                                     + COLUMNS[6].width
                                     + COLUMNS[7].width
@@ -840,31 +958,22 @@ impl TracePage {
                                             response.request_focus();
                                             state.focused = true;
                                         }
-                                        let focused =
-                                            response.has_focus() || response.lost_focus();
-                                        let enter = ui
-                                            .input(|input| input.key_pressed(egui::Key::Enter));
-                                        let escape = ui
-                                            .input(|input| input.key_pressed(egui::Key::Escape));
+                                        let focused = response.has_focus() || response.lost_focus();
+                                        let enter =
+                                            ui.input(|input| input.key_pressed(egui::Key::Enter));
+                                        let escape =
+                                            ui.input(|input| input.key_pressed(egui::Key::Escape));
                                         if focused && enter {
-                                            out.commit = Some((
-                                                *parent,
-                                                *index,
-                                                state.text.clone(),
-                                            ));
+                                            out.commit =
+                                                Some((*parent, *index, state.text.clone()));
                                         } else if (focused && escape) || response.lost_focus() {
                                             out.cancel = true;
                                         }
                                     }
                                 } else {
-                                    let position = ui.next_widget_position();
-                                    cell(ui, data_width, value, true, true, Some(SIGNAL_COLOR));
+                                    let response =
+                                        cell(ui, data_width, value, true, true, Some(SIGNAL_COLOR));
                                     // 双击值列进编辑态，与信号页的改值入口保持一致。
-                                    let rect = Rect::from_min_size(
-                                        position,
-                                        Vec2::new(data_width, ROW_HEIGHT),
-                                    );
-                                    let response = ui.interact(rect, value_id, Sense::click());
                                     if response.double_clicked() {
                                         *editor = Some(SignalEditor {
                                             parent: *parent,
@@ -880,7 +989,7 @@ impl TracePage {
                                 }
                             },
                         );
-                        if response.clicked() || value_clicked {
+                        if response.clicked() || value_clicked || cell_clicked {
                             out.clicks.push(id);
                         }
                     }
@@ -930,7 +1039,14 @@ fn arrow(ui: &mut Ui, expanded: bool) -> Response {
     response
 }
 
-fn cell(ui: &mut Ui, width: f32, text: &str, monospace: bool, left: bool, color: Option<Color32>) {
+fn cell(
+    ui: &mut Ui,
+    width: f32,
+    text: &str,
+    monospace: bool,
+    left: bool,
+    color: Option<Color32>,
+) -> Response {
     let mut rich = RichText::new(text);
     if monospace {
         rich = rich.monospace();
@@ -938,18 +1054,27 @@ fn cell(ui: &mut Ui, width: f32, text: &str, monospace: bool, left: bool, color:
     if let Some(color) = color {
         rich = rich.color(color);
     }
-    // 单元格不能抢点击：整行才是可点的那一个，文字选中会把它吃掉。
-    let label = Label::new(rich).truncate().selectable(false);
-    if left {
+    let label = Label::new(rich).truncate().selectable(true);
+    let response = if left {
         // 子 Ui 只按 min_rect 推进父光标，报文名为空的行会把后面的列整体往左挤，
         // 所以先把整列宽度占掉，再在固定矩形里排版。
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::empty());
-        let mut child = ui
-            .new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
-        child.add(label);
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .max_rect(rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        child.add(label)
     } else {
-        ui.add_sized([width, ROW_HEIGHT], label);
-    }
+        ui.add_sized([width, ROW_HEIGHT], label)
+    };
+    response.context_menu(|ui| {
+        if ui.button("复制").clicked() {
+            ui.ctx().copy_text(text.to_string());
+            ui.close();
+        }
+    });
+    response
 }
 
 fn lookup<'a>(databases: &'a DatabaseManager, frame: &Frame) -> Option<&'a MessageInfo> {

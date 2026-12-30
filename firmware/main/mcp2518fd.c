@@ -43,10 +43,14 @@
 
 /* CiFIFOCONm bit 5 enables the per-object RX timestamp. */
 #define FIFOCON_RXTSEN (1u << 5)
+#define FIFOSTA_RX_NOT_EMPTY (1u << 0)
+#define FIFOSTA_RX_HALF_FULL (1u << 1)
+#define FIFOSTA_RX_FULL (1u << 2)
+#define FIFOSTA_RX_OVERFLOW (1u << 3)
 /* CiFIFOCONm: PLSIZE[31:29] = 64 bytes, FSIZE[28:24] = depth - 1. */
 #define MCP_FIFO_PLSIZE_64 (7u << 29)
-#define MCP_RX_FIFO_FSIZE (15u << 24)
-/* TXQ depth 8: 8 x 72 B = 576 B, plus 16 x 76 B RX objects = 1792 of 2048 B. */
+#define MCP_RX_FIFO_FSIZE (18u << 24)
+/* TXQ depth 8: 8 x 72 B = 576 B, plus 19 x 76 B RX objects = 2020 of 2048 B. */
 #define MCP_TXQ_FSIZE (7u << 24)
 
 static const char *const TAG = "mcp2518fd";
@@ -90,6 +94,7 @@ struct mcp2518fd {
     uint32_t txq_flush_count;
     uint32_t txq_spin_count;
     uint32_t txq_dropped;  /* objects discarded by a flush */
+    uint32_t txq_last_dead_status;
     uint8_t txq_queued;   /* objects committed since the queue was seen empty */
 };
 
@@ -513,7 +518,7 @@ static esp_err_t configure_controller(mcp2518fd_t *dev)
                                    MCP_FIFO_PLSIZE_64 | MCP_TXQ_FSIZE |
                                    (1u << 7) |
                                    (1u << 10))) != ESP_OK) return err;
-    /* 16 RX objects plus eight TX objects consume 1792 of the 2048 RAM bytes. */
+    /* 19 RX objects plus eight TX objects consume 2020 of the 2048 RAM bytes. */
     if ((err = mcp2518fd_write_reg(dev, REG_C1FIFOCON1,
                                    MCP_FIFO_PLSIZE_64 | MCP_RX_FIFO_FSIZE |
                                    FIFOCON_RXTSEN | (1u << 10))) != ESP_OK) return err;
@@ -1184,6 +1189,9 @@ static void note_txq_status(mcp2518fd_t *dev, uint32_t status)
     if (status & TXQ_EMPTY) {
         dev->txq_queued = 0;
     }
+    if (status & TXQ_DEAD_MASK) {
+        dev->txq_last_dead_status = status;
+    }
 }
 
 /* CiTXQSTA and CiTXQUA are adjacent, so one burst read covers both. */
@@ -1267,7 +1275,9 @@ static esp_err_t acquire_txq_slot(mcp2518fd_t *dev, int64_t timeout_us,
 static esp_err_t txq_error(uint32_t status)
 {
     if (status & (1u << 5)) return ESP_FAIL;               /* TXERR */
-    if (status & (1u << 7)) return ESP_ERR_INVALID_STATE;  /* TXABT */
+    if (status & ((1u << 4) | (1u << 6) | (1u << 7))) {
+        return ESP_ERR_INVALID_STATE;                      /* TXATIF/TXLARB/TXABT */
+    }
     return ESP_OK;
 }
 
@@ -1441,7 +1451,12 @@ esp_err_t mcp2518fd_txq_drain_result(mcp2518fd_t *dev, int64_t timeout_us)
         if (err != ESP_OK) return err;
         uint32_t regs[2] = {0, 0};
         err = read_regs(dev, REG_C1TXQSTA, regs, 2);
-        note_txq_status(dev, regs[0]);
+        if (err == ESP_OK) {
+            note_txq_status(dev, regs[0]);
+            if (regs[0] & TXQ_EMPTY) {
+                (void)mcp2518fd_write_reg(dev, REG_C1TXQSTA, 0);
+            }
+        }
         unlock_device(dev);
         if (err != ESP_OK) return err;
         status = regs[0];
@@ -1449,14 +1464,7 @@ esp_err_t mcp2518fd_txq_drain_result(mcp2518fd_t *dev, int64_t timeout_us)
         if (esp_timer_get_time() - start_us >= timeout_us) return ESP_ERR_TIMEOUT;
         esp_rom_delay_us(20);
     }
-    const esp_err_t err = txq_error(status);
-    if (err != ESP_OK) {
-        if (lock_device(dev, false) == ESP_OK) {
-            (void)mcp2518fd_write_reg(dev, REG_C1TXQSTA, 0);
-            unlock_device(dev);
-        }
-    }
-    return err;
+    return txq_error(status);
 }
 
 uint32_t mcp2518fd_txq_flush_count(mcp2518fd_t *dev)
@@ -1486,6 +1494,15 @@ uint32_t mcp2518fd_txq_spin_count(mcp2518fd_t *dev)
     return value;
 }
 
+uint32_t mcp2518fd_txq_last_dead_status(mcp2518fd_t *dev)
+{
+    if (dev == NULL) return 0;
+    if (lock_device(dev, false) != ESP_OK) return 0;
+    const uint32_t value = dev->txq_last_dead_status;
+    unlock_device(dev);
+    return value;
+}
+
 static esp_err_t receive_locked(mcp2518fd_t *dev, mcp2518fd_frame_t *frame)
 {
     /* RX FIFO1: map FIFOUA1 + 0x400, parse R0/R1/R2/data, then set UINC.
@@ -1497,12 +1514,12 @@ static esp_err_t receive_locked(mcp2518fd_t *dev, mcp2518fd_frame_t *frame)
     esp_err_t err = read_regs(dev, REG_C1FIFOSTA1, fifo, 2);
     if (err != ESP_OK) return err;
     const uint32_t status = fifo[0];
-    if (status & (1u << 3)) {
+    if (status & FIFOSTA_RX_OVERFLOW) {
         if ((err = mcp2518fd_write_reg(dev, REG_C1FIFOSTA1, 0)) != ESP_OK) return err;
         /* RXOVIF is sticky: this counts overflow events, not lost frames. */
         dev->rx_drop++;
     }
-    if ((status & 1u) == 0) return ESP_ERR_NOT_FOUND;
+    if ((status & FIFOSTA_RX_NOT_EMPTY) == 0) return ESP_ERR_NOT_FOUND;
     const uint32_t user_address = fifo[1];
     uint8_t object[80] = {0};
     const uint16_t object_address = ram_address(user_address);
@@ -1658,9 +1675,20 @@ bool mcp2518fd_rx_pending(mcp2518fd_t *dev)
     uint32_t status = 0;
     const bool pending = !dev->offline &&
                          mcp2518fd_read_reg(dev, REG_C1FIFOSTA1, &status) == ESP_OK &&
-                         (status & 1u) != 0;
+                         (status & FIFOSTA_RX_NOT_EMPTY) != 0;
     unlock_device(dev);
     return pending;
+}
+
+bool mcp2518fd_rx_fifo_half_full(mcp2518fd_t *dev)
+{
+    if (lock_device(dev, true) != ESP_OK) return false;
+    uint32_t status = 0;
+    const bool half_full = !dev->offline &&
+                           mcp2518fd_read_reg(dev, REG_C1FIFOSTA1, &status) == ESP_OK &&
+                           (status & (FIFOSTA_RX_HALF_FULL | FIFOSTA_RX_FULL)) != 0;
+    unlock_device(dev);
+    return half_full;
 }
 
 void mcp2518fd_get_rx_stats(mcp2518fd_t *dev, uint32_t *standard, uint32_t *extended,

@@ -66,11 +66,7 @@ impl SignalInfo {
     pub fn range_text(&self) -> String {
         match (self.minimum, self.maximum) {
             (None, None) => String::new(),
-            (minimum, maximum) => format!(
-                "{} ~ {}",
-                bound_text(minimum),
-                bound_text(maximum)
-            ),
+            (minimum, maximum) => format!("{} ~ {}", bound_text(minimum), bound_text(maximum)),
         }
     }
 }
@@ -168,7 +164,11 @@ fn signal_info(signal: &DbcSignal) -> SignalInfo {
         length: signal.length,
         byte_order: signal.byte_order.as_str().to_string(),
         is_signed: signal.is_signed,
-        factor: if signal.scale == 0.0 { 1.0 } else { signal.scale },
+        factor: if signal.scale == 0.0 {
+            1.0
+        } else {
+            signal.scale
+        },
         offset: signal.offset,
         unit: signal.unit.clone().unwrap_or_default(),
         minimum: signal.minimum,
@@ -225,20 +225,26 @@ fn norm_e2e_name(name: &str) -> String {
 }
 
 /// 把 ARXML 的 E2E 保护项落到已加载报文的信号名上。
-fn e2e_configs_for(
-    network: &ArxmlNetwork,
-    messages: &[MessageInfo],
-) -> HashMap<String, E2EConfig> {
+fn e2e_configs_for(network: &ArxmlNetwork, messages: &[MessageInfo]) -> HashMap<String, E2EConfig> {
     // 每个报文的信号名只归一化一次：按保护项重扫全部信号是保护项数 × 信号总数次。
     let names_per_message: Vec<HashSet<String>> = messages
         .iter()
-        .map(|info| info.signals.iter().map(|signal| norm_e2e_name(&signal.name)).collect())
+        .map(|info| {
+            info.signals
+                .iter()
+                .map(|signal| norm_e2e_name(&signal.name))
+                .collect()
+        })
         .collect();
 
     let mut configs: HashMap<String, E2EConfig> = HashMap::new();
     for protection in &network.e2e {
         let group_names: HashSet<String> = if protection.signal_names.is_empty() {
-            protection.targets.iter().map(|name| norm_e2e_name(name)).collect()
+            protection
+                .targets
+                .iter()
+                .map(|name| norm_e2e_name(name))
+                .collect()
         } else {
             protection
                 .signal_names
@@ -250,7 +256,10 @@ fn e2e_configs_for(
         // 稳定排序取最大重叠：并列时保留报文列表里靠前的那条。
         let mut best: Option<(usize, usize)> = None;
         for (index, names) in names_per_message.iter().enumerate() {
-            let overlap = group_names.iter().filter(|name| names.contains(*name)).count();
+            let overlap = group_names
+                .iter()
+                .filter(|name| names.contains(*name))
+                .count();
             if overlap == 0 {
                 continue;
             }
@@ -323,7 +332,10 @@ fn e2e_configs_for(
                 config.counters.push(0);
             }
             None => {
-                configs.insert(info.name.clone(), E2EConfig::new(info.name.clone(), vec![group]));
+                configs.insert(
+                    info.name.clone(),
+                    E2EConfig::new(info.name.clone(), vec![group]),
+                );
             }
         }
     }
@@ -836,7 +848,11 @@ impl CanDatabase {
             };
 
             pending.push(Pending {
-                key: (Some(frame.channel.clone()), frame.frame_id, frame.is_extended),
+                key: (
+                    Some(frame.channel.clone()),
+                    frame.frame_id,
+                    frame.is_extended,
+                ),
                 info: MessageInfo {
                     name: frame.name.clone(),
                     frame_id: frame.frame_id,
@@ -1356,9 +1372,7 @@ impl DatabaseManager {
                 }
             }
             for info in database.messages() {
-                if info.name != name
-                    || info.frame_id != frame_id
-                    || info.is_extended != is_extended
+                if info.name != name || info.frame_id != frame_id || info.is_extended != is_extended
                 {
                     continue;
                 }
@@ -1424,7 +1438,11 @@ impl DatabaseManager {
         monitored_nodes: Option<&[String]>,
     ) {
         for database in &mut self.databases {
-            let channel = if database.network.is_some() { channel } else { None };
+            let channel = if database.network.is_some() {
+                channel
+            } else {
+                None
+            };
             database.set_selection(channel, Some(nodes), monitored_nodes);
         }
     }
@@ -1818,7 +1836,10 @@ Var="VarC" ModeEnum 4, 20 -m /e:ModeEnum
 
         assert!(database.message_by_id(291, true, None).is_none());
         assert!(database.message_by_name("FrameOut").is_some());
-        assert_eq!(database.nodes(), vec!["ECU_A".to_string(), "ECU_B".to_string()]);
+        assert_eq!(
+            database.nodes(),
+            vec!["ECU_A".to_string(), "ECU_B".to_string()]
+        );
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1833,7 +1854,10 @@ Var="VarC" ModeEnum 4, 20 -m /e:ModeEnum
         let info = info.expect("应认出 1024");
         let values = values.expect("应解出信号");
         assert_eq!(values.get("SigB"), Some(6.0));
-        assert_eq!(manager.database_for_message(info).map(|db| db.id()), Some(manager.database(index).unwrap().id()));
+        assert_eq!(
+            manager.database_for_message(info).map(|db| db.id()),
+            Some(manager.database(index).unwrap().id())
+        );
 
         let encoded = manager
             .encode_message(info, &HashMap::from([("SigB".to_string(), 6.0)]))
@@ -1951,7 +1975,10 @@ Var="VarC" ModeEnum 4, 20 -m /e:ModeEnum
     #[test]
     fn arxml_builds_e2e_groups_from_message_signals() {
         let (dir, database) = loaded_arxml("e2e");
-        let config = database.e2e_configs.get("FrameOut").expect("应匹配到 FrameOut");
+        let config = database
+            .e2e_configs
+            .get("FrameOut")
+            .expect("应匹配到 FrameOut");
         assert_eq!(config.groups.len(), 1);
 
         let group = &config.groups[0];
@@ -1963,8 +1990,15 @@ Var="VarC" ModeEnum 4, 20 -m /e:ModeEnum
         assert_eq!(group.data_id_mode, 2);
         assert_eq!(group.data_length_bits, 64);
 
-        let names: Vec<&str> = group.signals.iter().map(|signal| signal.name.as_str()).collect();
-        assert_eq!(names, vec!["isGuardCntr_1", "isGuardChks_1", "isGuardValue_1"]);
+        let names: Vec<&str> = group
+            .signals
+            .iter()
+            .map(|signal| signal.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["isGuardCntr_1", "isGuardChks_1", "isGuardValue_1"]
+        );
         assert!(group.signals[0].is_counter);
         assert!(!group.signals[1].is_counter);
         assert_eq!(
@@ -1972,7 +2006,10 @@ Var="VarC" ModeEnum 4, 20 -m /e:ModeEnum
             Some("isGuardChks_1")
         );
         assert_eq!(
-            group.counter_signal.as_ref().map(|signal| signal.name.as_str()),
+            group
+                .counter_signal
+                .as_ref()
+                .map(|signal| signal.name.as_str()),
             Some("isGuardCntr_1")
         );
 
@@ -2106,17 +2143,24 @@ Var="VarC" ModeEnum 4, 20 -m /e:ModeEnum
             channel_map: Some(vec![("ChanA".to_string(), 1)]),
             ..AddOptions::default()
         };
-        let index = manager.add_with_options(path.to_string_lossy().to_string(), 1, |_| {}, &options);
+        let index =
+            manager.add_with_options(path.to_string_lossy().to_string(), 1, |_| {}, &options);
         assert_eq!(index, 0);
 
         let database = manager.database(0).expect("应已加载");
         assert!(database.load_error.is_none(), "{:?}", database.load_error);
         assert_eq!(database.channel_map, vec![("ChanA".to_string(), 1)]);
-        assert!(database.message_by_name("DbcOnly").is_some(), "对齐目录里的报文也要在");
+        assert!(
+            database.message_by_name("DbcOnly").is_some(),
+            "对齐目录里的报文也要在"
+        );
         assert_eq!(database.node_role("EcuA"), "simulated");
         assert_eq!(database.node_role("NodeB"), "monitored");
         assert!(!database.simulated_nodes.contains("NotInNetwork"));
-        assert!(!database.monitored_nodes.contains("EcuA"), "模拟节点要从监视集合里去掉");
+        assert!(
+            !database.monitored_nodes.contains("EcuA"),
+            "模拟节点要从监视集合里去掉"
+        );
         assert_eq!(manager.endpoints(), vec![1]);
 
         manager.set_selection_with_monitored(
@@ -2148,9 +2192,14 @@ Var="VarC" ModeEnum 4, 20 -m /e:ModeEnum
         let mut second = CanDatabase::new(path.to_string_lossy().to_string(), 0);
         let mut second_log: Vec<String> = Vec::new();
         assert!(second.load_with_cache_in(&cache, |text: &str| second_log.push(text.to_string())));
-        assert!(second_log.iter().any(|text| text.contains("读取解析缓存")), "{second_log:?}");
+        assert!(
+            second_log.iter().any(|text| text.contains("读取解析缓存")),
+            "{second_log:?}"
+        );
         assert_eq!(second.messages().len(), 2);
-        let out = second.message_by_id(291, false, None).expect("缓存里也要能按 ID 查");
+        let out = second
+            .message_by_id(291, false, None)
+            .expect("缓存里也要能按 ID 查");
         assert_eq!(out.cycle_ms, Some(20.0));
         assert_eq!(out.signals[0].name, "SigA");
 
@@ -2194,9 +2243,18 @@ Var="VarC" ModeEnum 4, 20 -m /e:ModeEnum
         );
         let mut log: Vec<String> = Vec::new();
         assert!(second.load_with_cache_in(&cache, |text: &str| log.push(text.to_string())));
-        assert!(log.iter().any(|text| text.contains("读取解析缓存")), "{log:?}");
-        assert!(second.message_by_name("DbcOnly").is_some(), "命中缓存后仍要重新对齐");
-        assert_eq!(second.message_by_name("FrameIn").unwrap().signals[0].name, "SigIn");
+        assert!(
+            log.iter().any(|text| text.contains("读取解析缓存")),
+            "{log:?}"
+        );
+        assert!(
+            second.message_by_name("DbcOnly").is_some(),
+            "命中缓存后仍要重新对齐"
+        );
+        assert_eq!(
+            second.message_by_name("FrameIn").unwrap().signals[0].name,
+            "SigIn"
+        );
         assert!(second.e2e_configs.contains_key("FrameOut"));
 
         std::fs::remove_dir_all(&dir).unwrap();

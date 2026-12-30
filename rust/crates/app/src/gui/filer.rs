@@ -28,6 +28,8 @@ pub enum FileMode {
     OpenFiles,
     /// 选保存位置，文件名可改。
     SaveFile,
+    /// 选父目录并填写要新建的文件夹名。
+    SaveFolder,
     /// 选目录。
     PickFolder,
 }
@@ -42,7 +44,10 @@ impl FileFilter {
     pub fn new(label: &str, extensions: &[&str]) -> Self {
         Self {
             label: label.to_string(),
-            extensions: extensions.iter().map(|item| item.to_ascii_lowercase()).collect(),
+            extensions: extensions
+                .iter()
+                .map(|item| item.to_ascii_lowercase())
+                .collect(),
         }
     }
 
@@ -183,7 +188,7 @@ impl FilePicker {
                             ui.add_space(6.0);
                             self.header_row(ui);
                             let list_height = (ui.available_height() - FOOTER_HEIGHT).max(120.0);
-                            self.list(ui, list_height);
+                            self.list(ui, list_height, &mut outcome);
                             self.footer(ui, &mut outcome);
                         },
                     );
@@ -223,12 +228,14 @@ impl FilePicker {
                     self.navigate(parent);
                 }
             }
-            let response = ui.add(
+            ui.add(
                 TextEdit::singleline(&mut self.path_edit)
                     .desired_width(ui.available_width() - 76.0)
                     .hint_text("输入路径后回车"),
             );
-            if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+            if ui.input(|input| input.key_pressed(Key::Enter))
+                && self.path_edit.trim() != self.dir.to_string_lossy().trim()
+            {
                 let target = PathBuf::from(self.path_edit.trim());
                 if target.is_dir() {
                     self.navigate(target);
@@ -256,7 +263,10 @@ impl FilePicker {
             color,
         );
         text.text(
-            pos2(rect.right() - TIME_COLUMN - SIZE_COLUMN - 8.0, rect.center().y),
+            pos2(
+                rect.right() - TIME_COLUMN - SIZE_COLUMN - 8.0,
+                rect.center().y,
+            ),
             Align2::RIGHT_CENTER,
             "大小",
             font.clone(),
@@ -271,10 +281,10 @@ impl FilePicker {
         );
     }
 
-    fn list(&mut self, ui: &mut egui::Ui, height: f32) {
+    fn list(&mut self, ui: &mut egui::Ui, height: f32, outcome: &mut Option<FileOutcome>) {
         let mut open_dir = None;
         let mut toggle = None;
-        let mut confirm = false;
+        let mut double_clicked = None;
         ScrollArea::vertical()
             .max_height(height)
             .auto_shrink([false, false])
@@ -300,7 +310,7 @@ impl FilePicker {
                         if entry.is_dir {
                             open_dir = Some(entry.path.clone());
                         } else {
-                            confirm = true;
+                            double_clicked = Some(entry.path.clone());
                         }
                     } else if response.clicked() {
                         toggle = Some(entry.path.clone());
@@ -311,18 +321,25 @@ impl FilePicker {
             self.navigate(dir);
             return;
         }
-        if confirm {
-            self.selected = self
-                .entries
-                .iter()
-                .filter(|entry| !entry.is_dir && self.selected.contains(&entry.path))
-                .map(|entry| entry.path.clone())
-                .collect();
-            return;
+        if let Some(path) = double_clicked {
+            *outcome = Some(self.double_click_file(path));
         }
         if let Some(path) = toggle {
             self.click(path);
         }
+    }
+
+    fn double_click_file(&mut self, path: PathBuf) -> FileOutcome {
+        let mode = self.request.as_ref().map(|request| request.mode);
+        if mode != Some(FileMode::OpenFiles) || !self.selected.contains(&path) {
+            self.selected = vec![path.clone()];
+        }
+        if mode == Some(FileMode::SaveFile) {
+            if let Some(name) = path.file_name() {
+                self.name = name.to_string_lossy().into_owned();
+            }
+        }
+        self.confirm()
     }
 
     fn paint_row(&self, ui: &egui::Ui, rect: Rect, entry: &Entry, hovered: bool) {
@@ -333,8 +350,11 @@ impl FilePicker {
             ui.painter()
                 .rect_filled(row, CornerRadius::same(5), visuals.selection.bg_fill);
         } else if hovered {
-            ui.painter()
-                .rect_filled(row, CornerRadius::same(5), visuals.widgets.hovered.weak_bg_fill);
+            ui.painter().rect_filled(
+                row,
+                CornerRadius::same(5),
+                visuals.widgets.hovered.weak_bg_fill,
+            );
         }
         let color = if selected {
             visuals.selection.stroke.color
@@ -381,32 +401,50 @@ impl FilePicker {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             let mode = self.request.as_ref().map(|request| request.mode);
-            if mode == Some(FileMode::SaveFile) {
+            if matches!(mode, Some(FileMode::SaveFile | FileMode::SaveFolder)) {
+                let hint = if mode == Some(FileMode::SaveFolder) {
+                    "工程文件夹名"
+                } else {
+                    "文件名"
+                };
                 ui.add(
                     TextEdit::singleline(&mut self.name)
                         .desired_width(260.0)
-                        .hint_text("文件名"),
+                        .hint_text(hint),
                 );
-            } else if let Some(request) = &self.request {
-                if request.filters.len() > 1 {
-                    let selected = request
-                        .filters
-                        .get(self.filter)
-                        .map(|filter| filter.label.clone())
-                        .unwrap_or_default();
-                    ComboBox::from_id_salt("file_picker_filter")
-                        .selected_text(selected)
-                        .width(180.0)
-                        .show_ui(ui, |ui| {
-                            for (index, filter) in request.filters.iter().enumerate() {
-                                ui.selectable_value(&mut self.filter, index, &filter.label);
-                            }
-                        });
+            }
+            let mut chosen = None;
+            if mode != Some(FileMode::SaveFolder) {
+                if let Some(request) = &self.request {
+                    if request.filters.len() > 1 {
+                        let selected = request
+                            .filters
+                            .get(self.filter)
+                            .map(|filter| filter.label.clone())
+                            .unwrap_or_default();
+                        // 下拉项点击只改内层 selectable_value 的响应，ComboBox 外层
+                        // response.changed() 不会置位，所以这里自己比较选中项。
+                        let mut picked = self.filter;
+                        let _ = ComboBox::from_id_salt("file_picker_filter")
+                            .selected_text(selected)
+                            .width(180.0)
+                            .show_ui(ui, |ui| {
+                                for (index, filter) in request.filters.iter().enumerate() {
+                                    ui.selectable_value(&mut picked, index, &filter.label);
+                                }
+                            });
+                        if picked != self.filter {
+                            chosen = Some(picked);
+                        }
+                    }
                 }
+            }
+            if let Some(index) = chosen {
+                self.change_filter(index);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let label = match mode {
-                    Some(FileMode::SaveFile) => "保存",
+                    Some(FileMode::SaveFile | FileMode::SaveFolder) => "保存",
                     Some(FileMode::PickFolder) => "选择",
                     _ => "打开",
                 };
@@ -418,6 +456,16 @@ impl FilePicker {
                 }
             });
         });
+    }
+
+    fn change_filter(&mut self, index: usize) {
+        if self.filter == index {
+            return;
+        }
+        self.filter = index;
+        self.selected.clear();
+        self.error = None;
+        self.reload();
     }
 
     fn click(&mut self, path: PathBuf) {
@@ -436,6 +484,9 @@ impl FilePicker {
                 }
                 self.selected = vec![path];
             }
+            Some(FileMode::SaveFolder) => {
+                self.selected = vec![path];
+            }
             _ => {
                 if let Some(name) = path.file_name() {
                     self.name = name.to_string_lossy().into_owned();
@@ -450,6 +501,21 @@ impl FilePicker {
             return FileOutcome::Cancelled;
         };
         match request.mode {
+            FileMode::SaveFolder => {
+                let name = self.name.trim();
+                if name.is_empty()
+                    || name == "."
+                    || name == ".."
+                    || name.chars().any(|ch| {
+                        ch.is_control()
+                            || matches!(ch, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*')
+                    })
+                {
+                    self.error = Some("请输入有效的工程文件夹名".to_string());
+                    return FileOutcome::Picked(Vec::new());
+                }
+                FileOutcome::Picked(vec![self.dir.join(name)])
+            }
             FileMode::PickFolder => {
                 let dir = self
                     .selected
@@ -554,7 +620,11 @@ fn shortcuts() -> Vec<(String, PathBuf)> {
     let mut list = Vec::new();
     if let Some(home) = home_dir() {
         list.push(("主目录".to_string(), home.clone()));
-        for (label, folder) in [("桌面", "Desktop"), ("文档", "Documents"), ("下载", "Downloads")] {
+        for (label, folder) in [
+            ("桌面", "Desktop"),
+            ("文档", "Documents"),
+            ("下载", "Downloads"),
+        ] {
             let dir = home.join(folder);
             if dir.is_dir() {
                 list.push((label.to_string(), dir));
@@ -623,4 +693,155 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let day = (day_of_year - (153 * mp + 2) / 5 + 1) as u32;
     let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_filter_matches_extensions_case_insensitively() {
+        let filter = FileFilter::new("CAN 日志", &["asc", "blf"]);
+        assert!(filter.matches(Path::new("trace.ASC")));
+        assert!(filter.matches(Path::new("trace.blf")));
+        assert!(!filter.matches(Path::new("trace.txt")));
+        assert!(FileFilter::all_files().matches(Path::new("trace.txt")));
+    }
+
+    #[test]
+    fn reload_uses_selected_filter_and_keeps_directories() {
+        let root = std::env::temp_dir().join(format!(
+            "busspy-filer-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(root.join("logs")).unwrap();
+        fs::write(root.join("capture.asc"), "").unwrap();
+        fs::write(root.join("capture.blf"), "").unwrap();
+        fs::write(root.join("notes.txt"), "").unwrap();
+
+        let mut picker = FilePicker::default();
+        picker.dir = root.clone();
+        picker.request = Some(FileRequest::new("import", FileMode::OpenFile).filters(vec![
+            FileFilter::new("CAN 日志", &["asc", "blf"]),
+            FileFilter::new("BLF", &["blf"]),
+            FileFilter::all_files(),
+        ]));
+        picker.reload();
+        let names: Vec<_> = picker
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert!(names.contains(&"logs"));
+        assert!(names.contains(&"capture.asc"));
+        assert!(names.contains(&"capture.blf"));
+        assert!(!names.contains(&"notes.txt"));
+
+        picker.filter = 1;
+        picker.reload();
+        let names: Vec<_> = picker
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert!(names.contains(&"logs"));
+        assert!(!names.contains(&"capture.asc"));
+        assert!(names.contains(&"capture.blf"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn double_click_confirms_unselected_open_file() {
+        let mut picker = FilePicker::default();
+        picker.request = Some(FileRequest::new("open", FileMode::OpenFile));
+        let path = PathBuf::from("capture.blf");
+        assert!(matches!(
+            picker.double_click_file(path.clone()),
+            FileOutcome::Picked(paths) if paths == vec![path]
+        ));
+    }
+
+    #[test]
+    fn double_click_preserves_existing_multi_selection() {
+        let root = std::env::temp_dir().join(format!(
+            "busspy-filer-multi-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let first = root.join("first.asc");
+        let second = root.join("second.blf");
+        fs::write(&first, "").unwrap();
+        fs::write(&second, "").unwrap();
+        let mut picker = FilePicker::default();
+        picker.request = Some(FileRequest::new("open", FileMode::OpenFiles));
+        picker.selected = vec![first.clone(), second.clone()];
+        assert!(matches!(
+            picker.double_click_file(second.clone()),
+            FileOutcome::Picked(paths) if paths == vec![first, second]
+        ));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn save_folder_creates_a_child_directory_path() {
+        let mut picker = FilePicker::default();
+        picker.dir = PathBuf::from("parent");
+        picker.name = "demo".to_string();
+        picker.request = Some(FileRequest::new("save", FileMode::SaveFolder));
+        let FileOutcome::Picked(paths) = picker.confirm() else {
+            panic!("应返回保存路径");
+        };
+        assert_eq!(paths, vec![PathBuf::from("parent/demo")]);
+    }
+
+    #[test]
+    fn change_filter_reloads_entries_and_clears_selection() {
+        let root = std::env::temp_dir().join(format!(
+            "busspy-filer-filter-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("capture.asc"), "").unwrap();
+        fs::write(root.join("capture.blf"), "").unwrap();
+        fs::write(root.join("notes.txt"), "").unwrap();
+        let mut picker = FilePicker::default();
+        picker.dir = root.clone();
+        picker.request = Some(FileRequest::new("import", FileMode::OpenFile).filters(vec![
+            FileFilter::new("ASC", &["asc"]),
+            FileFilter::new("BLF", &["blf"]),
+        ]));
+        picker.reload();
+        picker.selected = vec![root.join("capture.asc")];
+        picker.change_filter(1);
+        let names: Vec<_> = picker
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["capture.blf"], "切换过滤器后列表应按新条件重读");
+        assert!(picker.selected.is_empty(), "切换过滤器后应清空已选文件");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn save_folder_rejects_path_separators() {
+        let mut picker = FilePicker::default();
+        picker.dir = PathBuf::from("parent");
+        picker.name = "../demo".to_string();
+        picker.request = Some(FileRequest::new("save", FileMode::SaveFolder));
+        assert!(matches!(picker.confirm(), FileOutcome::Picked(paths) if paths.is_empty()));
+        assert!(picker.error.is_some());
+    }
 }

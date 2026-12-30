@@ -14,6 +14,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import atexit
 import os
 import sys
 import time
@@ -101,6 +102,19 @@ def main(argv=None):
     device = Device.over_usb(args.usb)
     if not device.connect():
         raise SystemExit(f"cannot connect {args.usb}")
+    baseline_pending = True
+
+    def restore_baseline():
+        nonlocal baseline_pending
+        if not baseline_pending:
+            return True
+        ok = device.reset_to_baseline()
+        print(f"BASELINE {ok}", flush=True)
+        if ok:
+            baseline_pending = False
+        return ok
+
+    atexit.register(restore_baseline)
     device.add_listener(window.buffer.extend)
     for callback in window._frame_listeners:
         device.add_listener(callback)
@@ -174,6 +188,7 @@ def main(argv=None):
           f"firmware tx {tx_before} -> {tx_after}")
     shot(window, outdir, "02_send_raw.png")
 
+    check("final baseline reset", restore_baseline())
     device.disconnect()
     passed = sum(1 for _n, ok, _d in _RESULTS if ok)
     print(f"RESULT {passed}/{len(_RESULTS)} passed")

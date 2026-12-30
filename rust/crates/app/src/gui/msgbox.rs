@@ -81,8 +81,10 @@ impl MessageBox {
                 ui.add_space(10.0);
                 // with_layout 会吃掉整窗高度，按钮行得自己定高，否则弹窗被撑出一大片空白。
                 let button_row = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
-                ui.allocate_ui_with_layout(button_row, Layout::right_to_left(Align::Center), |ui| {
-                    match kind {
+                ui.allocate_ui_with_layout(
+                    button_row,
+                    Layout::right_to_left(Align::Center),
+                    |ui| match kind {
                         Kind::Alert => {
                             if ui.add(theme::primary_button("确定")).clicked() {
                                 answer = Some(Answer::Yes);
@@ -96,8 +98,8 @@ impl MessageBox {
                                 answer = Some(Answer::No);
                             }
                         }
-                    }
-                });
+                    },
+                );
             });
         if !open {
             answer = Some(Answer::Cancel);

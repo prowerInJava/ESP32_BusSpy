@@ -1,6 +1,6 @@
 //! ASC / BLF 导入导出与离线回放。
 //!
-//! 导出只写 BLF；导入支持 ASC 与 BLF，把文件里的帧还原成 [`Frame`]，再由
+//! 导出支持 ASC 与 BLF；导入支持 ASC 与 BLF，把文件里的帧还原成 [`Frame`]，再由
 //! [`ReplayPlayer`] 按原始时间间隔喂给 Trace 缓冲与帧监听。
 //!
 //! 回放**不创建 Device，也不打开任何串口 / UDP** —— 回放期间既不会向总线发一个
@@ -13,7 +13,7 @@ use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
@@ -213,6 +213,98 @@ pub fn read_log(path: &Path) -> Result<LogFile, LogFileError> {
 
 // ---------- 导出 ----------
 
+/// 把帧写成 ASC，返回写出的帧数。
+pub fn export_asc(frames: &[Frame], path: &Path) -> Result<usize, LogFileError> {
+    let mut writer = BufWriter::new(File::create(path)?);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let date = asc_date(now);
+    writeln!(writer, "date {date}")?;
+    writeln!(writer, "base hex  timestamps absolute")?;
+    writeln!(writer, "// version 11.0.0")?;
+    writeln!(writer, "internal events logged")?;
+    writeln!(writer, "Begin Triggerblock {date}")?;
+    writeln!(writer, "   0.000000 Start of measurement")?;
+
+    let start_us = frames.first().map(|frame| frame.ts_us).unwrap_or(0);
+    for frame in frames {
+        let elapsed_us = frame.ts_us.saturating_sub(start_us);
+        let timestamp = format!("{}.{:06}", elapsed_us / 1_000_000, elapsed_us % 1_000_000);
+        let channel = u32::from(frame.chn) + 1;
+        let direction = if frame.tx { "Tx" } else { "Rx" };
+        let id = if frame.ide {
+            format!("{:X}x", frame.can_id)
+        } else {
+            format!("{:X}", frame.can_id)
+        };
+
+        if frame.err {
+            writeln!(writer, "{timestamp} {channel} ErrorFrame")?;
+            continue;
+        }
+        if frame.fd {
+            let length = frame.data.len().min(64);
+            let dlc = len_to_dlc(length).unwrap_or(15);
+            let brs = u8::from(frame.brs);
+            let esi = u8::from(frame.esi);
+            if frame.rtr {
+                writeln!(
+                    writer,
+                    "{timestamp} CANFD {channel} {direction} {id} {brs} {esi} {dlc} 0"
+                )?;
+            } else {
+                let data = asc_data(&frame.data[..length]);
+                writeln!(
+                    writer,
+                    "{timestamp} CANFD {channel} {direction} {id} {brs} {esi} {dlc} {length} {data}",
+                )?;
+            }
+        } else {
+            let length = frame.data.len().min(8);
+            let dlc = len_to_dlc(length).unwrap_or(8);
+            if frame.rtr {
+                writeln!(writer, "{timestamp} {channel} {id} {direction} r {dlc}")?;
+            } else {
+                let data = asc_data(&frame.data[..length]);
+                writeln!(
+                    writer,
+                    "{timestamp} {channel} {id} {direction} d {dlc} {data}",
+                )?;
+            }
+        }
+    }
+    writeln!(writer, "End TriggerBlock")?;
+    writer.flush()?;
+    Ok(frames.len())
+}
+
+fn asc_data(data: &[u8]) -> String {
+    data.iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn asc_date(seconds: i64) -> String {
+    const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let days = seconds.div_euclid(86_400);
+    let seconds_of_day = seconds.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let weekday = WEEKDAYS[(days + 4).rem_euclid(7) as usize];
+    let month = MONTHS[(month - 1) as usize];
+    format!(
+        "{weekday} {month} {day:02} {:02}:{:02}:{:02} {year:04}",
+        seconds_of_day / 3600,
+        seconds_of_day / 60 % 60,
+        seconds_of_day % 60,
+    )
+}
+
 /// 把帧写成 BLF，返回写出的帧数。
 pub fn export_blf(frames: &[Frame], path: &Path) -> Result<usize, LogFileError> {
     let mut writer = BufWriter::new(File::create(path)?);
@@ -221,14 +313,13 @@ pub fn export_blf(frames: &[Frame], path: &Path) -> Result<usize, LogFileError> 
     let mut buffer: Vec<u8> = Vec::new();
     let mut object_count: u32 = 0;
     let mut uncompressed_size = FILE_HEADER_SIZE as u64;
-    let mut start_us: Option<u64> = None;
-    let mut stop_us: u64 = 0;
+    let base_us = frames.first().map(|frame| frame.ts_us).unwrap_or(0);
+    let mut stop_us: u64 = base_us;
 
     for frame in frames {
-        // 起始时刻按 BLF 的毫秒精度截断，避免回读时出现舍入误差。
-        let start = *start_us.get_or_insert(frame.ts_us / 1000 * 1000);
+        // 与 ASC 导出一致：对象时间从首帧起算，文件头仍记录首帧的绝对时刻。
         stop_us = frame.ts_us;
-        let object = encode_object(frame, frame.ts_us.saturating_sub(start) * 1000);
+        let object = encode_object(frame, frame.ts_us.saturating_sub(base_us) * 1000);
         if !buffer.is_empty() && buffer.len() + object.len() > MAX_CONTAINER_SIZE {
             uncompressed_size += flush_container(&mut writer, &mut buffer)?
                 + (OBJ_HEADER_BASE_SIZE + LOG_CONTAINER_HEADER_SIZE) as u64;
@@ -248,7 +339,7 @@ pub fn export_blf(frames: &[Frame], path: &Path) -> Result<usize, LogFileError> 
         file_size,
         uncompressed_size,
         object_count,
-        start_us,
+        Some(base_us),
         stop_us,
     ))?;
     writer.flush()?;
@@ -283,7 +374,10 @@ fn encode_object(frame: &Frame, timestamp_ns: u64) -> Vec<u8> {
         if frame.esi {
             fd_flags |= ESI;
         }
-        (CAN_FD_MESSAGE, fd_payload(channel, flags, arb_id, fd_flags, data))
+        (
+            CAN_FD_MESSAGE,
+            fd_payload(channel, flags, arb_id, fd_flags, data),
+        )
     } else {
         (CAN_MESSAGE, classic_payload(channel, flags, arb_id, data))
     };
@@ -363,8 +457,7 @@ fn flush_container(
     encoder.write_all(buffer)?;
     let compressed = encoder.finish()?;
 
-    let object_size =
-        (OBJ_HEADER_BASE_SIZE + LOG_CONTAINER_HEADER_SIZE + compressed.len()) as u32;
+    let object_size = (OBJ_HEADER_BASE_SIZE + LOG_CONTAINER_HEADER_SIZE + compressed.len()) as u32;
     writer.write_all(b"LOBJ")?;
     writer.write_all(&(OBJ_HEADER_BASE_SIZE as u16).to_le_bytes())?;
     writer.write_all(&1u16.to_le_bytes())?;
@@ -570,7 +663,8 @@ fn parse_container(
         }
         let header_size = u16::from_le_bytes(buffer[pos + 4..pos + 6].try_into().unwrap()) as usize;
         let header_version = u16::from_le_bytes(buffer[pos + 6..pos + 8].try_into().unwrap());
-        let object_size = u32::from_le_bytes(buffer[pos + 8..pos + 12].try_into().unwrap()) as usize;
+        let object_size =
+            u32::from_le_bytes(buffer[pos + 8..pos + 12].try_into().unwrap()) as usize;
         let object_type = u32::from_le_bytes(buffer[pos + 12..pos + 16].try_into().unwrap());
         let next_pos = pos + object_size;
         if object_size < OBJ_HEADER_BASE_SIZE || next_pos > buffer.len() {
@@ -610,14 +704,11 @@ fn parse_container(
             }
         };
 
-        let factor = if flags == TIME_TEN_MICS {
-            1e-5
-        } else {
-            1e-9
-        };
+        let factor = if flags == TIME_TEN_MICS { 1e-5 } else { 1e-9 };
         let timestamp = timestamp as f64 * factor + start_timestamp;
         let payload = &buffer[cursor..next_pos];
-        if let Some(message) = parse_object(object_type, payload, object_size, header_size, timestamp)
+        if let Some(message) =
+            parse_object(object_type, payload, object_size, header_size, timestamp)
         {
             out.push(message);
         }
@@ -727,8 +818,8 @@ fn parse_object(
             })
             .saturating_sub(header_size + CAN_FD_MSG_64_SIZE);
             let data_length = valid_bytes.min(available);
-            let mut data = payload
-                [CAN_FD_MSG_64_SIZE..CAN_FD_MSG_64_SIZE + data_length.min(payload.len() - CAN_FD_MSG_64_SIZE)]
+            let mut data = payload[CAN_FD_MSG_64_SIZE
+                ..CAN_FD_MSG_64_SIZE + data_length.min(payload.len() - CAN_FD_MSG_64_SIZE)]
                 .to_vec();
             data.resize(valid_bytes, 0);
             Some(RawMessage {
@@ -809,7 +900,10 @@ fn strip_keyword<'a>(line: &'a str, keyword: &str) -> Option<&'a str> {
 
 fn is_internal_events(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
-    let rest = lower.strip_prefix("no").map(str::trim_start).unwrap_or(&lower);
+    let rest = lower
+        .strip_prefix("no")
+        .map(str::trim_start)
+        .unwrap_or(&lower);
     let words: Vec<&str> = rest.split_whitespace().collect();
     words == ["internal", "events", "logged"]
 }
@@ -1576,7 +1670,108 @@ Begin Triggerblock Tue Dec 12 10:00:00 2024
         }
         // 相对间隔保持不变。
         for (written, read) in frames.iter().zip(log.frames.iter()) {
-            assert_eq!(read.ts_us - log.frames[0].ts_us, written.ts_us - frames[0].ts_us);
+            assert_eq!(
+                read.ts_us - log.frames[0].ts_us,
+                written.ts_us - frames[0].ts_us
+            );
+        }
+
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn exports_start_at_zero_regardless_of_first_frame_offset() {
+        let frames = vec![
+            frame(0x123, 0, 1, &[1, 2]),
+            frame(0x124, 0, 1_501, &[3]),
+            frame(0x125, 1, 12_345, &[4, 5]),
+        ];
+
+        let blf = temp_path("rebase.blf");
+        export_blf(&frames, &blf).unwrap();
+        let raw = read_blf(&blf).unwrap();
+        assert!(
+            raw[0].timestamp.abs() < 1e-9,
+            "BLF 首帧应落在 0，实际 {}",
+            raw[0].timestamp
+        );
+        assert!((raw[1].timestamp - 0.0015).abs() < 1e-9);
+        assert!((raw[2].timestamp - 0.012_344).abs() < 1e-9);
+
+        let asc = temp_path("rebase.asc");
+        export_asc(&frames, &asc).unwrap();
+        let text = std::fs::read_to_string(&asc).unwrap();
+        assert!(text.contains("\n0.000000 1 123 "));
+        assert!(text.contains("\n0.001500 1 124 "));
+        assert!(text.contains("\n0.012344 2 125 "));
+
+        std::fs::remove_file(&blf).unwrap();
+        std::fs::remove_file(&asc).unwrap();
+    }
+
+    #[test]
+    fn asc_round_trips_frames() {
+        let path = temp_path("roundtrip.asc");
+        let frames = vec![
+            frame(0x123, 0, 1_000, &[1, 2, 3, 4, 5, 6, 7, 8]),
+            Frame {
+                can_id: 0x1F33_4455,
+                data: vec![0xAA; 12],
+                chn: 1,
+                ts_us: 2_500,
+                fd: true,
+                brs: true,
+                esi: true,
+                tx: true,
+                ide: true,
+                ..Frame::default()
+            },
+            Frame {
+                can_id: 0x200,
+                data: Vec::new(),
+                chn: 0,
+                ts_us: 4_000,
+                rtr: true,
+                ..Frame::default()
+            },
+            Frame {
+                can_id: 0x300,
+                data: vec![0x55; 3],
+                chn: 0,
+                ts_us: 5_000,
+                err: true,
+                ..Frame::default()
+            },
+        ];
+
+        assert_eq!(export_asc(&frames, &path).unwrap(), frames.len());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("CANFD"));
+        assert!(text.contains("ErrorFrame"));
+        assert!(text.contains("1F334455x"));
+
+        let log = read_log(&path).unwrap();
+        assert_eq!(log.frames.len(), frames.len());
+        assert_eq!(log.channels, vec![1, 2, 1, 1]);
+        for (written, read) in frames.iter().zip(log.frames.iter()) {
+            if !written.err {
+                assert_eq!(read.can_id, written.can_id);
+                assert_eq!(read.data, written.data);
+                assert_eq!(read.ide, written.ide);
+            }
+            assert_eq!(read.chn, written.chn);
+            assert_eq!(read.fd, written.fd);
+            assert_eq!(read.brs, written.brs);
+            assert_eq!(read.esi, written.esi);
+            assert_eq!(read.tx, written.tx);
+            assert_eq!(read.rtr, written.rtr);
+            assert_eq!(read.err, written.err);
+        }
+        for (written, read) in frames.iter().zip(log.frames.iter()) {
+            assert_eq!(
+                read.ts_us - log.frames[0].ts_us,
+                written.ts_us - frames[0].ts_us
+            );
         }
 
         std::fs::remove_file(&path).unwrap();
@@ -1601,10 +1796,7 @@ Begin Triggerblock Tue Dec 12 10:00:00 2024
 
         // 文件通道写成 1、2 的第三方文件：端点 0、1。
         let third = temp_path("third_party.blf");
-        let frames = vec![
-            frame(0x123, 0, 1_000, &[1]),
-            frame(0x456, 1, 2_000, &[2]),
-        ];
+        let frames = vec![frame(0x123, 0, 1_000, &[1]), frame(0x456, 1, 2_000, &[2])];
         export_blf(&frames, &third).unwrap();
         let log = read_log(&third).unwrap();
         assert_eq!(log.channels, vec![1, 2]);
@@ -1643,7 +1835,11 @@ Begin Triggerblock Tue Dec 12 10:00:00 2024
         assert!(error.0.contains("不支持的文件类型"));
 
         let empty = temp_path("empty.asc");
-        std::fs::write(&empty, "date Tue Dec 12 10:00:00 2024\ninternal events logged\n").unwrap();
+        std::fs::write(
+            &empty,
+            "date Tue Dec 12 10:00:00 2024\ninternal events logged\n",
+        )
+        .unwrap();
         assert_eq!(read_log(&empty).unwrap_err().0, "文件里没有 CAN 帧");
 
         std::fs::remove_file(&path).unwrap();
@@ -1685,7 +1881,9 @@ Begin Triggerblock Tue Dec 12 10:00:00 2024
         player.set_speed(0.0);
         player.start();
 
-        receiver.recv_timeout(Duration::from_secs(5)).expect("回放应结束");
+        receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("回放应结束");
         assert_eq!(*received.lock().unwrap(), frames);
         assert_eq!(player.state().index, 5);
         assert!(!player.state().playing);
