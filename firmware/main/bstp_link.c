@@ -382,7 +382,7 @@ typedef struct {
     uint32_t cyc_commit_max_us; /* worst single deadline/E2E commit */
     uint32_t cyc_send_max_us; /* worst single frame queueing time */
     uint32_t cyc_echo_max_us; /* worst cyclic TX echo batch enqueue */
-    uint32_t cyc_isr_late_max_us; /* worst timer interrupt lateness */
+    uint32_t cyc_isr_late_max_us; /* worst cyclic wake lateness */
     uint32_t tx_echo_count;
     uint32_t tx_echo_drop;
     uint32_t rx_queue_drop;
@@ -414,7 +414,6 @@ typedef struct {
     SemaphoreHandle_t cyc_lock;
     volatile int64_t cyc_due_esp;     /* next cyclic deadline, 0 when idle */
     TaskHandle_t cyc_task;            /* set by cyc_task, read by the timer */
-    volatile int64_t cyc_armed_esp;   /* deadline handed to the wake timer */
     uint8_t cyc_rr;                   /* rotating start inside the due set */
     int64_t cyc_rx_last_send_us;
     bool ctrl_fault;                  /* s_state_mux: controller error state */
@@ -490,9 +489,9 @@ static mcp2518fd_t *channel_device(const channel_ctx_t *ctx)
     return ctx != NULL ? mcp2518fd_get(ctx->physical_index) : NULL;
 }
 
-/* The 64-bit cyclic deadlines are read by the cyclic task, the RX task and the
- * wake timer ISR on a 32-bit core: split loads/stores can tear, so they go
- * through the state spinlock. always_inline keeps the ISR path in IRAM. */
+/* The 64-bit cyclic deadline is read by the cyclic task and the RX task on a
+ * 32-bit core: split loads/stores can tear, so it goes through the state
+ * spinlock. The wake timer ISR does not read this value. */
 static inline __attribute__((always_inline)) int64_t
 cyc_due_load(const channel_ctx_t *ctx)
 {
@@ -507,23 +506,6 @@ cyc_due_store(channel_ctx_t *ctx, int64_t value)
 {
     portENTER_CRITICAL(&s_state_mux);
     ctx->cyc_due_esp = value;
-    portEXIT_CRITICAL(&s_state_mux);
-}
-
-static inline __attribute__((always_inline)) int64_t
-cyc_armed_load(const channel_ctx_t *ctx)
-{
-    portENTER_CRITICAL(&s_state_mux);
-    const int64_t value = ctx->cyc_armed_esp;
-    portEXIT_CRITICAL(&s_state_mux);
-    return value;
-}
-
-static inline __attribute__((always_inline)) void
-cyc_armed_store(channel_ctx_t *ctx, int64_t value)
-{
-    portENTER_CRITICAL(&s_state_mux);
-    ctx->cyc_armed_esp = value;
     portEXIT_CRITICAL(&s_state_mux);
 }
 
@@ -2278,16 +2260,9 @@ static void IRAM_ATTR cyc_wake_timer(void *arg)
     BaseType_t higher_priority_woken = pdFALSE;
     /* Dispatched from the timer ISR: going through the esp_timer task put a
      * whole task hop between the deadline and the cyclic task, and that hop
-     * alone cost hundreds of microseconds under USB and CAN load. */
-    const int64_t late_us = esp_timer_get_time() - cyc_armed_load(ctx);
-    if (late_us > 0) {
-        portENTER_CRITICAL(&s_state_mux);
-        if ((uint64_t)late_us > ctx->stats.cyc_isr_late_max_us) {
-            ctx->stats.cyc_isr_late_max_us =
-                late_us > UINT32_MAX ? UINT32_MAX : (uint32_t)late_us;
-        }
-        portEXIT_CRITICAL(&s_state_mux);
-    }
+     * alone cost hundreds of microseconds under USB and CAN load. The ISR only
+     * notifies; it must not take s_state_mux, which a task on the same core may
+     * already hold. */
     vTaskNotifyGiveFromISR(ctx->cyc_task, &higher_priority_woken);
     if (higher_priority_woken == pdTRUE) {
         portYIELD_FROM_ISR();
@@ -2461,7 +2436,6 @@ static void cyc_task(void *arg)
         const int64_t recheck_esp = esp_timer_get_time() + 1000;
         const int64_t armed_esp = earliest_esp < recheck_esp ? earliest_esp
                                                              : recheck_esp;
-        cyc_armed_store(ctx, armed_esp);
         const bool waited = cyc_wait_until(wake_timer, armed_esp);
         uint8_t due_slots[MAX_CYC_SLOTS];
         uint8_t due_count = 0;
@@ -2470,8 +2444,9 @@ static void cyc_task(void *arg)
          * over budget before it has done any work and is put to sleep. */
         const int64_t run_started_us = esp_timer_get_time();
         if (waited) {
-            cyc_note_max(ctx, &ctx->stats.cyc_late_max_us,
-                         run_started_us - earliest_esp);
+            const int64_t wake_late_us = run_started_us - earliest_esp;
+            cyc_note_max(ctx, &ctx->stats.cyc_late_max_us, wake_late_us);
+            cyc_note_max(ctx, &ctx->stats.cyc_isr_late_max_us, wake_late_us);
         }
         /* One clock mapping and one controller-state sample per pass: every
          * extra spinlock or mutex round trip inside the slot loop is paid once
@@ -2746,7 +2721,6 @@ static void cyc_task(void *arg)
         portEXIT_CRITICAL(&s_state_mux);
         if (yield_now) {
             const int64_t yield_until = esp_timer_get_time() + CYC_YIELD_US;
-            cyc_armed_store(ctx, yield_until);
             (void)cyc_wait_until(wake_timer, yield_until);
         }
     }
