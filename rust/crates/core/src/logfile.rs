@@ -313,14 +313,13 @@ pub fn export_blf(frames: &[Frame], path: &Path) -> Result<usize, LogFileError> 
     let mut buffer: Vec<u8> = Vec::new();
     let mut object_count: u32 = 0;
     let mut uncompressed_size = FILE_HEADER_SIZE as u64;
-    let mut start_us: Option<u64> = None;
-    let mut stop_us: u64 = 0;
+    let base_us = frames.first().map(|frame| frame.ts_us).unwrap_or(0);
+    let mut stop_us: u64 = base_us;
 
     for frame in frames {
-        // 起始时刻按 BLF 的毫秒精度截断，避免回读时出现舍入误差。
-        let start = *start_us.get_or_insert(frame.ts_us / 1000 * 1000);
+        // 与 ASC 导出一致：对象时间从首帧起算，文件头仍记录首帧的绝对时刻。
         stop_us = frame.ts_us;
-        let object = encode_object(frame, frame.ts_us.saturating_sub(start) * 1000);
+        let object = encode_object(frame, frame.ts_us.saturating_sub(base_us) * 1000);
         if !buffer.is_empty() && buffer.len() + object.len() > MAX_CONTAINER_SIZE {
             uncompressed_size += flush_container(&mut writer, &mut buffer)?
                 + (OBJ_HEADER_BASE_SIZE + LOG_CONTAINER_HEADER_SIZE) as u64;
@@ -340,7 +339,7 @@ pub fn export_blf(frames: &[Frame], path: &Path) -> Result<usize, LogFileError> 
         file_size,
         uncompressed_size,
         object_count,
-        start_us,
+        Some(base_us),
         stop_us,
     ))?;
     writer.flush()?;
@@ -1678,6 +1677,36 @@ Begin Triggerblock Tue Dec 12 10:00:00 2024
         }
 
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn exports_start_at_zero_regardless_of_first_frame_offset() {
+        let frames = vec![
+            frame(0x123, 0, 1, &[1, 2]),
+            frame(0x124, 0, 1_501, &[3]),
+            frame(0x125, 1, 12_345, &[4, 5]),
+        ];
+
+        let blf = temp_path("rebase.blf");
+        export_blf(&frames, &blf).unwrap();
+        let raw = read_blf(&blf).unwrap();
+        assert!(
+            raw[0].timestamp.abs() < 1e-9,
+            "BLF 首帧应落在 0，实际 {}",
+            raw[0].timestamp
+        );
+        assert!((raw[1].timestamp - 0.0015).abs() < 1e-9);
+        assert!((raw[2].timestamp - 0.012_344).abs() < 1e-9);
+
+        let asc = temp_path("rebase.asc");
+        export_asc(&frames, &asc).unwrap();
+        let text = std::fs::read_to_string(&asc).unwrap();
+        assert!(text.contains("\n0.000000 1 123 "));
+        assert!(text.contains("\n0.001500 1 124 "));
+        assert!(text.contains("\n0.012344 2 125 "));
+
+        std::fs::remove_file(&blf).unwrap();
+        std::fs::remove_file(&asc).unwrap();
     }
 
     #[test]

@@ -413,7 +413,7 @@ impl FilePicker {
                         .hint_text(hint),
                 );
             }
-            let mut filter_changed = false;
+            let mut chosen = None;
             if mode != Some(FileMode::SaveFolder) {
                 if let Some(request) = &self.request {
                     if request.filters.len() > 1 {
@@ -422,22 +422,25 @@ impl FilePicker {
                             .get(self.filter)
                             .map(|filter| filter.label.clone())
                             .unwrap_or_default();
-                        let response = ComboBox::from_id_salt("file_picker_filter")
+                        // 下拉项点击只改内层 selectable_value 的响应，ComboBox 外层
+                        // response.changed() 不会置位，所以这里自己比较选中项。
+                        let mut picked = self.filter;
+                        let _ = ComboBox::from_id_salt("file_picker_filter")
                             .selected_text(selected)
                             .width(180.0)
                             .show_ui(ui, |ui| {
                                 for (index, filter) in request.filters.iter().enumerate() {
-                                    ui.selectable_value(&mut self.filter, index, &filter.label);
+                                    ui.selectable_value(&mut picked, index, &filter.label);
                                 }
                             });
-                        filter_changed = response.response.changed();
+                        if picked != self.filter {
+                            chosen = Some(picked);
+                        }
                     }
                 }
             }
-            if filter_changed {
-                self.selected.clear();
-                self.error = None;
-                self.reload();
+            if let Some(index) = chosen {
+                self.change_filter(index);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let label = match mode {
@@ -453,6 +456,16 @@ impl FilePicker {
                 }
             });
         });
+    }
+
+    fn change_filter(&mut self, index: usize) {
+        if self.filter == index {
+            return;
+        }
+        self.filter = index;
+        self.selected.clear();
+        self.error = None;
+        self.reload();
     }
 
     fn click(&mut self, path: PathBuf) {
@@ -787,6 +800,39 @@ mod tests {
             panic!("应返回保存路径");
         };
         assert_eq!(paths, vec![PathBuf::from("parent/demo")]);
+    }
+
+    #[test]
+    fn change_filter_reloads_entries_and_clears_selection() {
+        let root = std::env::temp_dir().join(format!(
+            "busspy-filer-filter-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("capture.asc"), "").unwrap();
+        fs::write(root.join("capture.blf"), "").unwrap();
+        fs::write(root.join("notes.txt"), "").unwrap();
+        let mut picker = FilePicker::default();
+        picker.dir = root.clone();
+        picker.request = Some(FileRequest::new("import", FileMode::OpenFile).filters(vec![
+            FileFilter::new("ASC", &["asc"]),
+            FileFilter::new("BLF", &["blf"]),
+        ]));
+        picker.reload();
+        picker.selected = vec![root.join("capture.asc")];
+        picker.change_filter(1);
+        let names: Vec<_> = picker
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["capture.blf"], "切换过滤器后列表应按新条件重读");
+        assert!(picker.selected.is_empty(), "切换过滤器后应清空已选文件");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

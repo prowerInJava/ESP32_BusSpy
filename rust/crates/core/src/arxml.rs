@@ -1803,14 +1803,20 @@ fn normalise_channel(name: &str) -> String {
 }
 
 fn match_stem(name: &str, at: usize) -> Option<usize> {
-    let rest = &name[at..];
-    let starts =
-        |token: &str| rest.len() >= token.len() && rest[..token.len()].eq_ignore_ascii_case(token);
+    let rest = name.get(at..)?;
+    let starts = |token: &str| {
+        rest.as_bytes()
+            .get(..token.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(token.as_bytes()))
+    };
     let digits_at = |offset: usize| -> usize {
-        rest[offset..]
-            .chars()
-            .take_while(|character| character.is_ascii_digit())
-            .count()
+        rest.get(offset..)
+            .map(|tail| {
+                tail.chars()
+                    .take_while(|character| character.is_ascii_digit())
+                    .count()
+            })
+            .unwrap_or(0)
     };
 
     if starts("ZCU") {
@@ -1840,30 +1846,45 @@ fn match_stem(name: &str, at: usize) -> Option<usize> {
     None
 }
 
+/// 在 `text` 的小写形式里找 `needle`，返回匹配起点在 `text` 中的字节位置。
+/// 小写化可能改变长度（如 ẞ → ß），不能拿 lowered 的下标直接切原串。
+fn find_lowercase(text: &str, needle: &str) -> Option<usize> {
+    if needle.is_empty() {
+        return None;
+    }
+    let mut lowered = String::new();
+    let mut origin = Vec::new();
+    for (index, character) in text.char_indices() {
+        for lower in character.to_lowercase() {
+            for _ in 0..lower.len_utf8() {
+                origin.push(index);
+            }
+            lowered.push(lower);
+        }
+    }
+    lowered.find(needle).map(|position| origin[position])
+}
+
 /// 从帧名猜对端 ECU 前缀，与 Python 版 `_prefix_from_name` 等价。
 fn prefix_from_name(name: &str, channels: &[String]) -> String {
     let mut prefix: Option<String> = None;
-    let mut index = 1;
-    while index < name.len() {
-        if let Some(length) = match_stem(name, index) {
-            let _ = length;
+    for (index, _) in name.char_indices().skip(1) {
+        if match_stem(name, index).is_some() {
             prefix = Some(name[..index].to_string());
             break;
         }
-        index += 1;
     }
 
     let mut prefix = match prefix {
         Some(prefix) => prefix,
         None => {
-            let lowered = name.to_lowercase();
             let mut found = None;
             for channel in channels {
                 let token = normalise_channel(channel);
                 if token.is_empty() {
                     continue;
                 }
-                if let Some(position) = lowered.find(&token) {
+                if let Some(position) = find_lowercase(name, &token) {
                     if position > 0 {
                         found = Some(name[..position].to_string());
                         break;
@@ -1897,7 +1918,7 @@ fn prefix_from_name(name: &str, channels: &[String]) -> String {
         }
     };
 
-    if let Some(position) = prefix.to_lowercase().find("toasdm") {
+    if let Some(position) = find_lowercase(&prefix, "toasdm") {
         prefix.truncate(position);
     }
 
@@ -2478,6 +2499,14 @@ mod tests {
             prefix_from_name("NodeChanAFr01", &["Chan A".to_string()]),
             "Node"
         );
+    }
+
+    #[test]
+    fn guesses_peer_prefixes_with_non_ascii_names() {
+        assert_eq!(prefix_from_name("😀ZCU1", &[]), "😀");
+        assert_eq!(prefix_from_name("中文ZCUFr01", &[]), "中文");
+        assert_eq!(prefix_from_name("ẞtoasdmXYZ", &[]), "ẞ");
+        assert_eq!(prefix_from_name("ẞCHAN", &["CHAN".to_string()]), "ẞ");
     }
 
     #[test]

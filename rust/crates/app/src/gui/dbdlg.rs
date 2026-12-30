@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -456,6 +456,7 @@ impl DbLoader {
             return;
         };
         let mut finished = None;
+        let mut disconnected = false;
         loop {
             match job.receiver.try_recv() {
                 Ok(LoadMessage::Progress(text)) => {
@@ -467,10 +468,24 @@ impl DbLoader {
                     finished = Some(database);
                     break;
                 }
-                Err(_) => break,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
             }
         }
         let path = job.path.clone();
+        if disconnected {
+            if let Some(handle) = self.job.take().and_then(|job| job.handle) {
+                let _ = handle.join();
+            }
+            events.push(DbEvent::Failed {
+                path: path.display().to_string(),
+                error: "后台解析线程异常退出，请重新加载".to_string(),
+            });
+            return;
+        }
         if let Some(database) = finished {
             if let Some(handle) = self.job.take().and_then(|job| job.handle) {
                 let _ = handle.join();
@@ -510,4 +525,28 @@ fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_panic_reports_failure_and_clears_job() {
+        let (sender, receiver) = mpsc::channel::<LoadMessage>();
+        drop(sender);
+        let mut loader = DbLoader::new();
+        loader.job = Some(Job {
+            path: PathBuf::from("capture.arxml"),
+            receiver,
+            handle: Some(thread::spawn(|| panic!("解析线程崩溃"))),
+        });
+        let mut events = Vec::new();
+        loader.poll(&egui::Context::default(), &mut events);
+        assert!(loader.job.is_none(), "线程退出后应清掉 job");
+        assert!(
+            matches!(events.as_slice(), [DbEvent::Failed { error, .. }] if error.contains("异常退出")),
+            "应上报后台线程异常退出"
+        );
+    }
 }

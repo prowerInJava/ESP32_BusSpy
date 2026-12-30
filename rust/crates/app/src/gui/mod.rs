@@ -901,33 +901,7 @@ impl App {
 
     /// 与 Python 版导出格式一致：utf-8-sig BOM，Excel 直接双击不乱码。
     fn write_csv(&self, frames: &[Frame], path: &Path) -> std::io::Result<usize> {
-        let mut text = String::from("\u{feff}time_s,chn,dir,id,name,dlc,type,data\r\n");
-        for frame in frames {
-            let name = self
-                .databases
-                .lookup(
-                    i64::from(frame.can_id),
-                    frame.ide,
-                    Some(u32::from(frame.chn)),
-                )
-                .map(|info| info.name.as_str())
-                .unwrap_or("");
-            let fields = [
-                format!("{:.6}", frame.ts_us as f64 / 1e6),
-                frame.chn.to_string(),
-                frame.direction().to_string(),
-                frame.id_text(),
-                name.to_string(),
-                frame.data.len().to_string(),
-                frame_type_text(frame),
-                frame.data_text(),
-            ];
-            let row: Vec<String> = fields.iter().map(|field| csv_field(field)).collect();
-            text.push_str(&row.join(","));
-            text.push_str("\r\n");
-        }
-        std::fs::write(path, text)?;
-        Ok(frames.len())
+        write_csv_file(&self.databases, frames, path)
     }
 
     // ---------- 定时 ----------
@@ -2545,4 +2519,77 @@ pub fn group(value: u64) -> String {
         out.push(ch);
     }
     out
+}
+
+/// 与 Python 版导出格式一致：utf-8-sig BOM，Excel 直接双击不乱码。
+fn write_csv_file(
+    databases: &DatabaseManager,
+    frames: &[Frame],
+    path: &Path,
+) -> std::io::Result<usize> {
+    let mut text = String::from("\u{feff}time_s,chn,dir,id,name,dlc,type,data\r\n");
+    let start_us = frames.first().map(|frame| frame.ts_us).unwrap_or(0);
+    for frame in frames {
+        let name = databases
+            .lookup(
+                i64::from(frame.can_id),
+                frame.ide,
+                Some(u32::from(frame.chn)),
+            )
+            .map(|info| info.name.as_str())
+            .unwrap_or("");
+        let fields = [
+            format!("{:.6}", frame.ts_us.saturating_sub(start_us) as f64 / 1e6),
+            frame.chn.to_string(),
+            frame.direction().to_string(),
+            frame.id_text(),
+            name.to_string(),
+            frame.data.len().to_string(),
+            frame_type_text(frame),
+            frame.data_text(),
+        ];
+        let row: Vec<String> = fields.iter().map(|field| csv_field(field)).collect();
+        text.push_str(&row.join(","));
+        text.push_str("\r\n");
+    }
+    std::fs::write(path, text)?;
+    Ok(frames.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csv_export_rebases_timestamps_to_first_frame() {
+        let path = std::env::temp_dir().join(format!("busspy-csv-{}.csv", std::process::id()));
+        let frames = vec![
+            Frame {
+                can_id: 0x123,
+                ts_us: 1,
+                ..Frame::default()
+            },
+            Frame {
+                can_id: 0x124,
+                chn: 1,
+                ts_us: 1_501,
+                ..Frame::default()
+            },
+        ];
+        write_csv_file(&DatabaseManager::new(), &frames, &path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let rows: Vec<&str> = text.lines().skip(1).collect();
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows[0].starts_with("0.000000,"),
+            "首帧应从 0 起：{}",
+            rows[0]
+        );
+        assert!(
+            rows[1].starts_with("0.001500,"),
+            "第二帧应为 1500µs：{}",
+            rows[1]
+        );
+        std::fs::remove_file(&path).unwrap();
+    }
 }

@@ -288,6 +288,8 @@ static portMUX_TYPE s_state_mux = portMUX_INITIALIZER_UNLOCKED;
 #define CAN_CONTROL_WAIT pdMS_TO_TICKS(20)
 static uint8_t s_rx_buf[BSTP_BUF_SIZE];
 static size_t s_rx_len;
+static bool s_usb_rx_gap;              /* s_state_mux: stream lost bytes */
+static uint32_t s_usb_rx_dropped;      /* s_state_mux: bytes lost to full buffer */
 static uint16_t s_rx_seq;              /* protected by the transport mutex */
 static TickType_t s_last_host_tick;    /* protected by s_state_mux */
 static uint32_t s_proto_reject;        /* packets refused before dispatch */
@@ -301,6 +303,9 @@ static uint32_t s_proto_reject;        /* packets refused before dispatch */
  * the bus probe still finds a free object. */
 #define CYC_INFLIGHT_MAX 6
 #define CYC_RX_BURST_GAP_US 500
+/* Upper bound for yielding to the RX FIFO half-full back-pressure; a stuck RX
+ * path must not hold the cyclic pass forever. */
+#define CYC_RX_HALF_WAIT_US 5000
 #define CYC_RX_GUARD_US 250
 #define RX_QUEUE_BYTES ((size_t)CONFIG_BUSSPY_HOST_CACHE_KB * 1024u)
 #define TX_ECHO_QUEUE_BYTES (RX_QUEUE_BYTES / 4u)
@@ -331,6 +336,7 @@ typedef struct {
 
 typedef struct {
     portMUX_TYPE mux;
+    SemaphoreHandle_t producer_lock;
     rx_queue_entry_t *entries;
     volatile uint32_t head;
     volatile uint32_t tail;
@@ -440,6 +446,7 @@ typedef struct {
 
 static void note_proto_reject(const char *reason, uint16_t length);
 static void note_cyc_reject(channel_ctx_t *ctx, const char *reason);
+static uint32_t sat_add_u32(uint32_t base, uint32_t add);
 
 static channel_ctx_t s_channels[] = {
     {.channel = 0, .physical_index = 0,
@@ -481,6 +488,43 @@ static channel_ctx_t *channel_context(uint8_t channel)
 static mcp2518fd_t *channel_device(const channel_ctx_t *ctx)
 {
     return ctx != NULL ? mcp2518fd_get(ctx->physical_index) : NULL;
+}
+
+/* The 64-bit cyclic deadlines are read by the cyclic task, the RX task and the
+ * wake timer ISR on a 32-bit core: split loads/stores can tear, so they go
+ * through the state spinlock. always_inline keeps the ISR path in IRAM. */
+static inline __attribute__((always_inline)) int64_t
+cyc_due_load(const channel_ctx_t *ctx)
+{
+    portENTER_CRITICAL(&s_state_mux);
+    const int64_t value = ctx->cyc_due_esp;
+    portEXIT_CRITICAL(&s_state_mux);
+    return value;
+}
+
+static inline __attribute__((always_inline)) void
+cyc_due_store(channel_ctx_t *ctx, int64_t value)
+{
+    portENTER_CRITICAL(&s_state_mux);
+    ctx->cyc_due_esp = value;
+    portEXIT_CRITICAL(&s_state_mux);
+}
+
+static inline __attribute__((always_inline)) int64_t
+cyc_armed_load(const channel_ctx_t *ctx)
+{
+    portENTER_CRITICAL(&s_state_mux);
+    const int64_t value = ctx->cyc_armed_esp;
+    portEXIT_CRITICAL(&s_state_mux);
+    return value;
+}
+
+static inline __attribute__((always_inline)) void
+cyc_armed_store(channel_ctx_t *ctx, int64_t value)
+{
+    portENTER_CRITICAL(&s_state_mux);
+    ctx->cyc_armed_esp = value;
+    portEXIT_CRITICAL(&s_state_mux);
 }
 
 static bool channel_ready(const channel_ctx_t *ctx)
@@ -584,6 +628,9 @@ static esp_err_t send_packet(uint8_t msg_type, uint16_t seq,
     if (s_tx_lock == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
+    if (length > BSTP_MAX_PAYLOAD) {
+        return ESP_ERR_INVALID_SIZE;
+    }
     bstp_header_t header = {
         .magic = BSTP_MAGIC,
         .version = BSTP_VERSION,
@@ -599,10 +646,6 @@ static esp_err_t send_packet(uint8_t msg_type, uint16_t seq,
     }
     esp_err_t err;
     if (usb_link_connected()) {
-        if (length > BSTP_MAX_PAYLOAD) {
-            xSemaphoreGive(s_tx_lock);
-            return ESP_ERR_INVALID_SIZE;
-        }
         uint8_t frame[sizeof(header) + BSTP_MAX_PAYLOAD];
         memcpy(frame, &header, sizeof(header));
         if (length != 0 && payload != NULL) {
@@ -740,13 +783,27 @@ bool bstp_link_host_connected(void)
 void bstp_link_usb_rx(const uint8_t *data, size_t length)
 {
     if (s_usb_stream != NULL && data != NULL && length > 0) {
-        xStreamBufferSend(s_usb_stream, data, length, 0);
+        const size_t sent = xStreamBufferSend(s_usb_stream, data, length, 0);
+        if (sent < length) {
+            uint32_t dropped;
+            portENTER_CRITICAL(&s_state_mux);
+            s_usb_rx_dropped = sat_add_u32(s_usb_rx_dropped,
+                                           (uint32_t)(length - sent));
+            s_usb_rx_gap = true;
+            dropped = s_usb_rx_dropped;
+            portEXIT_CRITICAL(&s_state_mux);
+            if (dropped == (uint32_t)(length - sent) || (dropped & 0xFFu) == 0) {
+                ESP_LOGW(TAG, "USB RX stream full, dropped %u bytes (%lu total)",
+                         (unsigned)(length - sent), (unsigned long)dropped);
+            }
+        }
     }
 }
 
 static uint16_t encode_rx_frames(const rx_queue_entry_t *entries, size_t count,
                                  uint8_t channel, uint8_t *payload,
-                                 uint64_t *busy_us, size_t *encoded)
+                                 uint64_t *busy_us, size_t *encoded,
+                                 size_t *consumed)
 {
     uint16_t used = 0;
     const size_t max_payload = usb_link_connected() &&
@@ -755,9 +812,11 @@ static uint16_t encode_rx_frames(const rx_queue_entry_t *entries, size_t count,
             : BSTP_MAX_PAYLOAD;
     *busy_us = 0;
     *encoded = 0;
+    *consumed = 0;
     for (size_t i = 0; i < count; i++) {
         const mcp2518fd_frame_t *frame = &entries[i].frame;
         if (frame->dlc > 64) {
+            (*consumed)++;
             continue;
         }
         const uint16_t padded = (uint16_t)((frame->dlc + 3u) & ~3u);
@@ -783,6 +842,7 @@ static uint16_t encode_rx_frames(const rx_queue_entry_t *entries, size_t count,
         memset(payload + used + 16 + frame->dlc, 0, padded - frame->dlc);
         used += record_len;
         (*encoded)++;
+        (*consumed)++;
         if (!entries[i].tx) {
             *busy_us += frame_bus_time(frame);
         }
@@ -800,34 +860,86 @@ static void enqueue_host_frames(channel_ctx_t *ctx,
     const unsigned queue_index = ctx->physical_index;
     rx_queue_t *queue = tx ? &s_tx_echo_queues[queue_index]
                            : &s_rx_queues[queue_index];
-    portENTER_CRITICAL(&queue->mux);
-    portENTER_CRITICAL(&s_state_mux);
+    if (queue->producer_lock == NULL) {
+        return;
+    }
+    size_t valid = 0;
     for (size_t i = 0; i < count; i++) {
-        const mcp2518fd_frame_t *frame = &frames[i];
-        if (frame->dlc > 64) {
-            continue;
-        }
-        if (queue->head - queue->tail >= queue->capacity) {
-            queue->tail++;
-            if (tx) {
-                ctx->stats.tx_echo_drop++;
-            } else {
-                ctx->stats.rx_queue_drop++;
-            }
-        }
-        rx_queue_entry_t *entry = &queue->entries[queue->head % queue->capacity];
-        entry->frame = *frame;
-        entry->tx = tx;
-        queue->head++;
-        if (tx) {
-            ctx->stats.tx_echo_count++;
-        } else {
-            ctx->stats.rx_frames++;
-            ctx->stats.bus_busy_us += frame_bus_time(frame);
+        if (frames[i].dlc <= 64) {
+            valid++;
         }
     }
-    portEXIT_CRITICAL(&s_state_mux);
+    if (valid == 0) {
+        return;
+    }
+    const size_t excess = valid > queue->capacity ? valid - queue->capacity : 0;
+    const size_t keep = valid - excess;
+    /* The queue lives in PSRAM, so the frame copies must happen with interrupts
+     * enabled. Producers serialize here; the spinlock only reserves ring slots
+     * and publishes the new head. */
+    xSemaphoreTake(queue->producer_lock, portMAX_DELAY);
+    uint32_t dropped = (uint32_t)excess;
+    uint32_t base_head = 0;
+    uint32_t generation = 0;
+    portENTER_CRITICAL(&queue->mux);
+    base_head = queue->head;
+    generation = queue->generation;
+    uint32_t cursor = base_head;
+    uint32_t tail = queue->tail;
+    for (size_t i = 0; i < keep; i++) {
+        if (cursor - tail >= queue->capacity) {
+            tail++;
+            dropped++;
+        }
+        cursor++;
+    }
+    queue->tail = tail;
     portEXIT_CRITICAL(&queue->mux);
+
+    /* Slots [base_head, base_head + keep) are outside [tail, base_head), which
+     * is the only range the consumer may read until the head is published. */
+    uint64_t busy_us = 0;
+    size_t skipped = 0;
+    size_t written = 0;
+    for (size_t i = 0; i < count && written < keep; i++) {
+        if (frames[i].dlc > 64) {
+            continue;
+        }
+        if (skipped < excess) {
+            skipped++;
+            continue;
+        }
+        rx_queue_entry_t *entry =
+            &queue->entries[(base_head + written) % queue->capacity];
+        entry->frame = frames[i];
+        entry->tx = tx;
+        if (!tx) {
+            busy_us += frame_bus_time(&frames[i]);
+        }
+        written++;
+    }
+
+    bool committed = false;
+    portENTER_CRITICAL(&queue->mux);
+    if (queue->generation == generation) {
+        queue->head = base_head + (uint32_t)written;
+        committed = true;
+    }
+    portEXIT_CRITICAL(&queue->mux);
+
+    if (committed) {
+        portENTER_CRITICAL(&s_state_mux);
+        if (tx) {
+            ctx->stats.tx_echo_count += (uint32_t)written;
+            ctx->stats.tx_echo_drop += dropped;
+        } else {
+            ctx->stats.rx_frames += (uint32_t)written;
+            ctx->stats.rx_queue_drop += dropped;
+            ctx->stats.bus_busy_us += busy_us;
+        }
+        portEXIT_CRITICAL(&s_state_mux);
+    }
+    xSemaphoreGive(queue->producer_lock);
 }
 
 void bstp_link_send_rx_batch(const mcp2518fd_frame_t *frames, size_t count,
@@ -874,16 +986,27 @@ static size_t drain_host_queue(rx_queue_t *queue, uint8_t channel)
     }
     uint64_t busy_us = 0;
     size_t encoded = 0;
+    size_t consumed = 0;
     const uint16_t used = encode_rx_frames(
-        batch, count, channel, payload, &busy_us, &encoded);
+        batch, count, channel, payload, &busy_us, &encoded, &consumed);
     if (used == 0 || encoded == 0 ||
         send_packet(MSG_RX_FRAME, 0, payload, used) != ESP_OK) {
+        if (used == 0 || encoded == 0) {
+            /* Only skipped records (dlc > 64): retire them so the queue can
+             * reach the records behind them instead of resending nothing. */
+            portENTER_CRITICAL(&queue->mux);
+            if (queue->generation == generation &&
+                (uint32_t)(queue->tail - tail) < (uint32_t)consumed) {
+                queue->tail = tail + (uint32_t)consumed;
+            }
+            portEXIT_CRITICAL(&queue->mux);
+        }
         return 0;
     }
     portENTER_CRITICAL(&queue->mux);
     if (queue->generation == generation &&
-        (uint32_t)(queue->tail - tail) < encoded) {
-        queue->tail = tail + (uint32_t)encoded;
+        (uint32_t)(queue->tail - tail) < (uint32_t)consumed) {
+        queue->tail = tail + (uint32_t)consumed;
     }
     portEXIT_CRITICAL(&queue->mux);
     return encoded;
@@ -1275,15 +1398,15 @@ static uint8_t e2e_crc8_zero(const uint8_t *data, size_t length)
     return crc;
 }
 
-static void e2e_write_bits(uint8_t *data, size_t length, uint16_t bit_offset,
+static bool e2e_write_bits(uint8_t *data, size_t length, uint16_t bit_offset,
                            uint8_t bits, uint32_t value)
 {
+    if ((uint32_t)bit_offset + bits > (uint32_t)length * 8u) {
+        return false;
+    }
     for (uint8_t i = 0; i < bits; i++) {
         const uint16_t bit = (uint16_t)(bit_offset + i);
-        const uint16_t byte = (uint16_t)(bit / 8);
-        if (byte >= length) {
-            return;
-        }
+        const uint8_t byte = (uint8_t)(bit / 8);
         const uint8_t mask = (uint8_t)(1u << (bit % 8));
         if ((value >> i) & 1u) {
             data[byte] |= mask;
@@ -1291,6 +1414,7 @@ static void e2e_write_bits(uint8_t *data, size_t length, uint16_t bit_offset,
             data[byte] &= (uint8_t)~mask;
         }
     }
+    return true;
 }
 
 static void e2e_apply_group(channel_ctx_t *ctx, cyc_slot_t *slot, uint8_t index)
@@ -1313,10 +1437,27 @@ static void e2e_apply_group(channel_ctx_t *ctx, cyc_slot_t *slot, uint8_t index)
     if (length < 2) {
         return;
     }
+    const uint32_t counter_bits = group->counter_bits ? group->counter_bits : 4;
+    uint32_t counter_end =
+        (uint32_t)group->counter_offset_bits + counter_bits;
+    if (group->data_id_mode == 3) {
+        const uint32_t extra = (uint32_t)group->counter_offset_bits + 8u;
+        if (extra > counter_end) {
+            counter_end = extra;
+        }
+    }
+    const uint32_t crc_end = (uint32_t)group->crc_offset_bits + 8u;
+    /* The group may have been configured for a longer frame than this slot's
+     * DLC: leave the payload untouched rather than writing a partial field. */
+    if ((uint32_t)group->byte_offset >= length ||
+        counter_end > (uint32_t)length * 8u ||
+        crc_end > (uint32_t)length * 8u) {
+        return;
+    }
     const uint32_t counter =
         group->counter % (group->counter_mod ? group->counter_mod : 15);
-    e2e_write_bits(slot->frame.data, length, group->counter_offset_bits,
-                   group->counter_bits ? group->counter_bits : 4, counter);
+    (void)e2e_write_bits(slot->frame.data, length, group->counter_offset_bits,
+                         (uint8_t)counter_bits, counter);
     uint8_t feed[80];
     size_t used = 0;
     const uint8_t mode = group->data_id_mode;
@@ -1324,9 +1465,9 @@ static void e2e_apply_group(channel_ctx_t *ctx, cyc_slot_t *slot, uint8_t index)
         if (mode == 3) {
             feed[used++] = (uint8_t)(group->data_id & 0xFF);
             feed[used++] = 0;
-            e2e_write_bits(slot->frame.data, length,
-                           (uint16_t)(group->counter_offset_bits + 4), 4,
-                           (group->data_id >> 8) & 0x0F);
+            (void)e2e_write_bits(slot->frame.data, length,
+                                 (uint16_t)(group->counter_offset_bits + 4), 4,
+                                 (group->data_id >> 8) & 0x0F);
         } else if (mode == 1 && group->profile == 1) {
             feed[used++] = (counter & 1)
                                ? (uint8_t)(group->data_id >> 8)
@@ -1350,7 +1491,7 @@ static void e2e_apply_group(channel_ctx_t *ctx, cyc_slot_t *slot, uint8_t index)
                 slot->frame.data[byte] = crc;
             }
         } else {
-            e2e_write_bits(slot->frame.data, length, crc_bit, 8, crc);
+            (void)e2e_write_bits(slot->frame.data, length, crc_bit, 8, crc);
         }
     }
     group->counter = (counter + 1) %
@@ -1408,6 +1549,26 @@ static void handle_e2e_set(const uint8_t *payload, uint16_t length)
         if ((entry.profile != 1 && entry.profile != 11) ||
             entry.counter_bits > 32 || entry.counter_offset_bits > 511 ||
             entry.byte_offset > 63 || entry.data_length_bytes > 64) {
+            note_cyc_reject(ctx, "e2e config out of range");
+            return;
+        }
+        const uint32_t coverage = entry.data_length_bytes != 0
+                                      ? entry.data_length_bytes : 64u;
+        const uint32_t max_bits = coverage * 8u;
+        const uint32_t counter_bits =
+            entry.counter_bits != 0 ? entry.counter_bits : 4u;
+        uint32_t counter_end =
+            (uint32_t)entry.counter_offset_bits + counter_bits;
+        if (entry.data_id_mode == 3) {
+            const uint32_t extra = (uint32_t)entry.counter_offset_bits + 8u;
+            if (extra > counter_end) {
+                counter_end = extra;
+            }
+        }
+        const uint32_t crc_end = (uint32_t)entry.crc_offset_bits + 8u;
+        if (coverage < 2 || (uint32_t)entry.byte_offset >= coverage ||
+            counter_end > max_bits || crc_end > max_bits) {
+            note_cyc_reject(ctx, "e2e config out of range");
             return;
         }
     }
@@ -1756,6 +1917,7 @@ static void handle_cyc_set(const uint8_t *payload, uint16_t length)
                     slot->frame.rtr = (header.raw_id & ID_RTR) != 0;
                     slot->frame.fd = (header.flags & F_FD) != 0;
                     slot->frame.brs = (header.flags & F_BRS) != 0;
+                    slot->frame.esi = (header.flags & F_ESI) != 0;
                     memcpy(slot->frame.data, payload + data_off, header.len);
                 }
             }
@@ -1958,7 +2120,7 @@ static bool cyc_update_suspend(channel_ctx_t *ctx)
             xSemaphoreGive(ctx->can_lock);
         }
         disarm_cyclic_deadlines(ctx);
-        ctx->cyc_due_esp = 0;
+        cyc_due_store(ctx, 0);
         ESP_LOGW(TAG, "CAN ep%u cyclic sending suspended: no acknowledge",
                  ctx->channel);
     } else {
@@ -2117,7 +2279,7 @@ static void IRAM_ATTR cyc_wake_timer(void *arg)
     /* Dispatched from the timer ISR: going through the esp_timer task put a
      * whole task hop between the deadline and the cyclic task, and that hop
      * alone cost hundreds of microseconds under USB and CAN load. */
-    const int64_t late_us = esp_timer_get_time() - ctx->cyc_armed_esp;
+    const int64_t late_us = esp_timer_get_time() - cyc_armed_load(ctx);
     if (late_us > 0) {
         portENTER_CRITICAL(&s_state_mux);
         if ((uint64_t)late_us > ctx->stats.cyc_isr_late_max_us) {
@@ -2176,8 +2338,9 @@ static size_t poll_channel_rx(channel_ctx_t *ctx)
     if (!channel_ready(ctx)) {
         return 0;
     }
-    const int64_t until_due = ctx->cyc_due_esp - esp_timer_get_time();
-    if (ctx->cyc_due_esp != 0 && until_due > 0 && until_due < CYC_RX_GUARD_US) {
+    const int64_t due_esp = cyc_due_load(ctx);
+    const int64_t until_due = due_esp - esp_timer_get_time();
+    if (due_esp != 0 && until_due > 0 && until_due < CYC_RX_GUARD_US) {
         /* Do not start a controller read that would overlap a cyclic deadline. */
         esp_rom_delay_us((uint32_t)until_due);
     }
@@ -2244,7 +2407,7 @@ static void cyc_task(void *arg)
     /* Lock order: can_lock -> cyc_lock -> short stats spinlock. */
     while (true) {
         if (!bstp_link_host_connected()) {
-            ctx->cyc_due_esp = 0;
+            cyc_due_store(ctx, 0);
             xSemaphoreTake(ctx->cyc_lock, portMAX_DELAY);
             cyc_clear_table(ctx);
             /* Whatever is still on the controller belongs to a session that is
@@ -2258,7 +2421,7 @@ static void cyc_task(void *arg)
         /* Stop the schedule while the bus cannot acknowledge instead of letting
          * the miss counter climb without bound. */
         if (cyc_update_suspend(ctx)) {
-            ctx->cyc_due_esp = 0;
+            cyc_due_store(ctx, 0);
             vTaskDelay(1);
             continue;
         }
@@ -2267,7 +2430,7 @@ static void cyc_task(void *arg)
             !clock_sync_channel_valid(ctx->physical_index)) {
             /* Do not compare ESP time with MCP deadlines or catch up stale
              * slots in a burst when synchronization/bus service returns. */
-            ctx->cyc_due_esp = 0;
+            cyc_due_store(ctx, 0);
             disarm_cyclic_deadlines(ctx);
             vTaskDelay(1);
             continue;
@@ -2290,16 +2453,16 @@ static void cyc_task(void *arg)
         xSemaphoreGive(ctx->cyc_lock);
         const int64_t earliest_esp =
             earliest == INT64_MAX ? 0 : timebase_mcp_to_esp(earliest);
-        ctx->cyc_due_esp = earliest_esp;
+        cyc_due_store(ctx, earliest_esp);
         if (earliest_esp == 0) {
             vTaskDelay(1);
             continue;
         }
         const int64_t recheck_esp = esp_timer_get_time() + 1000;
-        ctx->cyc_armed_esp = earliest_esp < recheck_esp ? earliest_esp
-                                                        : recheck_esp;
-        const bool waited = cyc_wait_until(
-            wake_timer, earliest_esp < recheck_esp ? earliest_esp : recheck_esp);
+        const int64_t armed_esp = earliest_esp < recheck_esp ? earliest_esp
+                                                             : recheck_esp;
+        cyc_armed_store(ctx, armed_esp);
+        const bool waited = cyc_wait_until(wake_timer, armed_esp);
         uint8_t due_slots[MAX_CYC_SLOTS];
         uint8_t due_count = 0;
         /* The budget covers this pass only. A late pass that skipped the wait
@@ -2319,7 +2482,7 @@ static void cyc_task(void *arg)
             clock_ok ? clock_sync_map_esp_to_mcp(&map, esp_timer_get_time()) : 0;
         if (due_now_mcp == 0 || !channel_can_transmit(ctx) ||
             !bstp_link_host_connected()) {
-            ctx->cyc_due_esp = 0;
+            cyc_due_store(ctx, 0);
             disarm_cyclic_deadlines(ctx);
             vTaskDelay(1);
             continue;
@@ -2376,11 +2539,20 @@ static void cyc_task(void *arg)
                         mcp2518fd_rx_fifo_half_full(dev)) {
                         /* Do not add another self-received frame until the RX
                          * task has drained the burst below half. */
-                        ctx->cyc_due_esp = 0;
+                        cyc_due_store(ctx, 0);
                         xSemaphoreGive(ctx->can_lock);
-                        do {
+                        const int64_t rx_wait_deadline =
+                            esp_timer_get_time() + CYC_RX_HALF_WAIT_US;
+                        while (mcp2518fd_rx_fifo_half_full(dev) &&
+                               esp_timer_get_time() < rx_wait_deadline) {
                             vTaskDelay(1);
-                        } while (mcp2518fd_rx_fifo_half_full(dev));
+                        }
+                        if (mcp2518fd_rx_fifo_half_full(dev)) {
+                            /* RX did not drain: leave the rest of the pass for
+                             * the next deadline instead of waiting forever. */
+                            locked = false;
+                            break;
+                        }
                         locked = xSemaphoreTake(ctx->can_lock,
                                                 CAN_SEND_WAIT) == pdTRUE;
                         if (!locked) {
@@ -2573,8 +2745,9 @@ static void cyc_task(void *arg)
         }
         portEXIT_CRITICAL(&s_state_mux);
         if (yield_now) {
-            ctx->cyc_armed_esp = esp_timer_get_time() + CYC_YIELD_US;
-            (void)cyc_wait_until(wake_timer, ctx->cyc_armed_esp);
+            const int64_t yield_until = esp_timer_get_time() + CYC_YIELD_US;
+            cyc_armed_store(ctx, yield_until);
+            (void)cyc_wait_until(wake_timer, yield_until);
         }
     }
 }
@@ -2778,7 +2951,12 @@ static void reset_runtime_state(channel_ctx_t *ctx)
     portEXIT_CRITICAL(&tx_echo_queue->mux);
     portENTER_CRITICAL(&s_state_mux);
     memset(&ctx->stats, 0, sizeof(ctx->stats));
+    ctx->ctrl_fault = false;
+    ctx->cyc_suspended = false;
+    ctx->cyc_suspend_since_us = 0;
+    ctx->cyc_ctrl_check_us = 0;
     portEXIT_CRITICAL(&s_state_mux);
+    cyc_due_store(ctx, 0);
     xSemaphoreGive(ctx->cyc_lock);
 }
 
@@ -2990,8 +3168,7 @@ static void text_command(const char *line)
         if (ctx == NULL) {
             length = snprintf(reply, sizeof(reply),
                               "channel=%u present=0\r\n", channel);
-            return;
-        }
+        } else {
         channel_stats_t stats;
         portENTER_CRITICAL(&s_state_mux);
         stats = ctx->stats;
@@ -3092,6 +3269,7 @@ static void text_command(const char *line)
             (unsigned long)clock_ref_hz(),
             (unsigned int)oled_last_pages(),
             (unsigned long)oled_last_flush_us());
+        }
     } else if (strcmp(line, "reset") == 0) {
         length = snprintf(reply, sizeof(reply), "resetting...\r\n");
         text_write(reply, length);
@@ -3144,6 +3322,18 @@ static void bstp_task(void *arg)
     (void)arg;
     uint8_t chunk[256];
     while (true) {
+        bool gap = false;
+        portENTER_CRITICAL(&s_state_mux);
+        if (s_usb_rx_gap) {
+            s_usb_rx_gap = false;
+            gap = true;
+        }
+        portEXIT_CRITICAL(&s_state_mux);
+        if (gap) {
+            /* The stream lost bytes mid-flight: leftover is an incomplete frame
+             * at best, so restart framing from the next bytes. */
+            s_rx_len = 0;
+        }
         const int got = uart_read_bytes(BSTP_UART, chunk, sizeof(chunk), 0);
         if (got > 0) {
             if (s_rx_len + (size_t)got > sizeof(s_rx_buf)) {
@@ -3252,6 +3442,10 @@ esp_err_t bstp_link_start(void)
         for (size_t q = 0; q < 2; q++) {
             rx_queue_t *queue = queues[q];
             queue->capacity = queue_bytes[q] / sizeof(rx_queue_entry_t);
+            queue->producer_lock = xSemaphoreCreateMutex();
+            if (queue->producer_lock == NULL) {
+                return ESP_ERR_NO_MEM;
+            }
             queue->entries = heap_caps_malloc(queue_bytes[q],
                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             if (queue->entries == NULL) {
