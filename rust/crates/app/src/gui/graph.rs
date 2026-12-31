@@ -379,6 +379,22 @@ impl GraphPage {
         }
     }
 
+    pub fn retain_databases(&mut self, databases: &DatabaseManager) {
+        let before = self.series.len();
+        self.series
+            .retain(|series| databases.database_for_message(&series.message).is_some());
+        if self.series.len() == before {
+            return;
+        }
+        self.selected.clear();
+        self.legend_anchor = None;
+        self.legend_drag = None;
+        self.rebuild_watch();
+        if self.series.is_empty() {
+            self.clear_data();
+        }
+    }
+
     // ---------- 曲线维护 ----------
 
     fn add_series(&mut self, info: &MessageInfo, signal: &SignalInfo) -> bool {
@@ -1368,6 +1384,108 @@ pub(super) fn format_g(value: f64, precision: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use busspy_core::database::{CanDatabase, DatabaseSnapshot};
+    use busspy_core::dbc::{ByteOrder, DbcMessage, DbcSignal};
+
+    fn database_with_signal(path: &str, frame_id: u32) -> (CanDatabase, MessageInfo, SignalInfo) {
+        let signal = DbcSignal {
+            name: "Signal".to_string(),
+            short_name: "Signal".to_string(),
+            start: 0,
+            length: 8,
+            byte_order: ByteOrder::LittleEndian,
+            is_signed: false,
+            is_float: false,
+            scale: 1.0,
+            offset: 0.0,
+            unit: None,
+            minimum: None,
+            maximum: None,
+            comment: None,
+            choices: Vec::new(),
+            raw_initial: None,
+            initial: None,
+            is_multiplexer: false,
+            multiplexer_ids: None,
+            multiplexer_signal: None,
+            receivers: Vec::new(),
+        };
+        let message = DbcMessage {
+            name: format!("Message{frame_id:X}"),
+            short_name: format!("Message{frame_id:X}"),
+            frame_id,
+            is_extended: false,
+            is_fd: true,
+            length: 8,
+            cycle_time: None,
+            senders: Vec::new(),
+            comment: None,
+            signals: vec![signal],
+            unused_bit_pattern: 0,
+        };
+        let mut database = CanDatabase::new(path, 0);
+        assert!(database.load_snapshot(DatabaseSnapshot {
+            kind: "dbc".to_string(),
+            messages: vec![message],
+            warnings: Vec::new(),
+            network: None,
+            buses: Vec::new(),
+        }));
+        let info = database.messages()[0].clone();
+        let signal = info.signals[0].clone();
+        (database, info, signal)
+    }
+
+    #[test]
+    fn removing_database_prunes_only_its_series() {
+        let (first, first_info, first_signal) = database_with_signal("first.dbc", 0x120);
+        let (second, second_info, second_signal) = database_with_signal("second.dbc", 0x121);
+        let mut databases = DatabaseManager::new();
+        databases.add_loaded(first);
+        databases.add_loaded(second);
+        let mut page = GraphPage::new();
+        assert!(page.add_series(&first_info, &first_signal));
+        assert!(page.add_series(&second_info, &second_signal));
+        page.selected.insert(0);
+        page.t0_us = Some(1_000);
+
+        databases.remove("first.dbc");
+        page.retain_databases(&databases);
+
+        assert_eq!(page.series.len(), 1);
+        assert_eq!(page.series[0].message.name, second_info.name);
+        assert!(page.selected.is_empty());
+        assert_eq!(page.watch.len(), 1);
+        assert!(page.watch.contains_key(&(0, 0x121, false)));
+        assert_eq!(page.t0_us, Some(1_000));
+    }
+
+    #[test]
+    fn clearing_databases_clears_series_watch_and_timeline() {
+        let (database, info, signal) = database_with_signal("only.dbc", 0x120);
+        let mut databases = DatabaseManager::new();
+        databases.add_loaded(database);
+        let mut page = GraphPage::new();
+        assert!(page.add_series(&info, &signal));
+        page.selected.insert(0);
+        page.t0_us = Some(1_000);
+        page.backfilled_until.insert((0, 0x120, false), 2_000);
+        page.backfill_pending = true;
+        page.inbox.lock().unwrap().frames.push(Frame::default());
+
+        databases.clear();
+        page.retain_databases(&databases);
+
+        assert!(page.series.is_empty());
+        assert!(page.watch.is_empty());
+        assert!(page.selected.is_empty());
+        assert_eq!(page.t0_us, None);
+        assert!(page.backfilled_until.is_empty());
+        assert!(!page.backfill_pending);
+        let inbox = page.inbox.lock().unwrap();
+        assert!(inbox.keys.is_empty());
+        assert!(inbox.frames.is_empty());
+    }
 
     #[test]
     fn replay_timestamp_rollback_clears_backfill_cutoff() {
