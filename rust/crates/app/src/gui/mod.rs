@@ -837,6 +837,7 @@ impl App {
         }
         self.pending_channel_map = None;
         self.databases.remove(&path);
+        self.graph.retain_databases(&self.databases);
         self.trace.rebuild(&self.buffer, &self.databases);
         self.log.info(format!("已取消通道映射，未加载 {path}"));
     }
@@ -1125,6 +1126,7 @@ impl App {
                 if ui.button("全部卸载").clicked() {
                     ui.close();
                     self.databases.clear();
+                    self.graph.retain_databases(&self.databases);
                     self.overrides.clear();
                     self.log.info("已卸载全部数据库");
                 }
@@ -1639,6 +1641,7 @@ impl App {
             }
         }
         self.databases.remove(&path);
+        self.graph.retain_databases(&self.databases);
         self.trace.rebuild(&self.buffer, &self.databases);
         self.project.mark_dirty();
         self.log.info(format!("已移除数据库 {path}"));
@@ -2149,6 +2152,7 @@ impl eframe::App for App {
         if let Some(answer) = self.msgbox.ui(&ctx) {
             if std::mem::take(&mut self.pending_raw_mode) && answer == msgbox::Answer::Yes {
                 self.databases.clear();
+                self.graph.retain_databases(&self.databases);
                 self.overrides.clear();
                 self.trace.rebuild(&self.buffer, &self.databases);
                 self.project.mark_dirty();
